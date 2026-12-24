@@ -14,9 +14,13 @@ from typing import Any
 
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
+from apm_cli.integration.hook_config_io import shown_config_path
 from apm_cli.integration.hook_ownership import (
+    _content_key,
+    _entry_commands,
     cleanup_config_target,
     read_cleanup_hook_configs,
+    read_hook_object,
     reinject_apm_source_from_sidecar,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -103,6 +107,10 @@ def clean_source_entries(
         owned = isinstance(entry, dict) and entry.get("_apm_source") in source_markers
         return owned and not (keep is not None and keep(entry, event))
 
+    if dry_run and keep is not None:
+        keep = _quietly(keep)
+    leaves = leaf_markers(source_markers) if user_scope and keep else frozenset()
+
     if not os.path.lexists(json_path) and not sidecar_path.exists():
         return
     json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
@@ -142,14 +150,25 @@ def clean_source_entries(
             if not hooks:
                 data.pop(container, None)
 
+        # A plain-name record is never judged here: the verdict names entries, not records.
         sidecar_had_source = any(
-            retired(entry, event_name)
+            event_name not in keep_events
+            if isinstance(entry, dict) and entry.get("_apm_source") in leaves
+            else retired(entry, event_name)
             for event_name, entries in sidecar_data.items()
             if isinstance(entries, list)
             for entry in entries
         )
         if isinstance(hooks, dict):
-            sidecar_out = rebuilt(hooks, retained_records(hooks, sidecar_data, source_markers))
+            # A -g plain-name owner's edited copy keeps its record and is named here:
+            # no caller of this loop restores it, and the next run must name it again.
+            if leaves and not dry_run:
+                _name_recorded_edits(hooks, sidecar_data, leaves, keep)
+            kept = retained_records(hooks, sidecar_data, source_markers - leaves)
+            sidecar_out = rebuilt(hooks, kept)
+            if leaves:
+                sidecar_out = _no_edit_records(sidecar_out, sidecar_data, leaves)
+                sidecar_had_source = sidecar_had_source and sidecar_out != sidecar_data
         else:
             sidecar_out = {
                 event_name: [entry for entry in entries if not retired(entry, event_name)]
@@ -225,3 +244,113 @@ def inject_defaults(
     if injected:
         log.debug("Injected top_level_defaults into %s: %s", config_filename, injected)
     return injected
+
+
+def _name_recorded_edits(hooks: dict, sidecar: dict, leaves: frozenset[str], keep) -> None:
+    """Name each edited copy only a *leaves* record identifies, by the leaf verdict.
+
+    It is judged as if marked, so it is named, never removed: a record never proves.
+    """
+    from apm_cli.integration.hook_merge_keeps import _edited_copy
+    from apm_cli.integration.hook_ownership import kept_unproven_entries
+
+    for leaf in sorted(leaves):
+        for event, entry in kept_unproven_entries(hooks, sidecar, {leaf}):
+            if _edited_copy(event, entry, sidecar, {leaf}):
+                keep({**entry, "_apm_source": leaf}, event)
+
+
+def _quietly(keep: Callable[..., bool]) -> Callable[..., bool]:
+    def judged(entry: Any, event: Any = None) -> bool:
+        with write_seam.leaf_names_quiet():
+            return keep(entry, event)
+
+    return judged
+
+
+def _no_edit_records(sidecar_out: dict, before: dict, leaves: frozenset[str]) -> dict:
+    """A kept *leaves*-marked entry keeps the record it had, never one made from its edit.
+
+    With no older record (a 0.12.0 inline marker) its marker moves to a record, as
+    before: that record names the entry on the next run and, like any record, never
+    proves it.
+    """
+    from apm_cli.integration.hook_merge_keeps import kept_leaf_copies, owned_by
+    from apm_cli.integration.hook_shared_scope import edited_copy_of
+
+    out: dict = {}
+    for event, records in sidecar_out.items():
+        old = [r for r in before.get(event) or () if isinstance(r, dict)]
+        new: list = []
+        for record in records:
+            found = [record]
+            if owned_by(record, leaves) and record not in old:
+                bare = {k: v for k, v in record.items() if k != "_apm_source"}
+                found = [
+                    o
+                    for o in old
+                    if o.get("_apm_source") == record["_apm_source"]
+                    and edited_copy_of(event, bare, o)
+                ] or [record]
+            new += [r for r in found if r not in new]
+        new = kept_leaf_copies(new, leaves)
+        if new:
+            out[event] = new
+    return out
+
+
+def leaf_markers(markers: Any) -> frozenset[str]:
+    """The plain last-name-segment markers among *markers*; bare ``_local`` is the user's."""
+    names = [m for m in markers if isinstance(m, str)]
+    tails = {n.rsplit("/", 1)[1] for n in names if "/" in n}
+    return frozenset(m for m in names if "/" not in m and m != "_local" and m in tails)
+
+
+def _inline_marked(json_path: Path, container: str) -> set[tuple[str, str, str]] | None:
+    """(event, marker, content key) of every entry the config file itself marks."""
+    try:
+        hooks = read_hook_object(json_path).get(container)
+    except (AttributeError, OSError, ValueError):
+        return None
+    return {
+        (event, e["_apm_source"], _content_key(e))
+        for event, entries in (hooks.items() if isinstance(hooks, dict) else ())
+        for e in (entries if isinstance(entries, list) else ())
+        if isinstance(e, dict) and isinstance(e.get("_apm_source"), str)
+    }
+
+
+def _name_leaf_entry(json_path: Path, entry: Any, event, package: str, *, read, marked) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.hook_contract import display_hook_command
+    from apm_cli.integration.hook_ownership import named_once
+    from apm_cli.utils.console import _rich_warning
+
+    shown = shown_config_path(json_path, None, user_scope=True)
+    event = event or "an event"
+    matcher = entry.get("matcher")
+    slot = f"{event}, matcher {matcher}" if isinstance(matcher, str) and matcher else event
+    commands = _entry_commands(str(event), entry)
+    commands = ", ".join(display_hook_command(c) for c in commands) or "an inline hook"
+    # Only apm-hooks.json names it when an install took the marker off the entry.
+    named = "marked" if marked else "recorded"
+    subject = f"a hook entry in {shown} {named} for {package} ({slot}: {commands})"
+    if read:
+        reason = f"it does not match what {package} would install now"
+    else:
+        reason = f"APM could not read {package} to see what it would install now"
+    reason += ", so APM left it in place, and it may still run"
+    line = kept_note(subject, reason, f"If you do not want it to run, remove it from {shown}.")
+    printed = invocation_memo(_LEAF_KEPT_MEMO)
+    if write_seam._QUIET.get() or (printed is not None and line in printed):
+        return
+    if named_once(json_path, event, entry, by="leaf"):
+        return
+    if printed is not None:
+        printed[line] = True
+    _rich_warning(line, symbol="warning")
+
+
+_LEAF_KEPT_MEMO = "user-scope-leaf-kept-entries"
+

@@ -3451,6 +3451,47 @@ class TestGeminiHookIntegration:
         assert "preToolUse" not in settings["hooks"]
         assert "postToolUse" not in settings["hooks"]
 
+    @pytest.mark.parametrize(
+        ("source_event", "matcher", "gemini_event", "gemini_matcher"),
+        [
+            ("PreToolUse", "Bash", "BeforeTool", "run_shell_command"),
+            ("PostToolUse", "Edit|Write", "AfterTool", "replace|write_file"),
+            ("preToolUse", "Read|Glob|Grep|LS", "BeforeTool", "read_file|glob|grep|ls"),
+            ("PreToolUse", "run_shell_command", "BeforeTool", "run_shell_command"),
+            ("PreToolUse", "Bash|mcp__x", "BeforeTool", "run_shell_command|mcp__x"),
+            ("PreToolUse", "*", "BeforeTool", "*"),
+        ],
+    )
+    def test_tool_matchers_use_gemini_tool_names(
+        self, temp_project, source_event, matcher, gemini_event, gemini_matcher
+    ):
+        """BeforeTool/AfterTool matchers name Gemini CLI tools; unknown names are kept."""
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        pkg_dir = temp_project / "apm_modules" / "guard-pkg"
+        hooks_dir = pkg_dir / "hooks"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        (hooks_dir / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        source_event: [
+                            {
+                                "matcher": matcher,
+                                "hooks": [{"type": "command", "command": "echo guard"}],
+                            }
+                        ],
+                    }
+                }
+            )
+        )
+        pkg_info = _make_package_info(pkg_dir, "guard-pkg")
+
+        HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["gemini"], pkg_info, temp_project)
+
+        settings = json.loads((temp_project / ".gemini" / "settings.json").read_text())
+        assert [entry["matcher"] for entry in settings["hooks"][gemini_event]] == [gemini_matcher]
+
     def test_unmapped_events_pass_through(self, temp_project):
         """Gemini-native events (BeforeAgent etc.) pass through unchanged."""
         from apm_cli.integration.targets import KNOWN_TARGETS
@@ -3690,6 +3731,7 @@ class TestScopeResolvedHookDeployment:
         t.root_dir = root_dir
         t.prefix = f"{root_dir}/"
         t.user_root_resolver = None
+        t.managed_deploy_root = None  # a home-relative root_dir, as TargetProfile has
         t.supports = lambda prim: prim in (primitives or {"hooks"})
         if primitives is None:
             primitives = {"hooks"}

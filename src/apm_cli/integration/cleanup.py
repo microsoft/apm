@@ -54,6 +54,7 @@ from apm_cli.core.remediation import (
     COWORK_SKILLS_DIR_UNDETECTED,
     KEPT_DELETE_MANUALLY,
     kept_note,
+    scoped_command,
 )
 from apm_cli.integration import write_seam
 from apm_cli.integration.skill_bytecode import (
@@ -85,6 +86,7 @@ if TYPE_CHECKING:
     from apm_cli.integration.targets import TargetProfile
 from apm_cli.integration.cleanup_support import (
     EDITED,
+    RECORDED,
     SYMLINKED,
     UNPROVEN,
     UNREADABLE,
@@ -692,7 +694,7 @@ class DeploymentEvidence(DisprovedClaims):
         Receipts are not consulted: an overwrite takes receipts only from the
         lock-bound session (#4360).
         """
-        from apm_cli.install.retired_renders import retired_render_owned
+        from apm_cli.install.retired_renders import earlier_spelling_owned, retired_render_owned
         from apm_cli.utils.content_hash import compute_file_hash
 
         if self._released_source(physical):
@@ -714,6 +716,12 @@ class DeploymentEvidence(DisprovedClaims):
             same = any(compute_file_hash(path) == actual for path in rendered)
             # Or a retired renderer's output of the same locked inputs (#6382).
             same = same or retired_render_owned(rendered, physical, self._locked, claim)
+            # Or one an earlier APM wrote with another HOME spelling in its links (#7597).
+            same = same or (
+                self.user_scope and earlier_spelling_owned(rendered, physical, self._locked, claim)
+            )
+            if not same and actual in self._recorded_envelopes(claim):
+                return RECORDED  # the recorded bytes, not an edit
         except OSError:
             return UNREADABLE
         return AUTHORIZED if same else EDITED
@@ -857,6 +865,7 @@ def _render_locked(
         modules_root=scratch / "apm_modules",
         user_scope=user_scope,
         include_recorded_targets=True,
+        recorded_exec_authority=True,
     )
     try:
         snapshot.parent.mkdir()  # write-seam-exempt: private scratch tree
@@ -1669,7 +1678,7 @@ def remove_stale_deployed_files(
                     (
                         f"Could not remove stale file {stale_path}: {exc}. "
                         "Path retained in lockfile; will retry on next "
-                        "'apm install'."
+                        f"'{scoped_command('apm install')}'."
                     ),
                     package=dep_key,
                 )

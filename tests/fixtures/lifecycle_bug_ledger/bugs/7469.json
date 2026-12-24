@@ -1,0 +1,17 @@
+{
+  "issue": 7469,
+  "pr": 7517,
+  "fixed_in": "Unreleased",
+  "summary": "--ssh did not reach virtual-package validation: the downloader was built without the CLI preference and _uses_clone_root_probe ignored it, so --ssh resolved a GitHub virtual file at HEAD over HTTPS while APM_GIT_PROTOCOL=ssh and prefer-ssh resolved it over SSH. install/virtual_validation.py now builds the downloader with the preference, so all three spellings send the same transport sequence and print the same result.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_virtual_dependency_resolves_alike_under_every_ssh_spelling"
+  ],
+  "why_missed": "Transport cells compared one SSH spelling against HTTPS, never the three SSH spellings against each other, so the CLI flag dropping out of the validation probe went unobserved.",
+  "negative_control": "Red on #7430 head 1f682663: github-file and github-subdir fail because the --ssh run sends no SSH and differs from the env run; the ado-file control passes on both heads."
+}

@@ -658,6 +658,7 @@ install-deployment-audit-policy-discovery
 install-deployment-audit-replay
 install-deployment-bundle-admission-owner
 install-deployment-bundle-compile-staging
+install-deployment-bundle-server-name-owner
 install-deployment-bundle-user-scope-root
 install-deployment-bundle-native-layout
 install-deployment-base-integrator
@@ -702,9 +703,11 @@ install-deployment-locked-copy-validity
 install-deployment-lockfile-required
 install-deployment-locked-source-cache
 install-deployment-package-content-hash
+install-deployment-nested-package-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-stat-token-racy
+install-deployment-filesystem-locality
 install-deployment-personal-instruction-writer
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
@@ -751,6 +754,7 @@ install-deployment-policy-mcp-transport-projection
 install-deployment-policy-opened-files
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
+install-deployment-policy-rule-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
 install-deployment-pre-install-deferral
@@ -791,6 +795,7 @@ install-deployment-trust-policy-outcome
 install-deployment-trust-policy-skip-callers
 install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
+install-deployment-frontmatter-hooks-owner
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
@@ -804,6 +809,7 @@ install-deployment-update-registry-integrity
 install-deployment-update-marketplace-provenance
 install-deployment-update-plan-ref-annotation
 marketplace-integrations-agent-plugin-contract
+marketplace-integrations-agent-plugin-package-reader
 marketplace-integrations-authoring-source
 marketplace-integrations-bundle-format-authority
 marketplace-integrations-catalog-freshness
@@ -949,6 +955,10 @@ transport-platform-git-child-environment
 transport-platform-git-credential-origin
 transport-platform-git-semver-preflight
 transport-platform-github-api-base-owner
+transport-platform-host-lookup-port
+transport-platform-https-api-port
+transport-platform-ssh-port-anonymous
+transport-platform-url-authority-owner
 transport-platform-github-credential-class
 transport-platform-github-host-env-owner
 transport-platform-github-throttle
@@ -963,6 +973,7 @@ transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
 transport-platform-inherited-stdio-children
 transport-platform-link-copy-release
+transport-platform-logical-home-rebase
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote

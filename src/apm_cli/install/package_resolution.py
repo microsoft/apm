@@ -9,7 +9,7 @@ tests that patch ``apm_cli.commands.install.DependencyReference`` and
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -249,6 +249,20 @@ def user_scope_rejection_reason(dep_ref: Any, scope: Any) -> str | None:
     return None
 
 
+def parsed_dependency_entries(
+    current_deps: builtins.list, dependency_reference_cls: Any
+) -> Iterator[Any]:
+    """Yield each parseable apm.yml entry as a dependency reference."""
+    for dep_entry in current_deps:
+        try:
+            if isinstance(dep_entry, builtins.str):
+                yield dependency_reference_cls.parse(dep_entry)
+            elif isinstance(dep_entry, builtins.dict):
+                yield dependency_reference_cls.parse_from_dict(dep_entry)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+
+
 def get_existing_dep_ref_for_identity(
     current_deps: builtins.list,
     identity: str,
@@ -256,16 +270,7 @@ def get_existing_dep_ref_for_identity(
     dependency_reference_cls: Any,
 ) -> Any | None:
     """Return the parsed existing manifest entry matching *identity*, or None."""
-    for dep_entry in current_deps:
-        try:
-            if isinstance(dep_entry, builtins.str):
-                existing_ref = dependency_reference_cls.parse(dep_entry)
-            elif isinstance(dep_entry, builtins.dict):
-                existing_ref = dependency_reference_cls.parse_from_dict(dep_entry)
-            else:
-                continue
-        except (ValueError, TypeError, AttributeError, KeyError):
-            continue
+    for existing_ref in parsed_dependency_entries(current_deps, dependency_reference_cls):
         if existing_ref.get_identity() == identity:
             return existing_ref
     return None
@@ -557,8 +562,9 @@ def apply_cli_skill_pin(
     apm_yml_entries: dict,
     *,
     dependency_reference_cls: Any,
+    default_registry: str | None = None,
     logger: Any | None = None,
-) -> None:
+) -> bool | None:
     """Attach, merge, or reset a CLI ``--skill`` pin on ``dep_ref`` in place.
 
     With an explicit ``cli_subset``, merge it additively with any persisted
@@ -568,22 +574,47 @@ def apply_cli_skill_pin(
     refreshed plain-string ``apm.yml`` entry under the reference's canonical key
     so manifest and on-disk state agree on the whole bundle (issue #1786 reset).
     """
+    from apm_cli.core.remediation import scoped_command
+
     identity = dep_ref.get_identity()
     if cli_subset:
+        from apm_cli.install.skill_pin_identity import declared_pin_ref, keep_declared_fields
+
+        registry_wiring.route_skill_pin_to_default_registry(
+            dep_ref,
+            declared_pin_ref(current_deps, dep_ref, dependency_reference_cls),
+            default_registry,
+        )
         dep_ref.skill_subset = normalize_and_merge_skill_subset(
             cli_subset,
             current_deps,
             identity,
             dependency_reference_cls=dependency_reference_cls,
         )
-        return
+        return keep_declared_fields(
+            current_deps, dep_ref, dependency_reference_cls, apm_yml_entries
+        )
     if skill_subset_from_cli:
         dep_ref.skill_subset = None
-        apm_yml_entries[dep_ref.to_canonical()] = dep_ref.to_apm_yml_entry()
+        from apm_cli.install.skill_pin_identity import explicit_git_entry, reset_git_entry
+
+        explicit_git = (  # v1.0.0 without a default registry: the shorthand
+            explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
+            if default_registry
+            else None
+        )
+        if explicit_git is not None:
+            # An explicit ``git:`` entry stays on Git (#7645); '*' resets its bundle.
+            dep_ref.source = "git"
+            apm_yml_entries[dep_ref.to_canonical()] = reset_git_entry(
+                explicit_git, dep_ref.reference
+            )
+        else:
+            apm_yml_entries[dep_ref.to_canonical()] = dep_ref.to_apm_yml_entry()
         if logger:
             logger.verbose_detail(
                 f"    [i] {identity}: skill pin reset to full bundle "
-                "(--skill '*'); a later bare 'apm install' deploys all skills"
+                f"(--skill '*'); a later bare '{scoped_command('apm install')}' deploys all skills"
             )
 
 
@@ -706,18 +737,23 @@ def try_update_existing_dependency_entry(
 
 
 def _ref_only_update(existing: Any, existing_ref: Any, requested_ref: Any) -> dict | None:
-    """The existing ``git:`` object entry with only its ref changed (#5154).
+    """The existing object entry with only its ref changed (#5154, #7644).
 
     ``install <pkg>#<ref>`` with no other selection intent carries identity
     and ref only, so the object's other fields (skills, targets, alias, path)
-    stay. A ``ref:`` field overrides an inline ``git: ...#ref``. ``None``
-    when *existing* is not a ``git:`` object entry.
+    stay: a ``git:`` entry changes its ``ref`` (which overrides an inline
+    ``git: ...#ref``), an ``id:`` entry its ``version``. ``None`` when
+    *existing* is neither.
     """
-    if not isinstance(existing, dict) or not isinstance(existing.get("git"), str):
+    if not isinstance(existing, dict):
+        return None
+    kinds = (("git", "ref"), ("id", "version"))
+    field = next((f for key, f in kinds if isinstance(existing.get(key), str)), None)
+    if field is None:
         return None
     if existing_ref.reference == requested_ref.reference:
         return existing
-    return {**existing, "ref": requested_ref.reference}
+    return {**existing, field: requested_ref.reference}
 
 
 def merge_structured_entry_into_current_deps(
@@ -734,7 +770,8 @@ def merge_structured_entry_into_current_deps(
     """Replace by identity only when effective manifest intent changes.
 
     *ref_only* marks ``install <pkg>#<ref>`` with no other selection intent:
-    an existing ``git:`` object entry then changes only its ref (#5154).
+    an existing ``git:`` or ``id:`` object entry then changes only its ref or
+    version (#5154, #7644).
     """
     for idx, dep_entry in enumerate(current_deps):
         try:
@@ -783,6 +820,8 @@ def merge_structured_entry_into_current_deps(
             ):
                 return False
             if ref_only and (update := _ref_only_update(dep_entry, existing_ref, requested_ref)):
+                if requested_ref.is_insecure and not update.get("allow_insecure"):
+                    update = {**update, "allow_insecure": True}
                 if update is dep_entry:
                     return False
                 structured_entry = update
@@ -852,7 +891,7 @@ class CrossSectionDeclarations:
 
     dev: bool
     moved: tuple[str, ...] = ()
-    borrowed: tuple[tuple[int, str], ...] = ()
+    borrowed: tuple[tuple[int, int, str], ...] = ()
 
 
 def borrow_cross_section_declarations(
@@ -878,7 +917,7 @@ def borrow_cross_section_declarations(
     )
 
     moved: builtins.list[str] = []
-    borrowed: builtins.list[tuple[int, str]] = []
+    borrowed: builtins.list[tuple[int, int, str]] = []
     for package in packages:
         declared = manifest_declarations_of(other_deps, [package])
         if not declared:
@@ -893,8 +932,8 @@ def borrow_cross_section_declarations(
             moved.append(identity)
         elif not already_declared:
             index = next(i for i, entry in enumerate(other_deps) if entry is declared[0])
+            borrowed.append((index, len(current_deps), identity))
             current_deps.append(declared[0])
-            borrowed.append((index, identity))
     return CrossSectionDeclarations(dev, tuple(moved), tuple(borrowed))
 
 
@@ -911,13 +950,11 @@ def settle_cross_section_declarations(
     A lent declaration that validation updated replaces the original at its
     position. Returns whether apm.yml must be written for these sections.
     """
-    from apm_cli.models.dependency.selection import manifest_declarations_of
-
     changed = bool(declarations.moved)
-    for index, identity in declarations.borrowed:
-        # Exactly one match: the lent entry, possibly replaced by validation.
-        declaration = manifest_declarations_of(current_deps, [other_deps[index]])[0]
-        current_deps.remove(declaration)
+    # Validation replaces entries in place, so a lent entry keeps its position even
+    # when routing changed its identity. Last first: a pop shifts only later ones.
+    for index, position, identity in reversed(declarations.borrowed):
+        declaration = current_deps.pop(position)
         if declaration != other_deps[index]:
             other_deps[index] = declaration
             changed = True

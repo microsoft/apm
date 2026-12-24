@@ -37,7 +37,11 @@ from ...native_plugins.scopes import native_harnesses, native_source_current
 from ...utils.path_security import PathTraversalError, ensure_path_within, safe_rmtree
 from ...utils.paths import portable_relpath
 from ...utils.realpath_win import release_held
-from .hook_keeps import _hook_keeps_before_cleanup, _warn_emptied_hook_files_kept
+from .hook_keeps import (
+    _hook_keeps_before_cleanup,
+    _warn_emptied_hook_files_kept,
+    note_kept_hook_path,
+)
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -667,9 +671,10 @@ def _validate_uninstall_packages(
             else:
                 logger.error(
                     _mcp_server_hint(package, lockfile)
-                    or f"Invalid package format: {package}. "
-                    "Use 'owner/repo', 'plugin-name@marketplace', a local path, "
-                    "or a key copied from 'apm deps list'."
+                    # A bare name: an installed local bundle was selected before this.
+                    or f"{package} is not installed: no apm.yml dependency or local bundle "
+                    "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
+                    "path, or a key copied from 'apm deps list'."
                 )
                 packages_not_found.append(package)
                 continue
@@ -1597,6 +1602,7 @@ def _sync_integrations_after_uninstall(
         from apm_cli.core.remediation import KEPT_HOOK_PATH_NEXT_STEP, kept_note
         from apm_cli.integration.hook_ownership import named_link
 
+        note_kept_hook_path(path)
         logger.warning(  # one kept-note owner, with its next step (R143, class 3)
             kept_note(
                 f"managed hook path {named_link(path, display_path)}",

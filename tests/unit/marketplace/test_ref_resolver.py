@@ -344,3 +344,34 @@ class TestGitUrlAndEnvPreservesRetainedGitConfig:
 # ---------------------------------------------------------------------------
 # commit_exists -- real git against a local bare remote (#3458)
 # ---------------------------------------------------------------------------
+
+
+class TestAdoSshCloneUrlsOfAVisualstudioComOrg:
+    """#7288: both marketplace SSH callers send a <org>.visualstudio.com organization to
+    the Services v3 endpoint on ssh.dev.azure.com (Azure documents it for the same
+    organization's dev.azure.com URL); ref_resolver no longer builds the server form."""
+
+    _SOURCE = "https://contoso.visualstudio.com/apm-project/_git/widget"
+
+    def test_ref_resolver(self) -> None:
+        from apm_cli.models.dependency.reference import DependencyReference
+
+        dep = DependencyReference.parse(self._SOURCE)
+        resolver = RefResolver(host=dep.host, transport_scheme="ssh")
+        try:
+            url, _env = resolver._git_url_and_env(dep.repo_url)
+        finally:
+            resolver.close()
+        assert url == f"git@ssh.dev.azure.com:v3/{dep.ado_organization}/apm-project/widget"
+
+    def test_marketplace_package_remote(self) -> None:
+        from apm_cli.marketplace.resolver import _package_remote_access
+        from apm_cli.models.dependency.reference import DependencyReference
+
+        dep = DependencyReference.parse(self._SOURCE)
+        dep.explicit_scheme = "ssh"
+        access = _package_remote_access(dep, None)
+        assert access["transport_scheme"] == "ssh"
+        assert access["remote_url"] == (
+            f"git@ssh.dev.azure.com:v3/{dep.ado_organization}/apm-project/widget"
+        )

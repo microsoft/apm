@@ -986,3 +986,141 @@ def test_a_named_probe_has_the_listing_memos_in_command_window_and_no_more(
     assert before == stale == (False, False)
     assert fresh == (True, True)
     assert config.is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("kind", "said"),
+    [
+        ("loop", "it resolves nowhere (it is a symlink loop)"),
+        ("dangling", "it resolves nowhere (its target does not exist)"),
+        ("unsearchable", "it cannot be followed (EACCES: Permission denied)"),
+    ],
+)
+def test_the_g_preflight_names_why_a_hooks_link_cannot_be_followed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, said: str
+) -> None:
+    """#7279: the -g delete preflight refuses a hooks link it cannot follow, naming the
+    link by its absolute path and the cause: a loop or a missing target resolves nowhere;
+    a folder without search permission is named as itself, never read as absent."""
+    from apm_cli.utils.path_security import (
+        close_preflight_link_pins,
+        following_user_links,
+        pin_user_links_before_changes,
+    )
+
+    if kind == "unsearchable" and os.geteuid() == 0:
+        pytest.skip("chmod 000 is not enforced for root")
+    monkeypatch.setenv("HOME", str(home))
+    root = home / ".copilot"
+    root.mkdir()
+    link = root / "hooks"
+    target = tmp_path / "dotfiles-hooks"
+    target.mkdir()
+    os.symlink(
+        "hooks" if kind == "loop" else target if kind == "unsearchable" else tmp_path / "gone", link
+    )
+    deployed = link / "nb" / "scripts" / "check.sh"
+    if kind == "unsearchable":
+        root.chmod(0)
+    try:
+        with following_user_links([root]):
+            refusal = pin_user_links_before_changes([deployed])
+            close_preflight_link_pins()
+    finally:
+        root.chmod(0o755)
+
+    assert refusal is not None
+    assert refusal.startswith(f"Refusing to remove through the link {link}"), refusal
+    assert said in refusal, refusal
+    if kind == "unsearchable":
+        assert "resolves nowhere" not in refusal, refusal
+        assert refusal.endswith("Make its target reachable, then retry."), refusal
+    else:
+        assert "Point it at the directory it named" in refusal, refusal
+
+
+def test_a_link_that_resolves_is_not_refused(home: Path, tmp_path: Path) -> None:
+    from apm_cli.utils.user_link_policy import unresolved_link_refusal
+
+    target = tmp_path / "dotfiles-hooks"
+    target.mkdir()
+    link = home / ".copilot" / "hooks"
+    link.parent.mkdir(parents=True)
+    os.symlink(target, link)
+
+    assert unresolved_link_refusal(link) is None
+
+
+def test_logical_home_path_handles_symlinked_home_and_root_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.utils.path_security import _home_spellings, logical_home_path
+
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    resolved_real = real_home.resolve()
+
+    # HOME set to symlink: roots strictly below real HOME rebase; HOME itself
+    # rebases only when allow_home=True; unrelated paths stay None.
+    monkeypatch.setenv("HOME", str(sym_home))
+    with following_user_links([sym_home / ".claude"]):
+        assert logical_home_path(resolved_real / ".claude" / "skills") == (
+            sym_home / ".claude" / "skills"
+        )
+        assert logical_home_path(resolved_real) is None
+        assert logical_home_path(resolved_real, allow_home=True) == sym_home
+        assert logical_home_path(tmp_path / "elsewhere") is None
+        # Unrelated link under the resolved home remains refused.
+        other = real_home / "elsewhere"
+        other.symlink_to(tmp_path, target_is_directory=True)
+        assert first_symlink_component(resolved_real, other / "file") == other
+
+    # HOME=/ from a non-root working directory never rebases against cwd.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("HOME", "/")
+    assert _home_spellings() == ("", "")
+    with following_user_links([cwd / ".claude"]):
+        assert logical_home_path(cwd / ".claude" / "skills") is None
+        assert logical_home_path(cwd, allow_home=True) is None
+
+
+def test_a_symlinked_home_rebase_still_refuses_a_link_the_user_does_not_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7488: rebasing a resolved-HOME root to the configured HOME admits only the
+    user's own link. A foreign link under the real HOME that redirects inside HOME
+    (so containment alone would pass) stays refused, even when it is one of the
+    links being followed: ownership alone decides."""
+    from apm_cli.integration.base_integrator import BaseIntegrator
+
+    real_home = tmp_path / "real-home"
+    (real_home / ".ssh").mkdir(parents=True)
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    dotfiles.mkdir(parents=True)
+    (real_home / ".claude").symlink_to(dotfiles, target_is_directory=True)
+    (real_home / ".github").symlink_to(real_home / ".ssh", target_is_directory=True)
+    monkeypatch.setenv("HOME", str(sym_home))
+    resolved_home = real_home.resolve()
+    prefixes = (".claude/", ".github/")
+    followed = [sym_home / ".claude", sym_home / ".github"]
+
+    # Control: while the user owns it, the followed .github link is admitted.
+    with following_user_links(followed):
+        assert BaseIntegrator.validate_deploy_path(
+            ".github/skills/demo/SKILL.md", resolved_home, prefixes
+        )
+
+    _foreign(monkeypatch, real_home / ".github")
+    with following_user_links(followed):
+        assert BaseIntegrator.validate_deploy_path(
+            ".claude/skills/demo/SKILL.md", resolved_home, prefixes
+        )
+        assert not BaseIntegrator.validate_deploy_path(
+            ".github/skills/demo/SKILL.md", resolved_home, prefixes
+        )

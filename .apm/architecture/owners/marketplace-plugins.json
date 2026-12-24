@@ -22,6 +22,7 @@
       "selectors": [
         "src/apm_cli/policy/ci_checks.py",
         "src/apm_cli/policy/ci_checks_support.py",
+        "src/apm_cli/policy/replay_failure.py",
         "src/apm_cli/install/phases/lockfile.py"
       ],
       "guards": [
@@ -183,7 +184,7 @@
     {
       "id": "agent-plugin-package-projection",
       "decision": "Agent Plugin compatibility package projection",
-      "owner": "agent_plugins/projection.py (project_agent_plugin_package)",
+      "owner": "agent_plugins/projection.py (project_agent_plugin_package); models/validation.py (agent_plugin_package) is the one reader manifest walkers (deps/reachability.py, install/local_content_verdict.py, integration/mcp_config_view.py) use for an installed Agent Plugin, whose apm.yml is a config-only sidecar (#7511)",
       "selectors": [
         "src/apm_cli/agent_plugins/projection.py",
         "src/apm_cli/models/validation.py",
@@ -191,7 +192,7 @@
         "src/apm_cli/install/drift_replay_support.py",
         "src/apm_cli/install/native_plugin_admission.py"
       ],
-      "guards": ["marketplace-integrations-package-projection"]
+      "guards": ["marketplace-integrations-package-projection", "marketplace-integrations-agent-plugin-package-reader"]
     },
     {
       "id": "legacy-plugin-skill-membership",

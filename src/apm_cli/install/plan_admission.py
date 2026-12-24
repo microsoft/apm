@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from apm_cli.install.context import InstallContext
 
 
@@ -127,11 +129,20 @@ def bin_deploy_denial(package_info: Any, policy: Any) -> str | None:
 
 
 def _declared_exec_types(
-    package_info: Any, package_name: str, *, whole: bool = False
+    package_info: Any,
+    package_name: str,
+    *,
+    whole: bool = False,
+    skill_hooks: Callable[[], Any] | None = None,
+    lock: Any = None,
 ) -> tuple[str, Path, bool, tuple[str, ...]]:
     """Scan one materialized package as the install gate does (native union included).
 
     *whole* is the routing owner's answer (``loads_whole``); never re-derived here.
+    *skill_hooks* provides the trust context: a package declaring no hooks is
+    scanned again for skills whose frontmatter declares them when the gate is on
+    now, whatever the lock recorded (a row locked with the gate off records none).
+    With *lock*, its row, only a row that can hold a hooked skill asks.
     """
     from apm_cli.install.exec_gate import native_install, resolve_package_key
     from apm_cli.security.executables import scan_package_executables
@@ -141,12 +152,53 @@ def _declared_exec_types(
     install = Path(package_info.install_path)
     native = whole or native_install(package_info)
     if native:
-        exec_types = native_plugin_exec_types(install)
+        # A skill frontmatter hook is asked for whenever the gate is on now: a native row
+        # records no per-file SKILL.md, and one locked with the gate off no exec status.
+        asks = skill_hooks is None or _gate_on_now(skill_hooks)
+        exec_types = native_plugin_exec_types(install, skill_hooks=asks)
     else:
         exec_types = scan_package_executables(
             install, package_name, "", approval_identity=pkg_key
         ).exec_types
+        if (
+            skill_hooks is not None
+            and (lock is None or lock_row_may_hold_hooked_skill(lock))
+            and "hooks" not in exec_types
+            and _gate_on_now(skill_hooks)
+        ):
+            exec_types = scan_package_executables(
+                install, package_name, "", approval_identity=pkg_key, skill_hooks=True
+            ).exec_types
     return pkg_key, install, native, tuple(exec_types)
+
+
+def _gate_on_now(trust_ctx_provider: Callable[[], Any]) -> bool:
+    """Whether the executables gate is on, answered once per command.
+
+    Every replay check asks the same question; the first builds the trust
+    context and the rest reuse its answer, never across commands.
+    """
+    from apm_cli.core.invocation_memo import fill_per_invocation
+
+    return fill_per_invocation(
+        "skill-hooks-gate-on",
+        None,
+        lambda: bool(getattr(trust_ctx_provider(), "gate_enabled", False)),
+    )
+
+
+def lock_row_may_hold_hooked_skill(row: Any) -> bool:
+    """Whether a lock row can hold a skill whose frontmatter declares hooks.
+
+    It deployed a ``SKILL.md``, or it was locked with the gate on (it records an
+    exec status). Only such a row asks the trust context whether the gate is on
+    now, so a row locked with the gate off is judged again when it turns on, and
+    every other row reads nothing.
+    """
+    deployed = getattr(row, "deployed_files", None) or ()
+    return getattr(row, "exec_status", None) is not None or any(
+        path.endswith("/SKILL.md") for path in deployed
+    )
 
 
 def _recorded_deployed_types(dep: Any, exec_types: tuple[str, ...]) -> tuple[str, ...]:
@@ -176,7 +228,7 @@ def locked_exec_decision(
     key = dep.get_unique_key()
     whole = replays_whole(dep, package_info, targets, key)
     decision = current_exec_decision(
-        trust_ctx, package_info, key, whole=whole, transitive=dep.depth > 1
+        trust_ctx, package_info, key, whole=whole, transitive=dep.depth > 1, lock=dep
     )
     if (
         whole

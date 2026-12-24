@@ -1,0 +1,33 @@
+{
+  "issue": 7341,
+  "pr": 7346,
+  "fixed_in": "Unreleased",
+  "summary": "A dependencies.deny pattern did not apply alike to a local bundle at both scopes. At project scope a bundle path declared in apm.yml was matched by its path only, so a name pattern (**/<name>, _local/<name>) let it install with no message even under enforcement: block; at user scope apm install -g <path> was matched by its names only, so a path pattern let it install. A -g refusal also printed an 'apm approve -g' hint first, which could not succeed for the refused bundle. Both routes now take the bundle's name subjects from one builder (install/bundle_admission.bundle_name_subjects), the path as given joins the deny-only subjects (with_path_subject), one matcher judges them, and the bundle approval notices print only after policy admits the bundle. A declared bundle whose name cannot be read (for example an apm.lock.yaml that is a directory) now fails closed under a blocking deny (one [x] line, nothing written) and is reported once under warn; with --root the declared bundle is read next to apm.yml (ctx.source_root), not under the deploy root.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[project-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[project-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[project-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[user-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[user-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_blocking_deny_refuses_a_local_bundle_and_writes_nothing[user-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[project-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[project-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[project-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-name]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-local]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_warning_deny_reports_a_local_bundle_and_installs[user-path]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_an_admitted_bundle_approval_hint_runs_as_printed",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_bundle_whose_name_cannot_be_read_fails_closed_under_a_blocking_deny[block]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_bundle_whose_name_cannot_be_read_fails_closed_under_a_blocking_deny[warn]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_bundle_whose_name_cannot_be_read_fails_closed_under_a_blocking_deny[no-deny]",
+    "tests/lifecycle/security/test_local_bundle_deny_scope.py::test_a_root_install_meets_the_name_deny_of_a_declared_bundle"
+  ],
+  "why_missed": "The local-bundle deny cells drove one route per pattern kind (names through apm install <bundle>, paths through a declared apm.yml entry); no cell crossed every pattern kind with both scopes under the same policy, and no refusal cell asserted that a refused install offers no approval (law: a policy refusal is the same on every route to the same package).",
+  "negative_control": "On main e029bc00 (B2, macOS host_guard seat) 8 of 12 scope cells fail: the project-scope name cells (block exits 0 and deploys; warn prints nothing) and the -g path cells (same), and the -g name refusals print an 'apm approve -g' hint that exits 1 when run verbatim. The project path cells and the -g name block cells pass on main and on the fix, and the admitted-bundle control's hint converges on both. On 9f3288fd the unreadable-name block cell installs with no policy line and the --root cell installs into the deploy root; without a deny list the unreadable bundle prints no policy line on both."
+}

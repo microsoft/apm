@@ -8,22 +8,41 @@ the ``.gemini/`` pair) included (source: src/apm_cli/install/transaction.py).
 A plain install afterwards deploys and records the new target.
 
 CELL: OP=install SRC=local-path PRIM=hook SCOPE=project TGT=widened FROZEN=on
+
+PROMISE: P-INV-I3 -- ``apm install --frozen`` and ``apm audit --ci`` agree on
+whether apm.lock.yaml records everything the install deploys, with the same
+remedy. With the row of a deployed skill folder, or of one of its files, missing
+(the other rows and the files stay), the no-op path, the full path and ``audit --ci``
+all refuse, name the row and print one remedy; run verbatim, it records the row and
+all three pass (#7381). With the folder row missing and a file of the user's own
+in that folder, install keeps the folder as the user's and writes no row for it:
+all three pass and change nothing, as on v1.0.0. A local package dropped from apm.yml with its lock row kept
+still passes ``--frozen`` and fails ``audit --ci``: a strict known failure (#7670).
+
+CELL: OP={install --frozen, audit --ci} SRC=git PRIM=skill SCOPE=project
+      LOCK={missing-folder-row, missing-file-row, missing-folder-row+own-file}
 """
 
 from __future__ import annotations
 
 import re
+import shlex
+import shutil
 
 import pytest
+import yaml
 
+from tests.lifecycle import driver, law_c
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.scenarios._kit import Scenario, assert_changes
 from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.services import ORG
 
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.lifecycle_smoke,
-    pytest.mark.promise("P-INV-I7", "P-LAW-transaction.failed_command_preserves_state"),
+    pytest.mark.promise("P-INV-I7", "P-INV-I3", "P-LAW-transaction.failed_command_preserves_state"),
 ]
 
 # The lock records neither the added target's files nor its native (MCP/LSP)
@@ -61,3 +80,365 @@ def test_a_refused_frozen_widening_leaves_no_hook_config(
     scenario.run("install")
     scenario.assert_deployed()
     scenario.finish()
+
+
+_FOLDER = ".agents/skills/a"
+_FILE = ".agents/skills/a/SKILL.md"
+_UNRECORDED = "apm.lock.yaml does not record everything this install deploys"
+_ORPHAN_DISAGREES = KnownFailure(
+    "#7670",
+    "install --frozen passes and audit --ci refuses a kept local package's lock row",
+    r"frozen and audit disagree",
+)
+
+
+def _publish_pair(world) -> None:
+    """Publish ``lifecycle/p-pair`` v1.0.0: a git package with skills ``a`` and ``b``."""
+    source = world.root / "p-pair"
+    for skill in ("a", "b"):
+        path = source / ".apm" / "skills" / skill / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: {skill}\ndescription: {skill}\n---\nUse {skill}.\n", "ascii")
+    (source / "apm.yml").write_text("name: p-pair\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/p-pair", source)
+
+
+def _installed_with_a_row_dropped(world, row: str) -> bytes:
+    """#7381's repro: a git package with skills ``a`` and ``b`` installed for copilot,
+    then *row* dropped from the dependency's ``deployed_files`` (the lock re-serialised;
+    its hash key, the ``deployments`` ledger and every deployed file stay). Returns the
+    edited lock bytes."""
+    use_policy(world, "allow")
+    _publish_pair(world)
+    installed = driver.run(world, ("install", f"{ORG}/p-pair#v1.0.0"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (world.project / _FILE).is_file()
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dependency,) = lock["dependencies"]
+    assert row in dependency["deployed_files"], lock
+    dependency["deployed_files"].remove(row)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    return lock_path.read_bytes()
+
+
+def _frozen(world, *, full: bool, argv: tuple[str, ...] = ("install", "--frozen")):
+    """*argv* on the full path (the fast paths off, as under CI) or with the fast paths
+    on (no CI marker in the environment), tracing the fast path's one decision line."""
+    from apm_cli.install.verdict_record import _NO_HIT_ENV
+
+    saved = dict(world.env)
+    for name in _NO_HIT_ENV:  # the CI markers only; the world's own routing stays
+        if not name.startswith(("PROXY_", "ARTIFACTORY_", "APM_")):
+            world.env.pop(name, None)
+    world.env["APM_INSTALL_FAST_PATH"] = "0" if full else "trace"
+    try:
+        return driver.run(world, argv)
+    finally:
+        world.env.clear()
+        world.env.update(saved)
+
+
+def test_a_clean_frozen_reinstall_stays_the_fast_no_op(lifecycle_world) -> None:
+    """Control for #7388: with every deployed file recorded, ``install --frozen`` is
+    the fast path's no-op and changes nothing."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _publish_pair(world)
+    installed = driver.run(world, ("install", f"{ORG}/p-pair#v1.0.0"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    frozen = _frozen(world, full=False)
+
+    said = " ".join((frozen.stdout + frozen.stderr).split())
+    assert frozen.returncode == 0, said
+    assert "install fast path: no-op" in said, said
+    assert law_c.capture(roots) == before, said
+
+
+_TRACE = re.compile(r"^\[i\] install fast path: .*\n?", re.MULTILINE)
+_ELAPSED = re.compile(r"\d+\.\d+s\b")
+
+
+def _refusal(result) -> str:
+    """The command's output without the fast path's trace line and timings."""
+    return _ELAPSED.sub("Ns", _TRACE.sub("", result.stdout + result.stderr))
+
+
+def test_frozen_refuses_a_lockfile_missing_a_file_row_on_either_path(lifecycle_world) -> None:
+    """#7388: a deployed file the lock does not record fails ``install --frozen`` the
+    same way whether the fast path or the full pipeline runs: the fast path declines on
+    it, both print one refusal with one remedy and change nothing, and the remedy run
+    verbatim records the file so the next frozen install passes on both paths."""
+    world = lifecycle_world
+    _installed_with_a_row_dropped(world, _FILE)
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    fast = _frozen(world, full=False)
+    fast_said = " ".join((fast.stdout + fast.stderr).split())
+    assert fast.returncode == 1, fast_said
+    assert "install fast path: full run (deployed file not recorded)" in fast_said, fast_said
+    assert law_c.capture(roots) == before, fast_said
+    full = _frozen(world, full=True)
+    full_said = " ".join((full.stdout + full.stderr).split())
+    assert full.returncode == 1, full_said
+    assert law_c.capture(roots) == before, full_said
+
+    assert _refusal(fast) == _refusal(full), (fast_said, full_said)
+    assert _UNRECORDED in full_said, full_said
+    assert f"- {_FILE} is deployed by this install but not recorded" in full_said, full_said
+    remedies = {
+        name: re.findall(r"Run '(apm [^']+)'", said)
+        for name, said in (("fast", fast_said), ("full", full_said))
+    }
+    assert remedies["fast"] == remedies["full"] and len(remedies["full"]) == 1, remedies
+    (remedy,) = remedies["full"]
+    repaired = _frozen(world, full=False, argv=tuple(shlex.split(remedy)[1:]))
+    assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert _FILE in lock["dependencies"][0]["deployed_files"], lock
+    for full_path in (False, True):
+        again = _frozen(world, full=full_path)
+        assert again.returncode == 0, again.stdout + again.stderr
+
+
+def _orphaned_local_package(world) -> bytes:
+    """#7255's state: a local package installed, then dropped from ``apm.yml`` and
+    its ``apm_modules/_local`` copy deleted, its lock row kept. Returns the lock bytes."""
+    use_policy(world, "allow")
+    package = world.project / "pkgs" / "loc"
+    skill = package / ".apm" / "skills" / "loc" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: loc\ndescription: loc\n---\nUse loc.\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: loc\nversion: 1.0.0\n", encoding="ascii")
+    installed = driver.run(world, ("install", "./pkgs/loc"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    (copy,) = (world.project / "apm_modules" / "_local").iterdir()
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    declared = manifest["dependencies"]["apm"]
+    assert len(declared) == 1, manifest
+    manifest["dependencies"]["apm"] = []
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    shutil.rmtree(copy)
+    return (world.project / "apm.lock.yaml").read_bytes()
+
+
+def test_a_prompt_named_skill_is_not_a_skill_folder_for_audit(lifecycle_world) -> None:
+    """#7381's thread: a dependency prompt and agent named SKILL deploy for claude as
+    ``.claude/commands/SKILL.md`` and ``.claude/agents/SKILL.md``. They are files, not
+    skill folders: the lock install writes passes ``audit --ci`` and both frozen paths,
+    as on v1.0.0. A real skill's folder row removed by hand is still refused by audit."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    source = world.root / "p-named"
+    for rel, body in (
+        (".apm/skills/a/SKILL.md", "---\nname: a\ndescription: a\n---\nUse a.\n"),
+        (".apm/prompts/SKILL.prompt.md", "---\ndescription: p\n---\nRun it.\n"),
+        (".apm/agents/SKILL.agent.md", "---\ndescription: g\n---\nAct.\n"),
+    ):
+        (source / rel).parent.mkdir(parents=True, exist_ok=True)
+        (source / rel).write_text(body, encoding="ascii")
+    (source / "apm.yml").write_text("name: p-named\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/p-named", source)
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    installed = driver.run(world, ("install", f"{ORG}/p-named#v1.0.0"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (world.project / ".claude/commands/SKILL.md").is_file()
+    assert (world.project / ".claude/agents/SKILL.md").is_file()
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    for name, result in _legs(world).items():
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 0, (name, said)
+        assert "[x]" not in said, (name, said)
+    assert law_c.capture(roots) == before, "a passing leg changed the project"
+
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dependency,) = lock["dependencies"]
+    dependency["deployed_files"].remove(".claude/skills/a")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    edited = lock_path.read_bytes()
+
+    audited = driver.run(world, ("audit", "--ci"))
+
+    said = " ".join((audited.stdout + audited.stderr).split())
+    assert audited.returncode == 1, said
+    assert ".claude/skills/a is deployed by apm install but not recorded" in said, said
+    assert ".claude/commands is" not in said and ".claude/agents is" not in said, said
+    assert lock_path.read_bytes() == edited, "audit --ci rewrote apm.lock.yaml"
+
+
+def test_a_local_bundle_file_row_dropped_passes_every_leg(lifecycle_world) -> None:
+    """#7678 limit (#7684): a local bundle's rows live in ``local_deployed_files``
+    beside the project's own; audit does not judge them. With one bundle file row
+    removed by hand, ``audit --ci`` and both ``--frozen`` paths exit 0, as on v1.0.0,
+    where no reinstall but ``apm install <bundle>`` could restore the row."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    installed = driver.run(world, ("install", str(world.packages["p-pack:bundle"].spec)))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    rows = [r for r in lock.get("local_deployed_files") or [] if not r.endswith("/")]
+    hashed = set(lock.get("local_deployed_file_hashes") or {})
+    dropped = next(r for r in rows if r in hashed and (world.project / r).is_file())
+    lock["local_deployed_files"].remove(dropped)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    for name, result in _legs(world).items():
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 0, (name, dropped, said)
+        assert f"{dropped} is deployed by apm install but not recorded" not in said, (name, said)
+    assert law_c.capture(roots) == before, "a passing leg changed the project"
+
+
+_EXTRA = ".agents/skills/a/notes.md"
+
+
+def _folder_row_dropped_beside_an_extra_file(world) -> bytes:
+    """The folder row dropped, and a file the lock does not list added to that folder."""
+    edited = _installed_with_a_row_dropped(world, _FOLDER)
+    (world.project / _EXTRA).write_text("my notes\n", encoding="ascii")
+    return edited
+
+
+# Each case: its setup, and the subject every refusal of that state must name.
+_I3_CASES = {
+    "folder-row": (lambda world: _installed_with_a_row_dropped(world, _FOLDER), _FOLDER),
+    "file-row": (lambda world: _installed_with_a_row_dropped(world, _FILE), _FILE),
+    "orphan-local": (_orphaned_local_package, "./pkgs/loc"),  # #7670
+}
+_I3_PARAMS = [
+    pytest.param(case, marks=[_ORPHAN_DISAGREES.mark()] if case == "orphan-local" else [])
+    for case in sorted(_I3_CASES)
+]
+
+
+def _verdict(result, subject: str) -> bool:
+    """One leg's verdict: a refusal exits 1 naming *subject*; a pass exits 0 with no
+    error line. Anything else (an unrelated failure) fails the cell outright."""
+    said = result.stdout + result.stderr
+    if result.returncode == 0:
+        assert "[x]" not in said, said
+        return False
+    assert result.returncode == 1, said
+    assert re.search(rf"- {re.escape(subject)}(\s|$)", said, re.MULTILINE), said
+    return True
+
+
+def _remedies(result) -> list[str]:
+    return re.findall(r"Run '(apm [^']+)'", " ".join((result.stdout + result.stderr).split()))
+
+
+def _legs(world) -> dict:
+    """The no-op path, the full path and ``audit --ci`` on the project as it stands."""
+    return {
+        "frozen-noop": _frozen(world, full=False),
+        "frozen-full": _frozen(world, full=True),
+        "audit-ci": driver.run(world, ("audit", "--ci")),
+    }
+
+
+@pytest.mark.parametrize("case", _I3_PARAMS)
+def test_frozen_and_audit_agree_on_one_lockfile(lifecycle_world, case: str) -> None:
+    """I3 (#7381, #7670): both ``--frozen`` paths and ``audit --ci`` give one verdict
+    on the same project state. A lock missing a row ``apm install`` writes is refused
+    by all three with one remedy, which run verbatim converges."""
+    world = lifecycle_world
+    setup, subject = _I3_CASES[case]
+    edited = setup(world)
+    lock_path = world.project / "apm.lock.yaml"
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+    verdicts, remedies, results = {}, set(), {}
+    for name, full in (("frozen-noop", False), ("frozen-full", True)):
+        results[name] = frozen = _frozen(world, full=full)
+        lock_path.write_bytes(edited)
+        verdicts[name] = _verdict(frozen, subject)
+        if verdicts[name]:
+            remedies.add(_refusal(frozen))
+    assert len(remedies) <= 1, remedies
+
+    results["audit-ci"] = audited = driver.run(world, ("audit", "--ci"))
+
+    assert lock_path.read_bytes() == edited, "audit --ci rewrote apm.lock.yaml"
+    verdicts["audit-ci"] = _verdict(audited, subject)
+    assert len(set(verdicts.values())) == 1, f"frozen and audit disagree (refused?): {verdicts}"
+    assert all(verdicts.values()), verdicts
+    assert law_c.capture(roots) == before, "a refused leg changed the project"
+    noop_said = " ".join((results["frozen-noop"].stdout + results["frozen-noop"].stderr).split())
+    assert "install fast path: full run (deployed file not recorded)" in noop_said, noop_said
+    found = {name: _remedies(result) for name, result in results.items()}
+    assert all(len(r) == 1 for r in found.values()), found
+    assert len({r[0] for r in found.values()}) == 1, found
+    (remedy,) = found["audit-ci"]
+    assert remedy == "apm install --no-frozen", found
+    for result in results.values():
+        assert (result.stdout + result.stderr).isascii(), result.stdout + result.stderr
+
+    repaired = _frozen(world, full=False, argv=tuple(shlex.split(remedy)[1:]))
+    assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    assert subject in lock["dependencies"][0]["deployed_files"], lock
+    for name, result in _legs(world).items():
+        assert result.returncode == 0, (name, result.stdout + result.stderr)
+    settled = law_c.capture(roots)
+    again = _frozen(world, full=False, argv=tuple(shlex.split(remedy)[1:]))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert law_c.capture(roots) == settled, "a repeated remedy changed the project"
+
+
+def test_a_skill_folder_holding_a_file_of_your_own_passes_every_leg(lifecycle_world) -> None:
+    """#7381's limit: with the folder row missing and a file the lock does not list in
+    that folder, install keeps the folder as a local skill and writes no row for it, so
+    the no-op path, the full path and ``audit --ci`` all pass, as on v1.0.0. Frozen says
+    it skipped the folder; nothing changes a byte."""
+    world = lifecycle_world
+    edited = _folder_row_dropped_beside_an_extra_file(world)
+    lock_path = world.project / "apm.lock.yaml"
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    legs = _legs(world)
+
+    for name, result in legs.items():
+        said = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode == 0, (name, said)
+        assert "[x]" not in said, (name, said)
+        assert result.stdout.isascii() and result.stderr.isascii(), (name, said)
+        if name != "audit-ci":
+            assert "1 file skipped -- local files exist, not managed by APM" in said, said
+    assert lock_path.read_bytes() == edited, "a leg rewrote apm.lock.yaml"
+    assert (world.project / _EXTRA).read_text(encoding="ascii") == "my notes\n"
+    assert law_c.capture(roots) == before, "a leg changed the project"
+
+
+def test_a_complete_lock_passes_every_leg_and_stays_byte_equal(lifecycle_world) -> None:
+    """Control for #7381: a lock recording every row passes the no-op path, the full
+    path and ``audit --ci``, and none of them changes a byte."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _publish_pair(world)
+    installed = driver.run(world, ("install", f"{ORG}/p-pair#v1.0.0"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+
+    legs = _legs(world)
+
+    for name, result in legs.items():
+        said = result.stdout + result.stderr
+        assert result.returncode == 0, (name, said)
+        assert "[x]" not in said, (name, said)
+    assert law_c.capture(roots) == before

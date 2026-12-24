@@ -45,6 +45,11 @@ pytestmark = [
 
 # The record names Claude and Cursor; both merge hooks into one shared config.
 _LINKED_TARGETS = ("claude", "cursor")
+# An enforcing org policy for cells that run with policy on (it denies nothing they install).
+_POLICY = (
+    "name: org\nversion: '1.0'\nenforcement: block\n"
+    "dependencies:\n  deny: ['acme/never-installed']\n"
+)
 
 
 def _hook_package(root: Path) -> None:
@@ -891,13 +896,13 @@ def test_user_scope_refuses_an_inner_link_into_a_package_or_apm_tree(
     assert _tree_bytes(guarded) == guarded_before, "wrote into a package or APM tree"
     assert link.is_symlink() and os.readlink(link) == pointer
     remedy = "Replace the symlink with a regular directory or remove it, then retry."
-    if destination == "package-source":  # R153: an apm.yml found is named, with the way out
-        remedy = (
-            f"It resolves into the APM package at {package.resolve() / 'apm.yml'}: point "
-            f".claude/{kind} at a directory without an apm.yml, or install at project scope "
-            "(without -g)."
-        )
     refusal = f"Refusing deployment through a symlinked path component: .claude/{kind} -> {pointer}. {remedy}"
+    if destination == "package-source":  # R153, #7259: one message, whichever guard meets it
+        refusal = (
+            f"Refusing to write through the link {link} -> {pointer}. It resolves into the APM "
+            f"package at {package.resolve() / 'apm.yml'}: point {link} at a directory without "
+            "an apm.yml, or install at project scope (without -g)."
+        )
     assert text.count(refusal) == 1, text
 
 
@@ -955,13 +960,10 @@ def test_user_scope_refuses_a_dotfiles_link_into_a_directory_holding_apm_yml(
     assert _home_state(home) == before, text  # nothing written, checked first
     assert link.is_symlink() and os.readlink(link) == pointer
     assert not any((dotfiles / "claude").iterdir()), "wrote into the package"
-    assert (
-        text.count(f"Refusing deployment through a symlinked path component: .claude -> {pointer}.")
-        == 1
-    )
     remedy = (
-        f"It resolves into the APM package at {dotfiles.resolve() / 'apm.yml'}: point .claude"
-        " at a directory without an apm.yml, or install at project scope (without -g)."
+        f"Refusing to write through the link {link} -> {pointer}. It resolves into the APM "
+        f"package at {dotfiles.resolve() / 'apm.yml'}: point {link} at a directory without "
+        "an apm.yml, or install at project scope (without -g)."
     )
     assert text.count(remedy) == 1, text  # R153: the link, the apm.yml found, the way out
 
@@ -1624,3 +1626,282 @@ def test_user_scope_drop_only_reinstall_under_a_foreign_link_is_incomplete_then_
     again = world.apm("install", "-g", cwd=home, expect=None)
     assert again.returncode == 0
     assert lock_path.read_bytes() == settled
+
+
+def _packed_hook_bundle(world: ReplayWorld) -> Path:
+    """A packed hooks-only bundle (E2's #7276 layout): one hook config and its script."""
+    source = world.isolated.package_root / "hooked"
+    write(
+        source / "apm.yml",
+        "name: hooked\nversion: 1.0.0\ndescription: d\nlicense: MIT\ndependencies:\n  apm: []\n",
+    )
+    hook = {"type": "command", "command": "${PLUGIN_ROOT}/scripts/check.sh", "timeout": 5}
+    write(
+        source / ".apm" / "hooks" / "guard.json",
+        json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}, indent=2) + "\n",
+    )
+    write(source / "scripts" / "check.sh", "#!/bin/sh\nexit 0\n")
+    world.apm("install", "--no-policy", "--target", "copilot", cwd=source)
+    world.apm("pack", "-o", "dist", cwd=source)
+    return source / "dist" / "hooked-1.0.0"
+
+
+@pytest.mark.parametrize("where", ["under-home", "outside-home"])
+@pytest.mark.parametrize("target", ["copilot", "claude"])
+def test_user_scope_uninstall_removes_hooks_through_a_linked_hooks_folder(
+    tmp_path: Path, apm_binary_path: Path, target: str, where: str
+) -> None:
+    """#7276: ~/.<harness>/hooks links to a dotfiles folder; install -g writes the bundle's
+    hooks through it, and uninstall -g removes them through it, exit 0, keeping the link
+    under HOME, and drops the bundle from the user lock. Outside HOME is the control."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home = world.isolated.home
+    bundle = _packed_hook_bundle(world)
+    dump_yaml(
+        {"name": "me", "version": "1.0.0", "targets": [target]},
+        world.isolated.config_root / "apm.yml",
+    )
+    folder = home / "dotfiles" / "hooks" if where == "under-home" else tmp_path / "dotfiles-hooks"
+    folder.mkdir(parents=True)
+    link = home / _root(target) / "hooks"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(folder, link, target_is_directory=True)
+    world.apm("install", "-g", str(bundle), cwd=home)
+    placed = sorted(path for path in folder.rglob("*") if path.is_file())
+    assert any(path.name == "check.sh" for path in placed), placed
+    lock = world.isolated.config_root / "apm.lock.yaml"
+
+    removed = world.apm("uninstall", "-g", str(bundle), cwd=home, expect=None)
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert "Removed hooks from local bundle 'hooked'" in said, said
+    assert [path for path in folder.rglob("*") if path.is_file()] == [], said
+    assert "hooked" not in lock.read_text(encoding="utf-8"), said
+    assert folder.is_dir(), said
+    assert link.is_symlink() and Path(os.readlink(link)) == folder, said
+    _assert_logical_lock_rows(world)
+
+
+def _skill_package(root: Path) -> None:
+    write(root / "apm.yml", "name: pl\nversion: 1.0.0\n")
+    write(
+        root / ".apm" / "skills" / "pl" / "SKILL.md",
+        "---\nname: pl\ndescription: sample skill\n---\n\n# pl\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "symlink_home", "link_dotfiles"),
+    [
+        ("claude", True, True),
+        ("copilot", True, True),
+        ("claude", False, True),
+        ("claude", True, False),
+    ],
+    ids=[
+        "claude-symhome-dotfiles",
+        "agents-symhome-dotfiles",
+        "claude-realhome-dotfiles",
+        "claude-symhome-plain",
+    ],
+)
+def test_user_scope_skill_install_with_symlinked_home_and_dotfiles_link(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    target: str,
+    symlink_home: bool,
+    link_dotfiles: bool,
+) -> None:
+    """#7477: symlinked HOME plus dotfiles-linked ~/.claude or ~/.agents deploys skills cleanly."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    real_home = world.isolated.home
+    package = world.isolated.package_root / "pl"
+    _skill_package(package)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": [target]},
+        world.isolated.config_root / "apm.yml",
+    )
+
+    if symlink_home:
+        sym_home = tmp_path / "sym-home"
+        sym_home.symlink_to(real_home)
+        effective_home = sym_home
+        real_str = str(real_home)
+        sym_str = str(sym_home)
+        for key, value in list(world.env.items()):
+            if isinstance(value, str) and value.startswith(real_str):
+                world.env[key] = sym_str + value[len(real_str) :]
+        world.env["HOME"] = sym_str
+        world.env["USERPROFILE"] = sym_str
+    else:
+        effective_home = real_home
+
+    root_rel = ".claude" if target == "claude" else ".agents"
+    link = real_home / root_rel
+    dotfiles_dir = tmp_path / f"dotfiles-{root_rel.lstrip('.')}"
+    keep_file = dotfiles_dir / "keep.txt"
+    pointer: str | None = None
+    if link_dotfiles:
+        dotfiles_dir.mkdir(parents=True)
+        keep_file.write_bytes(b"keep-me\n")
+        os.symlink(dotfiles_dir, link, target_is_directory=True)
+        pointer = os.readlink(link)
+
+    # Policy ON: an enforcing org policy the -g commands and the audit load.
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    policy_cmd = world.apm("config", "set", "policy-source", str(policy), cwd=effective_home)
+    assert (policy_cmd.stdout + policy_cmd.stderr).isascii(), policy_cmd.stdout + policy_cmd.stderr
+
+    first = world.apm("install", "-g", str(package), cwd=effective_home)
+    out = first.stdout + first.stderr
+    assert out.isascii(), out
+    assert "enforcement=block" in out, out  # policy ON, applied
+
+    skill_root = dotfiles_dir if link_dotfiles else link
+    deployed_skill = skill_root / "skills" / "pl" / "SKILL.md"
+    assert deployed_skill.is_file(), out
+    if link_dotfiles:
+        assert link.is_symlink() and os.readlink(link) == pointer, out
+        assert keep_file.read_bytes() == b"keep-me\n", out
+        _assert_logical_lock_rows(world)
+    lock_data = load_yaml(world.isolated.config_root / "apm.lock.yaml") or {}
+    locators = [
+        entry.get("value", "")
+        for entry in lock_data.get("deployments") or []
+        if isinstance(entry, dict)
+    ]
+    assert any(
+        f"{root_rel}/skills/pl/SKILL.md" in v or v == "skills/pl/SKILL.md" for v in locators
+    ), locators
+
+    before_state = _home_state(real_home)
+    before_dotfiles = _home_state(dotfiles_dir) if link_dotfiles else None
+    before_skill = deployed_skill.read_bytes()
+    rerun = world.apm("install", "-g", str(package), cwd=effective_home)
+    assert (rerun.stdout + rerun.stderr).isascii(), rerun.stdout + rerun.stderr
+    assert deployed_skill.read_bytes() == before_skill
+    assert _home_state(real_home) == before_state
+    if before_dotfiles is not None:
+        assert link.is_symlink() and os.readlink(link) == pointer
+        assert _home_state(dotfiles_dir) == before_dotfiles
+
+    frozen = world.apm("install", "-g", "--frozen", cwd=effective_home)
+    assert (frozen.stdout + frozen.stderr).isascii(), frozen.stdout + frozen.stderr
+    assert deployed_skill.read_bytes() == before_skill
+    assert _home_state(real_home) == before_state
+    if before_dotfiles is not None:
+        assert link.is_symlink() and os.readlink(link) == pointer
+        assert _home_state(dotfiles_dir) == before_dotfiles
+
+    config_cwd = (
+        effective_home / world.isolated.config_root.relative_to(real_home)
+        if symlink_home
+        else world.isolated.config_root
+    )
+    audited = world.apm("audit", "--ci", "--no-fail-fast", cwd=config_cwd)
+    assert audited.returncode == 0, audited.stdout + audited.stderr
+    assert (audited.stdout + audited.stderr).isascii(), audited.stdout + audited.stderr
+    if link_dotfiles:
+        assert link.is_symlink() and os.readlink(link) == pointer
+        assert keep_file.read_bytes() == b"keep-me\n"
+
+
+def test_user_scope_copilot_skill_receipt_keeps_its_target_at_claude_config_dir_home(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7488: with Claude and Copilot, a symlinked HOME, a linked ~/.agents and
+    CLAUDE_CONFIG_DIR=$HOME, Claude's general root never claims the Copilot skill: its
+    receipt stays under Copilot's skills root and --frozen verifies it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    real_home = world.isolated.home
+    package = world.isolated.package_root / "pl"
+    _skill_package(package)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude", "copilot"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    real_str, sym_str = str(real_home), str(sym_home)
+    for key, value in list(world.env.items()):
+        if isinstance(value, str) and value.startswith(real_str):
+            world.env[key] = sym_str + value[len(real_str) :]
+    world.env.update(HOME=sym_str, USERPROFILE=sym_str, CLAUDE_CONFIG_DIR=sym_str)
+    dotfiles = tmp_path / "dotfiles-agents"
+    dotfiles.mkdir()
+    os.symlink(dotfiles, real_home / ".agents", target_is_directory=True)
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    world.apm("config", "set", "policy-source", str(policy), cwd=sym_home)
+
+    installed = world.apm("install", "-g", str(package), cwd=sym_home)
+
+    out = installed.stdout + installed.stderr
+    assert "enforcement=block" in out, out  # policy ON, applied
+    assert out.isascii(), out
+    assert (dotfiles / "skills" / "pl" / "SKILL.md").is_file(), out
+    lock = load_yaml(world.isolated.config_root / "apm.lock.yaml") or {}
+    rows = [
+        (entry.get("target"), entry.get("value"))
+        for entry in lock.get("deployments") or []
+        if isinstance(entry, dict)
+    ]
+    assert ("copilot", ".agents/skills/pl/SKILL.md") in rows, rows
+    _assert_logical_lock_rows(world)
+    frozen = world.apm("install", "-g", "--frozen", cwd=sym_home)
+    assert (frozen.stdout + frozen.stderr).isascii(), frozen.stdout + frozen.stderr
+    # audit --ci in this world is #7567 (APM_HOME's store read as Claude content).
+
+
+def test_frozen_refuses_an_edited_skill_under_a_linked_claude_root_at_a_symlinked_home(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7488 with #7514: HOME reached through a symlink (macOS /var -> /private/var) and a
+    dotfiles-linked ~/.claude. An edited deployed skill makes --frozen list that file with
+    the tip, never a raw encoder error; the tip, run verbatim, converges."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    real_home = world.isolated.home
+    package = world.isolated.package_root / "pl"
+    _skill_package(package)
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "targets": ["claude"]},
+        world.isolated.config_root / "apm.yml",
+    )
+    sym_home = tmp_path / "sym-home"
+    sym_home.symlink_to(real_home)
+    real_str, sym_str = str(real_home), str(sym_home)
+    for key, value in list(world.env.items()):
+        if isinstance(value, str) and value.startswith(real_str):
+            world.env[key] = sym_str + value[len(real_str) :]
+    world.env.update(HOME=sym_str, USERPROFILE=sym_str)
+    dotfiles = tmp_path / "dotfiles-claude"
+    dotfiles.mkdir()
+    os.symlink(dotfiles, real_home / ".claude", target_is_directory=True)
+    policy = write(tmp_path / "org-policy.yml", _POLICY)
+    world.apm("config", "set", "policy-source", str(policy), cwd=sym_home)
+    installed = world.apm("install", "-g", str(package), cwd=sym_home)
+    assert "enforcement=block" in installed.stdout + installed.stderr  # policy ON, applied
+    skill = dotfiles / "skills" / "pl" / "SKILL.md"
+    deployed = skill.read_bytes()
+    skill.write_bytes(deployed + b"\nMy own note.\n")
+    before = _home_state(dotfiles)
+    before_home = _home_state(real_home)
+
+    refused = world.apm("install", "-g", "--frozen", cwd=sym_home, expect=1)
+
+    text = " ".join((refused.stdout + refused.stderr).split())
+    assert "Cannot encode deployment path" not in text, text
+    assert "- .claude/skills/pl/SKILL.md: expected" in text, text
+    tip = (
+        "Tip: nothing was deployed. Move the edited files aside, then run 'apm install -g' to "
+        "restore the locked content."
+    )
+    assert tip in text, text
+    assert _home_state(dotfiles) == before, "the refused --frozen wrote"
+    assert _home_state(real_home) == before_home, "the refused --frozen wrote under HOME"
+    # The tip, verbatim: move the edited file aside, then run 'apm install -g'.
+    skill.rename(tmp_path / "SKILL.md.mine")
+    world.apm("install", "-g", cwd=sym_home)
+    assert skill.read_bytes() == deployed
+    world.apm("install", "-g", "--frozen", cwd=sym_home)
+    world.apm("audit", "--ci", "--no-fail-fast", cwd=sym_home / ".apm")

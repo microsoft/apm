@@ -267,6 +267,15 @@ def emit_intentional_stdout(text: str) -> None:
         data = data[os.write(1, data) :]
 
 
+def write_aborted() -> None:
+    """End an interrupt the way click ends one: a newline, then "Aborted!" (#7235).
+
+    Plain bytes on stderr, for an interrupt that arrives before click runs.
+    """
+    sys.stderr.write("\nAborted!\n")
+    sys.stderr.flush()
+
+
 def _rich_echo(
     message: str,
     color: str = "white",

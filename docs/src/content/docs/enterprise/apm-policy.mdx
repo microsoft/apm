@@ -54,8 +54,9 @@ Priya, on the Contoso platform team, starts in `warn` so nothing breaks on day o
    same-named repository on another host would also match. `deny` always wins over
    `allow`, and both apply to transitive dependencies too. For a local bundle
    (`apm install <bundle>`), both judge the packages its embedded `apm.lock.yaml`
-   records. `deny` also matches the bundle's own name (`_local/<name>`); `allow` never
-   does, because the bundle author picks that name. Under an allow list, a bundle that
+   records. `deny` also matches the bundle's own name (`_local/<name>`) and its path as
+   given, whether the bundle is installed by path or declared in `apm.yml`, at project
+   and user scope alike; `allow` never does, because the bundle author picks that name. Under an allow list, a bundle that
    records no packages is a violation: `warn` reports it, `block` refuses the install
    before any file is written.
 
@@ -160,6 +161,8 @@ apm install
 
 - **Replaces discovery.** Unset, discovery works as before. Same-host `extends:` parents
   of the selected policy still apply; `extends: org` is refused, because it needs discovery.
+  In a local policy file, a relative parent such as `extends: ./org.yml` resolves next to
+  that file, not the current directory.
 - **Fails closed.** A missing, malformed or unreachable source, or a `policy.hash`
   mismatch, stops install, update and audit before anything is written, whatever
   `policy.fetch_failure_default` says. APM never falls back to discovery or to a stale
@@ -201,9 +204,15 @@ that discovery cannot reach: a plain git remote, another host, or an air-gapped
 install. The source is a local path, `owner/repo`, or an `https://` URL.
 
 ```bash frame="terminal"
-apm install --policy ./vendor/apm-policy.yml        # air-gapped: no network
+apm install --policy ./vendor/apm-policy.yml        # the file needs no network
 apm install --policy https://policies.corp.example/apm-policy.yml
 ```
+
+A local file adds no network request, but with `--policy`, org discovery is tried at most
+once per command. For no policy network contact at all, select the file with
+[`APM_POLICY_SOURCE`](#select-a-policy-source-instead-of-discovery). For air-gapped
+deployments, `PROXY_REGISTRY_ONLY=1` also skips the automatic update check; see
+[Environment variables](../../reference/environment-variables/).
 
 - **Adds, never removes.** The source combines with any discovered org policy under
   the tighten-only merge below. It cannot re-allow what the org policy denies or lower
@@ -267,7 +276,8 @@ prints its path.
 A policy can `extends:` a parent, such as an enterprise baseline that several
 organizations share. A child can tighten, never loosen: allow lists intersect, deny lists
 union, `enforcement` and `fetch_failure` take the stricter value. Cross-host `extends:`
-is rejected, and an unreachable parent fails closed.
+is rejected, and an unreachable parent fails closed. A `./` or `../` parent of a local
+policy file resolves against the folder of the file that declares it.
 
 ```mermaid
 graph LR

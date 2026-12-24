@@ -20,7 +20,6 @@ from ..core.remediation import (
     BUNDLE_PACKAGES_UNRECORDED,
     CONTENT_HASHES_MISSING,
     REQUIRED_PACKAGE_UNLOCKED,
-    UNMANAGED_FILE_TRACK,
 )
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
@@ -1107,14 +1106,6 @@ def _check_scripts_policy(
     )
 
 
-# Appended once to a non-empty unmanaged-files report so a flagged file is
-# self-resolving: the reader learns how to track it or how to suppress it.
-_UNMANAGED_NEXT_ACTION = (
-    f"Next: {UNMANAGED_FILE_TRACK.clause()}, "
-    "or add a glob to unmanaged_files.exclude to suppress it."
-)
-
-
 def _classify_primitive_type(rel_path: str) -> str | None:
     """Lazily classify an already-flagged unmanaged file by APM convention.
 
@@ -1146,12 +1137,6 @@ def _classify_primitive_type(rel_path: str) -> str | None:
     if ".mcp" in segments:
         return "mcp"
     return None
-
-
-_FLOOR_NOTE = (
-    "A parent policy still checks files a child policy's unmanaged_files.exclude lists: "
-    "an exclusion only narrows its own policy. Move it into the parent policy to apply it."
-)
 
 
 def _check_unmanaged_files(
@@ -1224,6 +1209,8 @@ def _check_unmanaged_files(
 
     details: list[str] = []
     flagged: set[str] = set(scan.exempt)
+    # Only a path the child actually skipped can explain an exclusion note.
+    excluded: set[str] = set()
     from .unmanaged_scan import absolute_claims
 
     absolute = absolute_claims(project_root, deployed, dir_prefix_tuple, scan.files)
@@ -1236,13 +1223,21 @@ def _check_unmanaged_files(
         if _claimed(rel, file_path):
             continue
         if first_matching_pattern(rel, exclude) is not None:
+            if policy.floors:
+                excluded.add(rel)
             continue
         flagged.add(rel)
         primitive_type = _classify_primitive_type(rel)
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, primitive_type, deny_hit))
     planned = _unclaimed_projected_writes(
-        projected_writes, scan.roots, exclude, deployed, dir_prefix_tuple, flagged
+        projected_writes,
+        scan.roots,
+        exclude,
+        deployed,
+        dir_prefix_tuple,
+        flagged,
+        excluded=excluded if policy.floors else None,
     )
     for rel in planned:
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
@@ -1256,13 +1251,25 @@ def _check_unmanaged_files(
         )
 
     floors = unmanaged_scan.floor_flags(project_root, policy, scan, _claimed, flagged, _planned)
+    # Lazy: the advice text is needed only when a report is rendered (import budget).
+    from .unmanaged_remedy import DIRECTORIES_FLOOR_NOTE, EXCLUDE_FLOOR_NOTE, unmanaged_next_action
+
     floor_only = floors.files
     refused = [*scan.refused, *(line for line, _ in floors.refused)]
     for rel in sorted(floor_only):
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
     unmanaged_count = len(details)
-    notes = tuple(scan.notes) + ((_FLOOR_NOTE,) if floor_only or floors.refused else ())
+    notes = tuple(scan.notes)
+    # Directory refusals happen before exclusion matching. A chain can also
+    # have both excluded files and files outside the child's scan.
+    narrowed_dirs = unmanaged_scan.refuses_outside_scope(project_root, scan, floors) or any(
+        rel not in excluded for rel in floor_only
+    )
+    if narrowed_dirs:
+        notes += (DIRECTORIES_FLOOR_NOTE,)
+    if not excluded.isdisjoint(floor_only):
+        notes += (EXCLUDE_FLOOR_NOTE,)
 
     if not details and not refused:
         return CheckResult(
@@ -1275,7 +1282,7 @@ def _check_unmanaged_files(
     # One report carries a single next-action hint after the per-file lines;
     # a refused entry (outside the project) leads and names its own fix.
     if details:
-        details.append(_UNMANAGED_NEXT_ACTION)
+        details.append(unmanaged_next_action(floors, floor_only, excluded, narrowed_dirs))
     details[:0] = refused
     refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
@@ -1296,7 +1303,16 @@ def _check_unmanaged_files(
             rule_hits=hits,
         )
 
-    # action == "deny"
+    # action == "deny". Only parent floors deny: the refusal names their policy (#7091).
+    own_deny = policy.effective_action == "deny" and (own_count or scan.refused)
+    floor_deny = [
+        floors.origins.get(key)
+        for key, action in [*floors.refused, *floor_only.items()]
+        if action == "deny"
+    ]
+    rule_source = None
+    if floor_deny and all(floor_deny) and not own_deny:
+        rule_source = " and ".join(dict.fromkeys(floor_deny))
     return CheckResult(
         name="unmanaged-files",
         passed=False,
@@ -1304,6 +1320,7 @@ def _check_unmanaged_files(
         details=details,
         notes=notes,
         rule_hits=hits,
+        rule_source=rule_source,
     )
 
 
@@ -1507,8 +1524,7 @@ def _check_pinned_constraints(
 
 
 def _check_dependency_content_hashes(
-    lockfile,
-    policy: IntegrityPolicy,
+    lockfile, policy: IntegrityPolicy, *, project_root: Path | None = None
 ) -> CheckResult:
     """Check that persisted non-local dependencies carry required hashes.
 
@@ -1519,16 +1535,20 @@ def _check_dependency_content_hashes(
     a project with no lockfile dependencies satisfies this rule vacuously.
     """
     check_name = "dependency-content-hashes"
+    from apm_cli.install.bundle_admission import locked_local_bundle_report
     from apm_cli.install.integrity import (
         enforce_require_hashes,
         require_hashes_enabled,
     )
 
+    root = project_root or Path.cwd()
     if not require_hashes_enabled(policy):
+        report = lockfile and locked_local_bundle_report(lockfile, root, require_hashes=False)
         return CheckResult(
             name=check_name,
             passed=True,
             message="Dependency content hashes not required by policy",
+            details=report.unchecked if report else [],
         )
     if lockfile is None:
         return CheckResult(
@@ -1558,10 +1578,19 @@ def _check_dependency_content_hashes(
             details=[str(exc)],
             rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
         )
+    report = locked_local_bundle_report(lockfile, root, require_hashes=True)
+    if report.refusals:
+        return CheckResult(
+            name=check_name,
+            passed=False,
+            message=report.refusals[0].splitlines()[0],
+            details=[line for refusal in report.refusals for line in refusal.splitlines()],
+            rule_hits=(value_hit(0, "security.integrity.require_hashes", True),),
+        )
     return CheckResult(
         name=check_name,
         passed=True,
-        message="All locked dependencies carry required content hashes",
+        message=report.summary or "All locked dependencies carry required content hashes",
     )
 
 
@@ -1730,9 +1759,9 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     mcp_list = list(mcp_deps) if mcp_deps is not None else []
 
     def _run(check: CheckResult) -> bool:
-        """Append check and return True if fail-fast should stop."""
+        """Append check and return True if fail-fast should stop (a named stop, #7358)."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # -- Dependency checks (1-6) -----------------------------------
     bundle = bundled_deps if isinstance(bundled_deps, LocalBundleSubjects) else None
@@ -1987,26 +2016,26 @@ def run_policy_checks(
     # Fail-closed checks run before any fail-fast exit: enforcement: warn
     # downgrades the earlier violations, never these (FAIL_CLOSED_POLICY_CHECKS).
     hash_check = _check_dependency_content_hashes(
-        lock,
-        policy.security.integrity,
+        lock, policy.security.integrity, project_root=project_root
     )
-    stop = fail_fast and not dep_result.passed
+    # A stop names the checks it skips as one report-level not-run part (#7358).
+    stop = result.stopped(next((c for c in dep_result.checks if not c.passed), None), fail_fast)
     if not stop and trust_check is not None:
         result.checks.append(trust_check)
-        stop = fail_fast and not trust_check.passed
+        stop = result.stopped(trust_check, fail_fast)
     if stop:
         if not hash_check.passed:
             result.checks.append(hash_check)
         return result
 
     result.checks.append(hash_check)
-    if fail_fast and not hash_check.passed:
+    if result.stopped(hash_check, fail_fast):
         return result
 
     def _run(check: CheckResult) -> bool:
         """Append check and return True if fail-fast should stop."""
         result.checks.append(check)
-        return fail_fast and not check.passed
+        return result.stopped(check, fail_fast)
 
     # -- Disk-level checks that only apply to full-project audits --
 
@@ -2046,8 +2075,8 @@ def run_policy_checks(
     if _run(_check_scripts_policy(raw_yml, policy.manifest)):
         return result
 
-    # Unmanaged files check (16)
-    _run(
+    # Unmanaged files check (16): the last one, so it appends without a stop (#7358).
+    result.checks.append(
         _check_unmanaged_files(
             project_root,
             lock,

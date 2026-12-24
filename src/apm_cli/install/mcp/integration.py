@@ -163,16 +163,9 @@ def run_owned_mcp_integration(
     if not dependencies and not old_owned:
         return 0
     new_names = _OwnedMCPIntegrator.get_server_names(dependencies)
-    conflicts = {
-        name
-        for name in new_names
-        if (existing := lockfile.mcp_config_provenance.get(name)) is not None
-        and existing != owner_token
-    }
-    if conflicts:
-        raise ValueError(
-            "Bundle MCP server name conflicts with another owner: " + ", ".join(sorted(conflicts))
-        )
+    from apm_cli.install.mcp.ownership import refuse_mcp_owner_conflicts
+
+    refuse_mcp_owner_conflicts(lockfile, new_names, owner_token)
 
     previous_targets = {target: set(names) for target, names in lockfile.mcp_target_servers.items()}
     # Claims naming the retired Copilot MCP files are healed, never live ownership.

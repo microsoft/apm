@@ -124,6 +124,7 @@ LIFECYCLE_SMOKE_SHARD_JOBS = (
     "lifecycle-smoke-shard-8",
     "lifecycle-smoke-shard-9",
     "lifecycle-smoke-shard-10",
+    "lifecycle-smoke-shard-11",
 )
 LIFECYCLE_SMOKE_SHARDS = tuple(range(1, len(LIFECYCLE_SMOKE_SHARD_JOBS) + 1))
 # The aggregate also requires the cross-shard GATE cell coverage check (#4031).
@@ -1660,9 +1661,9 @@ def test_lifecycle_shard_binding_drift_fails(
         ("python -m pytest", "pytest"),
         ('--shard-index "$LIFECYCLE_SHARD"', ""),
         (f"@{SHARD_FILE_LIST}", " ".join(LIFECYCLE_SMOKE_ROOTS)),
-        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 10"),
+        ("--durations=20", "--durations=20 -p scripts.ci_sharding --shard-count 11"),
         ('--shard-index "$LIFECYCLE_SHARD"', "--shard-index 1"),
-        ("--shard-count 10", "--shard-count 9"),
+        ("--shard-count 11", "--shard-count 10"),
         (f"--shard-durations {LIFECYCLE_SMOKE_DURATIONS}", ""),
         ("--durations=20", "--durations=20 --splits 2 --group 1"),
         ("--durations=20", "--durations=20 -k partial"),
@@ -2083,6 +2084,17 @@ def _assert_release_plan_gates_tag_runs(release: WorkflowNode) -> None:
     plan = workflow_job(release, RELEASE_PLAN_JOB)
     step = workflow_step(plan, "Decide validation mode")
     assert step["run"] == "python3 scripts/release_plan.py"
+    names = [step.get("name") for step in plan["steps"]]
+    bar_name = "Check the release bar and the approved notes digest"
+    assert names.index(bar_name) < names.index("Decide validation mode")
+    bar = workflow_step(plan, bar_name)
+    assert "release-check" in bar["run"] and "continue-on-error" not in bar
+    assert '--approved-sha256-from-tag "$REF_NAME"' in bar["run"]
+    notes = workflow_step(plan, "Extract the release notes body")
+    assert "if" not in notes and "cmp release-notes.md expected-notes.md" in notes["run"]
+    publish = workflow_step(workflow_job(release, "create-release"), "Create GitHub Release")
+    assert publish["with"]["generate_release_notes"] is False
+    assert publish["with"]["body_path"] == "./dist/release-notes/release-notes.md"
     assert "if" not in step and "continue-on-error" not in step
     assert "continue-on-error" not in plan
     exempt: dict[str, tuple[str, ...]] = {}
@@ -2246,6 +2258,7 @@ SHARD_FILE_LIST_JOBS = (
 SHARDED_ROOTS = (
     "tests/unit",
     "tests/integration",
+    "tests/lifecycle",
     "tests/test_console.py",
     "tests/red_team",
     "tests/fixtures/policy",

@@ -661,8 +661,17 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
 
     if not _provable(lock):
         return False
+    from apm_cli.install.nested_packages import NestingIndex
+
     proven: set[str] = set()
-    for dep in lock.get("dependencies") or []:
+    rows = lock.get("dependencies") or []
+    # Packages the lock places inside another's folder: their own row covers them (#7330).
+    located = [_package_parts(dep.get) for dep in rows]
+    nesting = NestingIndex(
+        (str(n), tuple(p) if p else None, bool(dep.get("content_hash")))
+        for n, (p, dep) in enumerate(zip(located, rows, strict=True))
+    )
+    for number, dep in enumerate(rows):
         for rel, expected in (dep.get("deployed_file_hashes") or {}).items():
             if has_linked_parent(root, rel, proven):
                 return False  # the engine never deploys through a link (#5438)
@@ -670,7 +679,7 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
             # The engine's own judgment of a present deployed file (diff_apply._plan_files).
             if data is None or f"sha256:{canonical_digest(data)}" != expected:
                 return False
-        parts = _package_parts(dep.get)
+        parts = located[number]
         expected = dep.get("content_hash")
         package = root.joinpath("apm_modules", *parts) if parts else None
         if package is None or package.is_symlink() or not package.is_dir():
@@ -683,7 +692,13 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
         # The package bytes and its carried licence copies (W3d R3), in one walk that
         # also refuses entries the hash skips: links, special files, excluded names.
         if not verify_locked_package(
-            package, str(expected), records, framed=framed, whole_tree=True
+            package,
+            str(expected),
+            records,
+            framed=framed,
+            whole_tree=True,
+            nested=nesting.nested_dirs(str(number)),
+            descendants=nesting.descendant_dirs(str(number)),
         ):
             return False
         from apm_cli.install.cache_pin import marker_is_current
@@ -868,6 +883,9 @@ def replay(argv: list[str]) -> bool:
 
         lock = acquire_lifecycle_lock()  # never over a concurrent install's partial state
         record, stdout_text = _verified_stdout(argv, Path.cwd())
+        from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+        discard_staging_leftovers(Path.cwd())  # a no-op install clears them too (#7223)
         stderr_text = str(record.get("stderr", ""))
         for stream, text in ((sys.stdout, stdout_text), (sys.stderr, stderr_text)):
             text.encode(getattr(stream, "encoding", None) or "utf-8")

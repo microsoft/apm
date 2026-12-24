@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from dataclasses import dataclass, field, replace  # noqa: F401
 from pathlib import Path
@@ -674,3 +675,33 @@ class TestCoworkLinuxSpecificMessage:
         msg = ctx.logger.error.call_args[0][0]
         assert "no auto-detection on Linux" not in msg
         assert "no OneDrive path detected" in msg
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_a_root_created_before_a_later_root_fails_is_removed(tmp_path: Path) -> None:
+    """A bundle install that cannot create a later root leaves no earlier one behind (#7295)."""
+    from apm_cli.install.phases.targets import deploy_with_selected_roots
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    first = replace(KNOWN_TARGETS["cursor"], root_dir="made")
+    second = replace(KNOWN_TARGETS["gemini"], root_dir="locked/blocked")
+    locked.chmod(0o555)
+    deployed: list[str] = []
+    try:
+        with pytest.raises(SystemExit):
+            deploy_with_selected_roots(
+                lambda **_kw: deployed.append("deploy") or {},
+                [first, second],
+                tmp_path,
+                "cursor,gemini",
+                False,
+                None,
+                False,
+            )
+    finally:
+        locked.chmod(0o755)
+
+    assert not (tmp_path / "made").exists()
+    assert not (tmp_path / "locked" / "blocked").exists()
+    assert deployed == []

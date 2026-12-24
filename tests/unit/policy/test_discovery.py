@@ -1072,12 +1072,15 @@ class TestAutoDiscover(unittest.TestCase):
         )
         mock_ado_fetch.return_value = PolicyFetchResult(outcome="absent")
 
+        # The port of an https:// remote is kept (an SSH remote's never is, #7253).
+        remote = "https://ado.example.test:8443/DefaultCollection/Project/_git/repo"
         with (
             patch.dict(
                 os.environ,
                 {"ADO_HOST": "ado.example.test"},
                 clear=False,
             ),
+            patch("apm_cli.policy.discovery._git_remote_origin_url", return_value=remote),
             tempfile.TemporaryDirectory() as tmpdir,
         ):
             _auto_discover(Path(tmpdir), no_cache=True)
@@ -1162,8 +1165,10 @@ class TestAutoDiscover(unittest.TestCase):
         mock_extract.return_value = ("contoso", "gitlab.example.test", 8443)
         mock_gitlab_fetch.return_value = PolicyFetchResult(outcome="absent")
 
+        remote = "https://gitlab.example.test:8443/contoso/repo.git"
         with (
             patch.dict(os.environ, {"GITLAB_HOST": "gitlab.example.test"}, clear=False),
+            patch("apm_cli.policy.discovery._git_remote_origin_url", return_value=remote),
             tempfile.TemporaryDirectory() as tmpdir,
         ):
             result = _auto_discover(Path(tmpdir), no_cache=True)

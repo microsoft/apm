@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 DISABLED_HOOKS_DIR = "disabled-hooks"
@@ -58,6 +58,28 @@ def split_edited_configs(
             unchanged = False
         (retirable if unchanged else edited).append(value)
     return tuple(retirable), tuple(edited), tuple(unproven)
+
+
+def bundle_config_path(project_root: Path, value: str, targets) -> Path | None:
+    """The one resolver of a per-file config row, for the edit check and the removal.
+
+    A row under a per-file target's hooks folder, else an absolute row of a root
+    relocated outside HOME (``COPILOT_HOME``, #7229) under that root; ``None`` when refused.
+    """
+    from apm_cli.install.local_bundle_hook_trust import (
+        _hooks_dir_prefix,
+        _per_file_targets,
+        _script_path,
+        contained_bundle_path,
+    )
+
+    per_file = _per_file_targets(targets)
+    prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in per_file)
+    path = contained_bundle_path(project_root, value, prefixes)
+    if path is None and Path(value).is_absolute():
+        found = _script_path(project_root, value, per_file)
+        path = found[0] if found else None
+    return path
 
 
 def kept_config_notice(project_root: Path, value: str, slug: str) -> str:
@@ -183,6 +205,146 @@ def moved_aside_notice(
     )
 
 
+def script_row_slugs(project_root: Path, value: str, bases: Collection[str]) -> tuple[str, ...]:
+    """The bundle slugs a lock row may name under the hook script *bases*, most specific
+    base first (Claude's ``hooks/`` and Copilot's ``hooks/scripts/`` can share a root).
+
+    The one resolver of "is this row a bundle's script" (#7289): the row as recorded,
+    else both sides as :func:`config_key` reads them, so a row install recorded at the
+    resolved spelling of a folder the user linked (``<root>/hooks`` into dotfiles) is
+    still the bundle's. A row with an empty, ``.`` or ``..`` segment names nothing.
+    """
+    from apm_cli.install.local_bundle_hook_trust import _relative_value
+
+    rel = _relative_value(value, project_root).replace("\\", "/")
+    if any(part in ("", ".", "..") for part in rel.split("/")[rel.startswith("/") :]):
+        return ()
+    ordered = sorted(bases, key=len, reverse=True)
+    found = [_slug_after(rel, base, "/") for base in ordered if rel.startswith(base)]
+    if not found:
+        # Longest resolved folder first: two roots' links may share one folder (#7372).
+        key = config_key(project_root, value)
+        stems = sorted(
+            (
+                os.path.normcase(os.path.realpath(Path(project_root) / base)) + os.sep
+                for base in ordered
+            ),
+            key=len,
+            reverse=True,
+        )
+        found = [_slug_after(key, stem, os.sep) for stem in stems if key.startswith(stem)]
+    return tuple(slug for slug in found if slug)
+
+
+def script_row_owner(
+    project_root: Path,
+    value: str,
+    bases: Collection[str],
+    known: Collection[str] = (),
+    runs: Callable[[str, str], bool] | None = None,
+) -> str | None:
+    """The one bundle a hook script row belongs to (#7334).
+
+    Where Claude's ``hooks/`` and Copilot's ``hooks/scripts/`` share a root, a row
+    reads as a slug under each base. When two readings name bundles in *known*, the
+    one whose own hook entries run the row (*runs*) owns it; when both or neither do,
+    no bundle does, so no uninstall removes a script another bundle runs (#7373). Otherwise the
+    most specific base names its owner, unless only a less specific reading names a
+    bundle in *known*.
+    """
+    slugs = script_row_slugs(project_root, value, bases)
+    folded = {os.path.normcase(slug) for slug in known}
+    # One bundle may read under both bases (Claude's and Copilot's): it is one reading.
+    named = list(
+        {
+            os.path.normcase(slug): slug for slug in slugs if os.path.normcase(slug) in folded
+        }.values()
+    )
+    if runs is not None and len(named) > 1:
+        running = [slug for slug in named if runs(slug, value)]
+        # Both run it, or neither: no one bundle may remove it (#7373).
+        return running[0] if len(running) == 1 else None
+    return named[0] if named else (slugs[0] if slugs else None)
+
+
+def shared_script_rows(
+    project_root: Path, lock_paths, bases, known, runs, slug: str
+) -> list[tuple[str, bool]]:
+    """The script rows *slug* may claim that :func:`script_row_owner` gives no one bundle,
+    each with whether two or more of the bundles named by it run it (else none does).
+
+    An uninstall keeps them and names them: another installed bundle's hooks may run them.
+    """
+    folded = {os.path.normcase(name) for name in known}
+    rows = []
+    for value in sorted(lock_paths):
+        names = [
+            name
+            for name in script_row_slugs(project_root, value, bases)
+            if os.path.normcase(name) in folded
+        ]
+        named = {os.path.normcase(name) for name in names}
+        if len(named) > 1 and os.path.normcase(slug) in named:
+            if script_row_owner(project_root, value, bases, known, runs) is None:
+                running = runs is not None and sum(bool(runs(n, value)) for n in names) > 1
+                rows.append((value, running))
+    return rows
+
+
+def _slug_after(text: str, base: str, sep: str) -> str | None:
+    slug, found, _rest = text[len(base) :].partition(sep)
+    return slug if slug and found else None
+
+
+def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path, Path] | None:
+    """``(file, root)`` for a row install recorded through the user's ``<root>/hooks`` link
+    at its resolved spelling (#7289), or ``None``. Only at ``-g``, only through a hooks
+    folder that is a link the ``-g`` link policy follows (the user's, never into a
+    package), only below its target, never a row with a ``.``/``..`` segment, and never
+    through a folder below the hooks root that is a link the same policy refuses."""
+    from apm_cli.utils.path_security import owned_link_target
+    from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
+
+    rel = value.replace("\\", "/")
+    if not USER_LINK_ROOTS.get() or any(p in (".", "..") for p in rel.split("/")):
+        return None
+    key = config_key(project_root, value)
+    for target in targets or ():
+        if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
+            continue
+        hooks = Path(project_root) / target.root_dir / "hooks"
+        if not hooks.is_symlink() or owned_link_target(hooks) is None:
+            continue
+        real = os.path.realpath(hooks)
+        if key.startswith(os.path.normcase(real) + os.sep):
+            spelled = Path(value) if Path(value).is_absolute() else Path(project_root) / value
+            if not _links_admitted(spelled.parent, (Path(real), hooks)):
+                return None
+            return Path(os.path.realpath(spelled.parent)) / spelled.name, Path(real)
+    return None
+
+
+def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
+    """Whether every link between a hooks root in *bases* and *folder* is one the ``-g``
+    link policy follows: the user's own and never into a package. Resolving *folder*
+    whole would hide such a link from the removal guard (#7355: one owner,
+    path_security.owned_link_target)."""
+    from apm_cli.utils.path_security import owned_link_target
+
+    for base in bases:
+        try:
+            parts = folder.relative_to(base).parts
+        except ValueError:
+            continue
+        current = base
+        for part in parts:
+            current = current / part
+            if current.is_symlink() and owned_link_target(current) is None:
+                return False
+        return True
+    return False
+
+
 def config_key(project_root: Path, value: str) -> str:
     """The canonical key of a recorded config, so each file is acted on once.
 
@@ -231,11 +393,6 @@ def settle_edited_configs(
     (no recorded hash) is moved aside on either path (R156); one it cannot move stays
     in place with its claim and the caller reports the retirement incomplete.
     """
-    from apm_cli.install.local_bundle_hook_trust import (
-        _hooks_dir_prefix,
-        _per_file_targets,
-        contained_bundle_path,
-    )
     from apm_cli.utils.path_security import SymlinkedDeployError
 
     # One config can be recorded in several spellings (relative, absolute, through a
@@ -246,13 +403,12 @@ def settle_edited_configs(
     configs = tuple(
         min(forms, key=lambda form: (Path(form).is_absolute(), form)) for forms in aliases.values()
     )
-    prefixes = tuple(_hooks_dir_prefix(target.root_dir) for target in _per_file_targets(targets))
     retirable, edited, unproven = split_edited_configs(
         project_root,
         configs,
         lock_paths,
         recorded,
-        lambda value: contained_bundle_path(project_root, value, prefixes),
+        lambda value: bundle_config_path(project_root, value, targets),
     )
     diagnostics, logger, *scoped = report
     user_scope = scoped[0] if scoped and scoped[0] is not None else None
@@ -268,7 +424,7 @@ def settle_edited_configs(
             notices.append(kept_config_notice(project_root, value, slug))
             continue
         why = admitted if revoked else "no recorded hash proves it unedited"
-        path = contained_bundle_path(project_root, value, prefixes)
+        path = bundle_config_path(project_root, value, targets)
         try:
             aside = move_aside(project_root, path, value, lock_dir=lock_dir, user_scope=user_scope)
         except SymlinkedDeployError as exc:
@@ -477,7 +633,9 @@ def set_aside_edited_scripts(
     so a withdrawn approval must not leave it where any hook entry may run it.
     It moves, byte-identical and not executable, under APM's ``disabled-hooks``
     state (never overwritten), and one line names it and how to restore it.
-    An unedited script is retired by the byte check as before.
+    So does a script with no recorded hash outside the deploy root (a relocated
+    root or the user's hooks link): nothing proves it unedited. An unedited
+    script is retired by the byte check as before.
     """
     from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
     from apm_cli.install.local_bundle_hook_trust import _script_path
@@ -491,7 +649,13 @@ def set_aside_edited_scripts(
             continue  # refused or linked paths are the byte check's to name
         digest = recorded.get(value)
         try:
-            if digest is None or digest == compute_file_hash(found[0]):
+            # Any link below the root, the user's followed hooks link included, relocates it.
+            at_root = found[1] == project_root and os.path.realpath(found[0]) == os.path.join(
+                os.path.realpath(project_root), os.path.relpath(found[0], project_root)
+            )
+            if digest is None and at_root:
+                continue  # unhashed at the deploy root itself: the byte check retires it
+            if digest is not None and digest == compute_file_hash(found[0]):
                 continue
             refuse_linked_aside(project_root, scripts, targets, lock_dir, report)
             aside = move_aside(

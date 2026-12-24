@@ -6,7 +6,10 @@ one completion and rollback owner.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,24 +24,103 @@ def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
         unless_lockfile_commits,
     )
 
-    def put_back() -> None:
-        # restore() discards the journal once every path is back, and otherwise keeps
-        # the pre-command copies in a recovery folder: never delete that folder here.
-        issues = journal.restore()
-        if issues:  # never let a failed commit read as "nothing changed"
-            from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
-            from apm_cli.utils.console import _rich_error, _rich_warning
-
-            for path, why in issues:
-                if why == RETAINED_COPIES_REASON:
-                    _rich_warning(f"The pre-command copies are kept in {path}.")
-                else:
-                    _rich_error(f"Could not put {path} back after the failed command: {why}")
-
-    if not unless_lockfile_commits(put_back):
+    if not unless_lockfile_commits(lambda: _put_back(journal)):
         return False
     after_lockfile_commit(journal.discard)
     return True
+
+
+def _put_back(journal: DeployJournal) -> None:
+    """Restore every path *journal* recorded, naming each one that could not be."""
+    # restore() discards the journal once every path is back, and otherwise keeps
+    # the pre-command copies in a recovery folder: never delete that folder here.
+    issues = journal.restore()
+    if issues:  # never let a failed commit read as "nothing changed"
+        from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+        from apm_cli.utils.console import _rich_error, _rich_warning
+
+        for path, why in issues:
+            if why == RETAINED_COPIES_REASON:
+                _rich_warning(f"The pre-command copies are kept in {path}.")
+            else:
+                _rich_error(f"Could not put {path} back after the failed command: {why}")
+
+
+# The journal of the local-bundle install running now, with its workspace and seam.
+_BUNDLE_JOURNAL: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
+    "apm_local_bundle_journal", default=None
+)
+
+
+@contextlib.contextmanager
+def local_bundle_deploy_journal(journal: DeployJournal, workspace: Path, seam) -> Iterator[None]:
+    """Make *journal* the one :func:`deploy_put_back_on_failure` restores from."""
+    token = _BUNDLE_JOURNAL.set((journal, workspace, seam))
+    try:
+        yield
+    finally:
+        _BUNDLE_JOURNAL.reset(token)
+
+
+@contextlib.contextmanager
+def deploy_put_back_on_failure() -> Iterator[None]:
+    """Put back the local-bundle deploy this block wrote when it raises (#7229).
+
+    Wraps only the deploy itself: a refused deploy leaves every path as it
+    found it. A failure after the deploy (MCP wiring, a kept LSP entry, an
+    unproven legacy skill) keeps what it wrote, as before.
+    """
+    active = _BUNDLE_JOURNAL.get()
+    try:
+        yield
+    except BaseException:
+        if active is not None:
+            restore_unrecorded_deploy(*active)
+        raise
+
+
+def restore_unrecorded_deploy(journal: DeployJournal, workspace: Path, seam) -> None:
+    """Put back a local-bundle deploy that failed before its lockfile was staged (#7229).
+
+    A staged lockfile write or removal means the command recorded its deploy:
+    nothing is put back then.
+    """
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_write_authority import has_staged_lockfile
+    from apm_cli.integration import write_seam
+
+    write_seam.stop_listening(seam)
+    if has_staged_lockfile(get_lockfile_path(workspace)) is not None:
+        return  # a staged write or removal: the command recorded its deploy
+    _put_back(journal)
+    # Copies kept after a partial restore stay for the user: settling never removes them.
+    journal.store = None
+
+
+def bind_bundle_journal(
+    journal: DeployJournal, settle: Callable[[], None], *, abandoned: bool = False
+) -> None:
+    """Settle a local-bundle install's deploy journal with its lockfile (#5046, #7262).
+
+    An *abandoned* install (an interrupt or a check refusal, which commit nothing)
+    puts every journaled write back now, as the install transaction's rollback
+    does, so one rerun is a clean install. A staged lockfile that never reaches
+    disk puts them back too; one that commits settles the journal.
+    """
+    from apm_cli.deps import lockfile_write_authority as authority
+
+    def put_back_once() -> None:
+        # A journal put back or settled already (#7229's restore of a raising deploy
+        # discards its store) has nothing left to restore: never restore it twice.
+        if journal.store is not None:
+            _put_back(journal)
+
+    if abandoned:
+        put_back_once()
+        return
+    authority.unless_lockfile_commits(put_back_once)
+    authority.before_lockfile_write(journal._note_intent)
+    authority.after_lockfile_commit(settle, first=True)
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
@@ -69,3 +151,62 @@ def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
         f"Review the listed paths against their pre-install copies in {store}, then run "
         f'"{remove}" and run the command again.'
     )
+
+
+class ApplyRestoreIncomplete(Exception):
+    """A failed fast apply could not put every path back; the full run must not start."""
+
+    def __init__(self, issues: list[tuple[Path, str]]) -> None:
+        from apm_cli.install.deploy_replay_state import restore_headline
+
+        self.issues = issues
+        super().__init__(restore_headline(issues))
+
+
+@contextlib.contextmanager
+def journaled_apply(
+    contain: Path, *, until_lockfile_commits: bool = False
+) -> Iterator[DeployJournal]:
+    """Journal one verified fast apply (install/diff_apply.py) like an install's deploys.
+
+    The caller records each path it creates; every path written at the
+    integrator write seam inside the block is recorded, with its expected
+    bytes and its post-write seal, too. If the block raises, every recorded
+    path is restored before the exception propagates; a restore that leaves
+    any path behind raises :class:`ApplyRestoreIncomplete`. Call it under the
+    lifecycle lock, after the install entry replayed any journal a killed
+    install left (#4863).
+
+    *until_lockfile_commits* keeps the journal past a successful block while
+    the command's writer scope holds a staged lockfile: a commit that fails, or
+    a command abandoned before it, restores every recorded path too, and the
+    commit discards the journal.
+    """
+    from apm_cli.core.scope import get_apm_home
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.integration import write_seam
+
+    store_parent = get_apm_home() / "install-snapshots"
+    journal = DeployJournal(store_parent)
+    # *contain* (the project) bounds the rollback only; nothing is persisted for replay.
+    journal.contain = Path(os.path.abspath(contain))
+
+    def seam(
+        path: Path, contents: bool, expected: str | None = None, size: int | None = None
+    ) -> None:
+        journal.record(path, contents=contents, expected=expected, size=size)
+
+    write_seam.listen(seam, journal.after_write, journal=journal.token)
+    try:
+        yield journal
+    except BaseException as exc:
+        write_seam.stop_listening(seam)
+        if issues := journal.restore():
+            raise ApplyRestoreIncomplete(issues) from exc
+        raise
+    write_seam.stop_listening(seam)
+    from apm_cli.install.transaction_journal import _defer_to_lockfile_commit
+
+    if until_lockfile_commits and _defer_to_lockfile_commit(journal):
+        return
+    journal.discard()

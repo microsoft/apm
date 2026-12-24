@@ -54,8 +54,8 @@ RULE = "install-deployment-single-file-materialization"
         ),
         (
             "src/apm_cli/install/validation.py",
-            "read_local_package_source(dep_ref, Path.cwd())",
-            "admit_by_extension_only(dep_ref, Path.cwd())",
+            "read_local_package_source(dep_ref, Path.cwd(), judge_bundle=False)",
+            "admit_by_extension_only(dep_ref, Path.cwd(), judge_bundle=False)",
         ),
         pytest.param(
             "src/apm_cli/install/phases/local_content.py",

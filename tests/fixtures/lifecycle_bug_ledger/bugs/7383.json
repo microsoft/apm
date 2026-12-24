@@ -1,0 +1,20 @@
+{
+  "issue": 7383,
+  "pr": 7383,
+  "fixed_in": "Unreleased",
+  "summary": "Follow-up to #7269. The Azure DevOps branch of CloneEngine.execute chose the authentication chain with its own predicate (ssh_derived_https_port) instead of the transport plan's anonymous mark, so a lock row on an explicit port whose scheme was not recovered (transport_unknown), or a dependency on a port an ssh:// source declared, was planned anonymous but cloned through the chain. Every clone gate now follows the plan owner (TransportAttempt.anonymous via host_backends.anonymous_https_transport), guarded by transport-platform-ssh-port-anonymous. core/ssh_origins canonicalizes IP literals (ipaddress, compressed) when noting and looking up a port, so ::1 and 0:0:0:0:0:0:0:1 name one origin.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/unit/deps/test_clone_anonymous_fence.py::test_an_ado_attempt_the_plan_marks_anonymous_never_enters_the_auth_chain",
+    "tests/unit/deps/test_clone_anonymous_fence.py::test_a_default_port_ado_attempt_still_authenticates",
+    "tests/unit/utils/test_http_credentials.py::test_a_declared_origin_matches_every_spelling"
+  ],
+  "component_only": "pure-function: Consistency follow-up: end-to-end behaviour is unchanged on the base; the cells drive the real transport selector and auth resolver at the clone gate.",
+  "why_missed": "The #7269 fence cells drove ADO only through ssh:// dependencies, where the narrow predicate and the plan agree; no cell cloned an ADO transport_unknown row or an https:// ADO dependency on a noted port, and the spelling cell had one IPv6 form on both sides.",
+  "negative_control": "With clone_engine.py from 6910604b the transport-unknown cell fails: the Azure DevOps attempt on :2222 runs through the authentication chain instead of the isolated environment. The noted-ssh-origin cell and the default-port control pass before and after (the chain layers already isolate a noted origin); the three IPv6 spelling pairs fail is_ssh_origin before the fix. Mutation: restore the narrow predicate at the ADO gate (and not ssh_derived_https_port(dep_ref)); transport-platform-ssh-port-anonymous reports a violation."
+}

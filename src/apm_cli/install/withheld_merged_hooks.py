@@ -129,8 +129,10 @@ def _rendered_keys(
     config: Any,
     project_root: Path,
     user_scope: bool,
+    legacy: bool = True,
 ) -> dict[str, set[str]]:
-    """Content keys of the entries install would merge for the package, per event."""
+    """Content keys of the entries install would merge for the package, per event, and
+    of its old native shapes unless *legacy* is false."""
     from apm_cli.integration import hook_integrator as hooks
     from apm_cli.integration import hook_native_formats as formats
 
@@ -140,7 +142,6 @@ def _rendered_keys(
     plain = {
         "claude": formats._to_claude_hook_entries,
         "codex": formats._to_codex_hook_entries,
-        "gemini": formats._to_gemini_hook_entries,
     }
     from apm_cli.install.withheld_hooks import _require_readable_hook_dirs
 
@@ -171,9 +172,12 @@ def _rendered_keys(
                 )
             elif key == "antigravity":
                 native = formats._to_antigravity_hook_entries(entries, event)
+            elif key == "gemini":
+                native = formats._to_gemini_hook_entries(entries, event)
             else:
                 native = plain.get(key, list)(entries)
-            for entry in (*native, *formats._legacy_hook_entries(entries, key, event)):
+            old = formats._legacy_hook_entries(entries, key, event) if legacy else []
+            for entry in (*native, *old):
                 if isinstance(entry, dict):
                     keys.setdefault(event, set()).add(integrator._hook_entry_content_key(entry))
     return keys

@@ -81,8 +81,11 @@ def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned
         write_attributes(root, enabled=False)
         prune_empty(root)
         return
+    document = catalog_document(marketplace, names)
+    if catalog.is_file() and catalog.read_bytes() == document.encode("utf-8"):
+        return  # a converged catalog is not rewritten: same bytes, same mtime (#7602)
     catalog.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(catalog, catalog_document(marketplace, names))
+    atomic_write_text(catalog, document)
 
 
 def catalog_document(marketplace: str, plugins: Iterable[str]) -> str:
@@ -376,10 +379,12 @@ def deploy_plugin(
                 "apm_modules changed during install; run the install again."
             )
         if approved_pin is not None and pin_of is not None and pin_of(staging) != approved_pin:
+            from apm_cli.core.remediation import scoped_command
+
             raise NativeLayoutError(
                 f"The copy of native plugin {name} does not match the content approved with "
-                "'apm approve'. Nothing was deployed; review it with 'apm approve --pending' "
-                "and approve it again."
+                f"'{scoped_command('apm approve')}'. Nothing was deployed; review it with "
+                f"'{scoped_command('apm approve --pending')}' and approve it again."
             )
         if destination.exists():
             replaced = _checked(root, root / f"{_STAGING}retiring-{name}-{uuid.uuid4().hex}")

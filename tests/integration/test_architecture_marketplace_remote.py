@@ -65,7 +65,7 @@ def test_marketplace_remote_owner_is_compliant() -> None:
         (RESOLVER, 'elif source_type in {"github", "git-subdir", "gitlab"}:', "elif False:"),
         (
             VALIDATION,
-            'initial_transport_scheme(dep_ref) == "ssh"',
+            'initial_transport_scheme(dep_ref, protocol_pref) == "ssh"',
             '(getattr(dep_ref, "explicit_scheme", None) or "") == "ssh"',
         ),
         (

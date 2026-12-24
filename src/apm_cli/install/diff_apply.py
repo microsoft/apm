@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from collections.abc import Callable
@@ -187,6 +188,11 @@ def _plan_files(
     vouches for its locked digest; a raw receipt of the same bytes under
     another owner or claim (after a branch switch) does not.
     """
+    from apm_cli.cache.deploy_store import (
+        replay_mode_matches,
+        replay_restores_files,
+        replay_writes,
+    )
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.utils.content_hash import canonical_digest
 
@@ -195,18 +201,31 @@ def _plan_files(
     for owner, dep in lock.dependencies.items():
         for rel, digest in (getattr(dep, "deployed_file_hashes", None) or {}).items():
             path = _within(project_root, rel, prefixes)
-            if path.is_symlink():
+            record = records.get(owner) or {}
+            # One lstat per file: link, presence, file type and mode (#7352).
+            try:
+                info = os.lstat(path)
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISLNK(info.st_mode):
                 raise Decline("symlinked deployed file")
-            if path.exists():
-                data = path.read_bytes() if path.is_file() else b""
-                if not path.is_file() or f"sha256:{canonical_digest(data)}" != digest:
+            if info is not None:
+                regular = stat.S_ISREG(info.st_mode)
+                data = path.read_bytes() if regular else b""
+                if not regular or f"sha256:{canonical_digest(data)}" != digest:
                     # The full run keeps bytes that differ from the lock as a
                     # local edit (it reports them), so only the full run decides.
                     raise Decline("edited deployed file")
                 if receipted(path) != digest:
                     raise Decline("deployed file without a receipt")
+                if not replay_mode_matches(record, rel, stat.S_IMODE(info.st_mode)):
+                    raise Decline("deployed file mode")  # a mode the user changed (#7352)
             else:
-                hexd, raw = records[owner]["files"][rel]
+                if not replay_writes(record, rel):
+                    raise Decline("missing executable file")  # never grant an exec bit
+                if not replay_restores_files():
+                    raise Decline("restored mode not reproducible")
+                hexd, raw = record["files"][rel]
                 data = deploy.get(hexd, raw_sha256=raw)
                 if data is None:
                     raise Decline("store miss")
@@ -249,6 +268,11 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
 
     modules = project_root / APM_MODULES_DIR
     cache = GitCache(get_cache_root(), read_only=True)
+    from apm_cli.deps.cache_remote import CacheRemotes
+    from apm_cli.deps.transport_selection import protocol_pref_from_env
+
+    # Replay never runs with --ssh (not a neutral option); APM_GIT_PROTOCOL keys alike.
+    cache_remote = CacheRemotes(cli_pref=protocol_pref_from_env())
     plan: list[tuple[Path, Path, str]] = []
     for key, dep in lock.dependencies.items():
         if key == "." or getattr(dep, "source", None) is not None:
@@ -274,7 +298,7 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
                 # marker; the full run's cache-pin sync does (cache_pin.py).
                 raise Decline("cache pin marker")
             # A present copy must already prove its locked content: decline before any write.
-            if locked_copy_is_stale(dep, install_path) or locked_content_mismatch(
+            if locked_copy_is_stale(dep, install_path, lock) or locked_content_mismatch(
                 key, dep, install_path, lockfile=lock
             ):
                 raise Decline("stale package copy")
@@ -283,7 +307,7 @@ def _plan_packages(project_root: Path, lock: Any) -> list[tuple[Path, Path, str]
             # The full run materializes the selected subdirectory: only a proven copy replays.
             raise Decline("virtual package copy missing")
         try:
-            checkout = cache.get_checkout(ref.to_github_url(), dep.resolved_ref, locked_sha=sha)
+            checkout = cache.get_checkout(cache_remote(ref), dep.resolved_ref, locked_sha=sha)
         except Exception:
             raise Decline("package not in the git cache") from None
         plan.append((checkout, install_path, sha))
@@ -326,6 +350,20 @@ def _publish(staging: Any, replacement: Path) -> None:
 def _discard_staging(staging: Path) -> None:
     """Remove the engine's own ``mkdtemp`` staging root, outside the project."""
     shutil.rmtree(staging, ignore_errors=True)
+
+
+def _refuse_unrecorded_files(lock: Any) -> None:
+    """Decline when the lock hashes a deployed file it does not record (#7388), or the
+    folder of a hashed skill (#7381).
+
+    The full run's unrecorded-set decision on the rows a replay deploys (the
+    package records equal the lock's hashes): it refuses under ``--frozen`` and
+    records them otherwise. In memory, on the lock already read.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec as codec
+
+    if codec.unrecorded_claims(lock, codec.implied_deployed_rows(lock)):
+        raise Decline("deployed file not recorded")
 
 
 def _refuse_orphans(project_root: Path, lock: Any, receipts: dict[str, str]) -> None:
@@ -718,6 +756,7 @@ def try_apply(
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
             raise Decline("local content or LSP")
+        _refuse_unrecorded_files(lock)
         if any(
             dep.marketplace_plugin_name and dep.discovered_via and not dep.virtual_path
             for dep in lock.dependencies.values()

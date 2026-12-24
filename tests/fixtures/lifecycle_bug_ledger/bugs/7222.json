@@ -1,0 +1,19 @@
+{
+  "issue": 7222,
+  "pr": 7231,
+  "fixed_in": "Unreleased",
+  "summary": "With no --policy and no APM_POLICY_SOURCE, apm install discovers the org policy from the git remote, and several policy readers each asked the host again. A host that accepts connections but never answers cost one 10 s fetch timeout per attempt: 6 attempts (62 s) by default and 4 (42 s) under policy.fetch_failure_default: block. policy/_policy_http.policy_get now remembers, for the rest of the command (invocation memo), a host whose fetch timed out and fails later fetches to it with the same timeout at once; other hosts are still asked, a refused connection is not remembered, and nothing carries over to the next command.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once",
+    "outcome.transport_parity"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_policy_discovery_silent_host.py::test_a_silent_policy_host_is_waited_on_once_per_command",
+    "tests/unit/policy/test_policy_http_io.py::test_a_silent_policy_host_is_not_contacted_again_in_the_same_command"
+  ],
+  "why_missed": "Discovery cells served the policy host (answering) or refused it (fast failure); no cell routed the CLI through a host that accepts connections and never answers, the only state in which each repeated attempt costs a full fetch timeout.",
+  "negative_control": "On 970ee2ed [default] counts 6 contacts (62 s) and [fetch-failure-block] 4 contacts (42 s), both failing the one-contact and time bounds, while the refusing-host and answering-host controls pass. Mutation: drop the remembered-host check in policy_get -> the silent-host cells count 6 and 4 again."
+}

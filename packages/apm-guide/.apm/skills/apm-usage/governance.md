@@ -11,7 +11,8 @@
 - **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
   Git-remote discovery for project `install`, `update`, `audit --ci` and
   `policy status` (no policy request derived from the Git remote; `extends: org`
-  is refused). It fails closed on a missing, malformed or unreachable source or
+  is refused; in a local file, `extends: ./org.yml` resolves next to that file).
+  It fails closed on a missing, malformed or unreachable source or
   a `policy.hash` mismatch, never falling back to discovery or a stale cache.
   `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
   layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
@@ -164,9 +165,11 @@ dependencies:
 - Hostless patterns (`contoso/**`) keep matching every host.
 - Enforced at install and by `apm audit` (direct deps incl. dev deps and
   `replace` sources, plus lockfile transitives).
-- `deny` also applies to `apm install <bundle>` (the bundle's own name as
-  `_local/<name>`, so `**/<name>` matches, plus every package its embedded
-  lockfile records; an unreadable embedded lockfile is refused) and to
+- `deny` also applies to `apm install <bundle>` and to a bundle path
+  declared in `apm.yml`, at project and user scope (the bundle's path as
+  given, its own name as `_local/<name>`, so `**/<name>` matches, plus every
+  package its embedded lockfile records; an unreadable embedded lockfile is
+  refused) and to
   `apm pack`, which refuses to ship a denied declared or locked package
   (`Pack blocked by org policy: <pkg>`, exit 1). Pack applies deny only:
   allow, require and pin rules do not apply to it.
@@ -454,6 +457,8 @@ flags on `apm install` give per-invocation consent:
   even if the project policy allows it.
 - Default (neither flag) -- deploy bin/ but emit a prominent warning
   advising the user to pass `--trust-bin` for explicit consent.
+- `apm audit --ci` replays bin/ files the lockfile records for a package
+  (deployed by `--trust-bin`), so they are not reported as orphaned.
 
 ## Canvas extension trust (experimental)
 
@@ -576,11 +581,12 @@ These checks run without a policy file:
 - `lockfile-exists` -- apm.lock.yaml present when APM, MCP or LSP dependencies are declared
 - `ref-consistency` -- dependency refs match lockfile
 - `deployment-ledger-owners` -- every canonical deployment owner and active owner resolves to a current dependency, `.`, or `local-bundle`
+- `lockfile-records-deployments` (only when reported) -- `deployed_files` records every file and skill folder a dependency deploys; a missing row is not reported for the project's own `.apm` content (`apm install --frozen` still refuses it, as in v1.0.0) or for a local bundle (neither command reports it, #7684)
 - `deployed-files-present` -- all deployed files exist
 - `no-orphaned-packages` -- no packages in lockfile absent from manifest
 - `lockfile-targets-current` -- no lockfile-recorded files of a target `apm.yml` no longer declares; `apm install --frozen` refuses the same state without writing
 - `skill-subset-consistency` -- selected skill subsets match the lockfile
-- `config-consistency` -- MCP configs match lockfile; servers the executables gate left out pass, and a server the lock admits but `apm.yml` does not approve fails; a refused deselection's pending-retirement row passes with a note while its entry still matches its fingerprint (the next install removes it), and any other MCP row outside the claims fails (remedy `apm install`, `-g` for the user lockfile)
+- `config-consistency` -- MCP declarations agree with the lockfile (the deployed config files are not read; reported as `not_run`); servers the executables gate left out pass, and a server the lock admits but `apm.yml` does not approve fails; a refused deselection's pending-retirement row passes with a note while its entry still matches its fingerprint (the next install removes it), and any other MCP row outside the claims fails (remedy `apm install`, `-g` for the user lockfile)
 - `native-mcp-ownership` -- no unrecorded same-name native MCP entry differs from its self-defined declaration on a runtime the declaration targets; `apm install --frozen` refuses the same entry
 - `native-mcp-drift` -- reported only when a native MCP entry the lockfile records APM writing for a self-defined server was edited since (detail names the server and config file); undo the edit or remove the entry, then run `apm install` (`-g` at user scope)
 - `kept-mcp-entries` -- reported only when an install without `apm.lock.yaml` kept an MCP entry it could not confirm it wrote for a server it no longer deploys, kept a declared server's entry for a runtime `targets:` no longer selects, or met an unusable MCP write record (still reported after the lockfile is rewritten; every later install announces kept entries); remove the entry, declare the server or target its runtime again, remove an unusable record file, then run `apm install`. An entry the lockfile still claims for a runtime the manifest no longer selects (a refused deselection) also fails `apm install --frozen`, with the same remedy: remove each from its file, then run 'apm install' to confirm no kept MCP entry remains. Without this machine's records (CI) the kind of kept entry is not shown

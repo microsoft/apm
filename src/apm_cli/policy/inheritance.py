@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from .attribution import with_floors, with_origin
 from .schema import (
     ApmPolicy,
     AuditPolicy,
@@ -84,8 +85,11 @@ def merge_policies(parent: ApmPolicy, child: ApmPolicy) -> ApmPolicy:
     )
 
 
-def resolve_policy_chain(policies: list[ApmPolicy]) -> ApmPolicy:
+def resolve_policy_chain(policies: list[ApmPolicy], sources: list[str] | None = None) -> ApmPolicy:
     """Merge an ordered policy list [root, ..., leaf] left-to-right.
+
+    *sources* (one per policy) name each layer's unmanaged-files rule, so a
+    floor's findings name the policy that flags them (#7091).
 
     Raises ``PolicyInheritanceError`` if the chain exceeds
     ``MAX_CHAIN_DEPTH``.
@@ -95,6 +99,18 @@ def resolve_policy_chain(policies: list[ApmPolicy]) -> ApmPolicy:
 
     chain_refs = [p.extends or p.name or f"<policy-{i}>" for i, p in enumerate(policies)]
     validate_chain_depth(chain_refs)
+    if sources is not None and len(sources) == len(policies):
+        from .discovery_support import _redact_policy_ref
+
+        # A layer that is itself a composed chain (it has floors) may owe its action
+        # to a deeper layer: it stays unattributed, never named wrongly.
+        policies = [
+            p
+            # A cached chain already names the layer it owes its action to (#7210).
+            if p.unmanaged_files.floors or p.unmanaged_files.origin
+            else replace(p, unmanaged_files=with_origin(p.unmanaged_files, _redact_policy_ref(src)))
+            for p, src in zip(policies, sources, strict=True)
+        ]
 
     result = policies[0]
     for child in policies[1:]:
@@ -329,19 +345,13 @@ def _merge_unmanaged_files(
     # Tighten-only (#7084): the parent stays a floor the checks evaluate on its own.
     floors = parent.floors
     if parent.effective_action in ("warn", "deny"):
-        floors = (*floors, replace(parent))
+        floors = (*floors, with_origin(replace(parent), parent.origin))
     # A child that is itself a resolved chain (an explicit or admin source) keeps its own.
     floors = (*floors, *child.floors)
     merged = UnmanagedFilesPolicy(action=eff_action, directories=eff_dirs_out, exclude=eff_exclude)
-    return with_floors(merged, floors)
-
-
-def with_floors(rule: UnmanagedFilesPolicy, floors: tuple) -> UnmanagedFilesPolicy:
-    """A copy of *rule* carrying the ancestor floor chain (#7084); the one writer."""
-    copy = replace(rule)
-    if floors:
-        object.__setattr__(copy, "floors", tuple(floors))
-    return copy
+    # The layer whose action wins names the rule (#7091); a tie stays with the parent.
+    sets_action = child.action is not None and child.action == eff_action_raw != parent.action
+    return with_origin(with_floors(merged, floors), child.origin if sets_action else parent.origin)
 
 
 def _merge_security(parent: SecurityPolicy, child: SecurityPolicy) -> SecurityPolicy:
@@ -492,27 +502,3 @@ def _extract_ct_allow(content_types: dict | None) -> tuple[str, ...] | None:
     if isinstance(allow_val, (list, tuple)):
         return tuple(allow_val)
     return None
-
-
-def floors_to_cache(policy: ApmPolicy) -> list[dict]:
-    """The unmanaged-files floor chain (#7084) as the cache sidecar records it."""
-    return [
-        {"action": f.action, "directories": list(f.directories or ()), "exclude": f.exclude}
-        for f in policy.unmanaged_files.floors
-    ]
-
-
-def with_cached_floors(policy: ApmPolicy, raw: object) -> ApmPolicy:
-    """Restore the floor chain a cached merged policy was written with (#7084)."""
-    if not isinstance(raw, list) or not raw:
-        return policy
-    floors = tuple(
-        UnmanagedFilesPolicy(
-            action=entry.get("action"),
-            directories=tuple(entry.get("directories") or ()),
-            exclude=None if entry.get("exclude") is None else tuple(entry["exclude"]),
-        )
-        for entry in raw
-        if isinstance(entry, dict)
-    )
-    return replace(policy, unmanaged_files=with_floors(policy.unmanaged_files, floors))

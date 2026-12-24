@@ -8,13 +8,13 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core import _deployment_legacy, _deployment_queries
+from apm_cli.core import _deployment_legacy, _deployment_queries, receipt_root
 from apm_cli.core.deployment_state import (
     DeploymentIntent,
     DeploymentLedger,
@@ -223,8 +223,9 @@ class DeploymentMaterializationSession:
         self.scope = scope
         self.state_path, self.identity_path = materialization_evidence_paths(self.root, scope)
         self.mcp_state_path = self.state_path.parent / "mcp" / self.state_path.name
-        # Containment anchors above APM_HOME ($HOME by default); else the symlink check guards.
-        self._receipts_base = self.state_path.parent.parent.parent
+        # Anchored at APM_HOME: the home folder may be a link alias (#7284); a link
+        # below it is still refused.
+        self._receipts_base = self.state_path.parent.parent
         self._records: dict[str, DeploymentRecord] = {}
         self._destinations: dict[str, str] = {}
         self._bindings: dict[str, list[str]] = {}
@@ -272,12 +273,16 @@ class DeploymentMaterializationSession:
             (self.root, self.identity_path),
             (self.root, self.identity_path.parent / ".gitignore"),
         ):
-            ensure_path_within(path, base)
-            if has_symlink_component(base, path, raise_on_error=True):
-                raise PathTraversalError(
-                    f"Refusing symlinked materialization evidence at {path}. "
-                    "Restore a regular local state path before installing."
-                )
+            try:
+                ensure_path_within(path, base)
+                linked = has_symlink_component(base, path, raise_on_error=True)
+            except PathTraversalError:
+                # Only a refusal walks the components, to name the link (#7284).
+                if (named := receipt_root.linked_evidence_refusal(base, path)) is not None:
+                    raise PathTraversalError(named) from None
+                raise
+            if linked:
+                raise PathTraversalError(receipt_root.evidence_link_refusal(base, path))
             if path.exists() and not path.is_file():
                 raise ValueError(
                     f"Refusing non-regular materialization evidence at {path}. "
@@ -1035,6 +1040,13 @@ class DeploymentLedgerCodec(RowProjection):
         return claims
 
     @staticmethod
+    def unrecorded_claims(lockfile: LockFile, deployed: Iterable[str]) -> frozenset[str]:
+        """The *deployed* paths *lockfile* does not record; ``--frozen`` refuses any (#7388)."""
+        return frozenset(deployed).difference(
+            DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
+        )
+
+    @staticmethod
     def legacy_deployed_file_hash_paths(lockfile: LockFile) -> frozenset[str]:
         """Return paths explicitly file-shaped by compatibility hash views."""
         paths = set(lockfile.local_deployed_file_hashes)
@@ -1042,6 +1054,19 @@ class DeploymentLedgerCodec(RowProjection):
             if owner != ".":
                 paths.update(dependency.deployed_file_hashes)
         return frozenset(paths)
+
+    @staticmethod
+    def implied_deployed_rows(lockfile: LockFile) -> frozenset[str]:
+        """The rows *lockfile*'s hashes say an install wrote (#7381): each hashed file, and the
+        folder of each dependency SKILL.md under a skills root that no recorded folder holds."""
+        from apm_cli.integration.skill_layout import every_skill_root_prefix
+
+        roots = every_skill_root_prefix()
+        rows = {r.rstrip("/") for r in DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)}
+        deps = [d.deployed_file_hashes for o, d in lockfile.dependencies.items() if o != "."]
+        dirs = {p[:-9] for h in deps for p in h if p.endswith("/SKILL.md") and p.startswith(roots)}
+        held = {s for s in dirs for n in range(1, s.count("/") + 1) if s.rsplit("/", n)[0] in rows}
+        return DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile) | (dirs - held)
 
     @staticmethod
     def cleanup_snapshot(

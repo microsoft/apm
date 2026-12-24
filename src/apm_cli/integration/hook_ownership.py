@@ -8,6 +8,7 @@ import logging
 import os
 from collections import Counter
 from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -285,7 +286,10 @@ def sidecar_records_nothing(sidecar_path: Path) -> bool:
 
 
 def refused_uninstall_hook_configs(
-    project_root: Path, targets: Any, unparseable: list[str] | None = None
+    project_root: Path,
+    targets: Any,
+    unparseable: list[str] | None = None,
+    unfollowable: list[str] | None = None,
 ) -> list[str]:
     """Merged hook configs uninstall's hook sync would refuse to read (#5593, #5602 review).
 
@@ -294,10 +298,14 @@ def refused_uninstall_hook_configs(
     Each refusal is named lexically: ``~/`` only below HOME at user scope,
     an external root's absolute path otherwise. A config that is not valid JSON
     adds the parse owner's message to *unparseable* instead (#5609); one that is
-    not a regular file is named with the others.
+    not a regular file is named with the others. At user scope a config that is a
+    link resolving nowhere (a loop, a missing target) would read as empty and its
+    entries' record be dropped: its one link refusal goes to *unfollowable* (#7321),
+    else the config is named with the others.
     """
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.user_config_reader import UnparseableUserConfigError
+    from apm_cli.utils.user_link_policy import unresolved_link_refusal
 
     named = []
     for target, json_path, sidecar, root in _merged_hook_configs(project_root, targets):
@@ -310,6 +318,13 @@ def refused_uninstall_hook_configs(
             owners = None
         if owners is not None and not owners:
             continue
+        if user_scope and json_path.is_symlink():
+            if refusal := unresolved_link_refusal(json_path, kind="file"):
+                if unfollowable is not None:
+                    unfollowable.append(refusal)
+                else:
+                    named.append(json_path.as_posix())
+                continue
         box = _MERGE_HOOK_TARGETS[target.name].event_container_key  # 'hooks: []' named (QL)
         try:
             read_config_past_its_sidecar(
@@ -1002,6 +1017,25 @@ def dependency_hook_sources(project_root: Path) -> set[str]:
     return bounded_dependency_hook_sources(apm_modules)
 
 
+def _lock_root_holding(package_info, dependency_ref, project_root: Path) -> Path:
+    """The lockfile directory whose ``apm_modules`` holds the package: *project_root*,
+    or ``$APM_HOME`` at user scope, where files deploy under HOME instead."""
+    from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+
+    install_path = getattr(package_info, "install_path", None)
+    if install_path is None:
+        return project_root
+    try:
+        for root in (project_root, get_apm_dir(InstallScope.USER)):
+            expected = dependency_ref.get_install_path(root / APM_MODULES_DIR)
+            if os.path.realpath(expected) == os.path.realpath(install_path):
+                return root
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return project_root
+
+
 def legacy_source_marker_is_unambiguous(
     package_info,
     project_root: Path,
@@ -1014,16 +1048,156 @@ def legacy_source_marker_is_unambiguous(
         dependency_ref = None
     if dependency_ref is None:
         return False
-    identities, lockfile_readable = lockfile_dependency_identities(project_root)
-    if not lockfile_readable:
+    lock_root = _lock_root_holding(package_info, dependency_ref, project_root)
+    matching, lockfile_readable = _leaf_identities(lock_root, legacy_marker)
+    if not lockfile_readable or matching != {dependency_hook_source_marker(dependency_ref)}:
         return False
-    current = dependency_hook_source_marker(dependency_ref)
+    if lock_root == project_root:
+        return True
+    if legacy_marker == "_local":
+        return False  # the user's own root hooks there, never a dependency's (as before)
+    # A project rooted at HOME shares the user-scope config files; a leaf its own
+    # lock also names may be that project's record, so it stays unattributed.
+    shared, shared_readable = _leaf_identities(project_root, legacy_marker)
+    if shared_readable:
+        return not shared
+    return _no_lock(project_root)
+
+
+def _no_lock(root: Path) -> bool:
+    from apm_cli.deps import lockfile as lock
+
+    return not (
+        lockfile_exists(lock.get_lockfile_path(root)) or (root / lock.LEGACY_LOCKFILE_NAME).exists()
+    )
+
+
+def _leaf_identities(lock_root: Path, legacy_marker: str) -> tuple[set[str], bool]:
+    identities, lockfile_readable = lockfile_dependency_identities(lock_root)
     matching = {
         canonical_identity
         for relative_path, canonical_identity in identities
         if Path(relative_path).name == legacy_marker
     }
-    return matching == {current}
+    return matching, lockfile_readable
+
+
+class Leaf(Enum):  # per entry: is what the package installs now, kept and named, not judged,
+    PROVEN, KEEP_AND_NAME, NOT_GATED, EMPTY_RENDER = range(4)  # or it installs nothing there now
+
+
+def leaf_entry_keep(target: Any, json_path: Path, markers: Any) -> Callable[..., bool] | None:
+    """:func:`leaf_entry_verdict` as a keep predicate, an empty render kept and named;
+    not judged is not kept here."""
+    verdict = leaf_entry_verdict(target, json_path, markers, keep_empty=True)
+    return None if verdict is None else lambda e, ev=None: verdict(e, ev) is Leaf.KEEP_AND_NAME
+
+
+def leaf_entry_verdict(target: Any, json_path: Path, markers: Any, *, keep_empty: bool = False):
+    """At user scope, PROVEN only when an entry marked with a package's last name segment,
+    without the marker and in its own event, equals what the package in ``$APM_HOME``'s
+    lock installs now, or that render with the home prefix it writes before APM's own
+    ``<root>/hooks/<name>/`` path removed or written as the absolute home folder. A record
+    never proves it: an install rebuilds the records from every marked entry, edits too.
+    ``None`` when no such marker is retired."""
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_source_cleanup import (
+        _inline_marked,
+        _name_leaf_entry,
+        leaf_markers,
+    )
+
+    leaves = leaf_markers(markers)
+    config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+    if not leaves or config is None or not target_user_scope(target):
+        return None
+    renders: dict[str, Any] = {}
+    inline: list[set | None] = []
+
+    def keep(entry: object, event: str | None = None) -> Leaf:
+        leaf = entry.get("_apm_source") if isinstance(entry, dict) else None
+        if leaf not in leaves:
+            return Leaf.NOT_GATED
+        if leaf not in renders:
+            renders[leaf] = _leaf_render(target, config, json_path, leaf, markers)
+        if renders[leaf] is None:
+            return Leaf.NOT_GATED  # not a package this home's lock names (the user's own)
+        package, exact, homed = renders[leaf]
+        # Within the entry's own event only; a caller without one proves nothing.
+        key = _content_key(entry)
+        if any(key in (keys or {}).get(event, ()) for keys in (exact, homed)):
+            return Leaf.PROVEN
+        if exact is not None and not any(exact.values()) and not keep_empty:
+            return Leaf.EMPTY_RENDER
+        if not inline:
+            inline.append(_inline_marked(json_path, config.event_container_key))
+        marked = inline[0] is None or (event, leaf, key) in inline[0]
+        _name_leaf_entry(json_path, entry, event, package, read=exact is not None, marked=marked)
+        return Leaf.KEEP_AND_NAME
+
+    return keep
+
+
+def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: Any):
+    """(package, its render's keys now, and without the home folder) per event; the keys
+    are None when unreadable. None when the lock is readable, or absent (a fresh home),
+    and names no such package."""
+    from types import SimpleNamespace
+
+    from apm_cli.constants import APM_MODULES_DIR
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+    from apm_cli.install.withheld_merged_hooks import _rendered_keys
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    lock_root = get_apm_dir(InstallScope.USER)
+    identities, readable = lockfile_dependency_identities(lock_root)
+    rows = [(r, c) for r, c in identities if Path(r).name == leaf and c in markers]
+    if not rows and (readable or _no_lock(lock_root)):
+        return None
+    named = [m for m in markers if isinstance(m, str) and m.rsplit("/", 1)[-1] == leaf]
+    package = rows[0][1] if len(rows) == 1 else max(named, key=len, default=leaf)
+    if len(rows) != 1:
+        return package, None, None
+    install_path = safe_dependency_path(lock_root / APM_MODULES_DIR, rows[0][0])
+    if install_path is None or not install_path.is_dir():
+        return package, None, None
+    deploy_root = json_path.parent
+    for _ in Path(target.root_dir).parts:
+        deploy_root = deploy_root.parent
+    try:
+        exact = _rendered_keys(
+            HookIntegrator(), SimpleNamespace(install_path=install_path), leaf,
+            target, config, deploy_root, True, target.name != "gemini",
+        )  # fmt: skip  # an untranslated Gemini matcher is not today's render
+    except (AttributeError, OSError, TypeError, ValueError, KeyError):
+        return package, None, None
+    own = f"{target.root_dir}/hooks/{leaf}/"
+    home = HookIntegrator._home_reference_for_hook_rewrite(target, True)
+    # Only the prefix the render itself writes before APM's own path under home,
+    # removed (0.12.0, 0.13.0) or as the absolute home folder (0.24.1).
+    absolute = {str(deploy_root), str(deploy_root.resolve())}
+    if deploy_root.resolve() != Path.home().resolve():
+        absolute = set()
+    homes = sorted(absolute | ({home.reference} if home else set()), key=len, reverse=True)
+    homed = {
+        event: {_home_form(key, homes, own, new) for key in keys for new in ["", *absolute]}
+        for event, keys in exact.items()
+        if target.name in ("claude", "codex", "gemini")
+    }
+    return package, _keys_by(exact), _keys_by(homed)
+
+
+def _home_form(key: str, homes: list[str], own: str, new: str) -> str:
+    for home in homes:
+        found, put = json.dumps(f"{home}/{own}"), json.dumps(f"{new}/{own}" if new else own)
+        key = key.replace(found[1:-1], put[1:-1])
+    return key
+
+
+def _keys_by(keys: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Re-key compact render keys as :func:`_content_key` spells them."""
+    parse = user_config.parse_user_json
+    return {e: {_content_key(parse(k, Path("<render>"))) for k in f} for e, f in keys.items()}
 
 
 # Per-file hook targets (Copilot) keep no merged config, so a local bundle's
@@ -1554,9 +1728,26 @@ def edited_entry_notice(
         return []
     _sidecar_path, sidecar, hooks, shown = view
     kept = kept_unproven_entries(hooks, sidecar, markers)
+    kept = [(e, entry) for e, entry in kept if not named_once(project_root / shown, e, entry)]
     from apm_cli.integration.hook_edited_notice import _edited_notice
 
     return _edited_notice(kept, owner, shown, refusing=refusing)
+
+
+def named_once(json_path: Path, event: Any, entry: dict, by: str = "notice") -> bool:
+    """Whether a -g leaf line (or, *by* that line, any line) named *entry* this command.
+
+    Records that *by* names it now: one line per entry per command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("hook-kept-entries-named")
+    if named is None:
+        return False
+    key = (os.path.realpath(json_path), str(event), _content_key(entry))
+    seen = key in named if by == "leaf" else named.get(key) == "leaf"
+    named.setdefault(key, by)
+    return seen
 
 
 def kept_entry_claims(project_root: Path, target, markers: set[str]):
@@ -1667,7 +1858,10 @@ def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
-        lines.append(kept_note(subject, f"it runs nothing {owner} deployed, so it is yours"))
+        reason = "APM has no record of writing this entry (it may be yours), and it can still run"
+        lines.append(
+            kept_note(subject, reason, "If you do not want it to run, remove it from that file.")
+        )
     return list(dict.fromkeys(lines))
 
 

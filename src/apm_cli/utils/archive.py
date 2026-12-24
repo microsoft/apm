@@ -920,11 +920,13 @@ def _archive_session() -> requests.Session:
     """The one archive download session, built on first use."""
     global _ARCHIVE_SESSION
     if _ARCHIVE_SESSION is None:
-        import requests
+        from apm_cli.utils.http_credentials import CredentialScopedSession
 
         with _ARCHIVE_SESSION_LOCK:
             if _ARCHIVE_SESSION is None:
-                session = requests.Session()
+                # Every send, each redirect hop included, reaches an origin an ssh://
+                # source declared without credential headers or .netrc (#7269).
+                session = CredentialScopedSession()
                 session.max_redirects = 5
                 _ARCHIVE_SESSION = session
     return _ARCHIVE_SESSION

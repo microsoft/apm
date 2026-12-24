@@ -44,9 +44,10 @@ from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
-from apm_cli.integration.copilot_hook_paths import copilot_hook_target
+from apm_cli.integration.copilot_hook_paths import copilot_hook_target, kept_unmanaged_hook_file
 from apm_cli.integration.hook_bundle import (
     copy_deployed_hook_bundle,
+    decide_relocated_hook_folders,
     hook_cleanup_root,
     iter_deployable_hook_bundle_files,
 )
@@ -452,7 +453,7 @@ class HookIntegrator(BaseIntegrator):
     #   VS Code:          https://code.visualstudio.com/docs/copilot/customization/hooks
     #   Claude Code:      https://code.claude.com/docs/en/hooks
     HOOK_COMMAND_KEYS: tuple[str, ...] = _HOOK_COMMAND_KEYS
-    replay_command_root: Path | None = None  # live user root, set only by audit replay
+    replay_command_root: Any = None  # audit replay's DeploymentFrame (frame / rel is live)
 
     @staticmethod
     def _iter_hook_entries(payload: dict) -> list[tuple[str, dict]]:
@@ -1067,13 +1068,12 @@ class HookIntegrator(BaseIntegrator):
 
         root_dir = target.root_dir if target else ".github"
         hooks_dir = project_root / root_dir / "hooks"
+        decide_relocated_hook_folders(target, project_root, package_name)
         write_seam.mkdir(hooks_dir, parents=True, exist_ok=True)
         deploy_root_for_rewrite = self._deploy_root_for_hook_rewrite(project_root, user_scope)
         home_reference = self._home_reference_for_hook_rewrite(target, user_scope)
 
-        hooks_integrated = 0
-        scripts_copied = 0
-        scripts_adopted = 0
+        hooks_integrated = scripts_copied = scripts_adopted = 0
         target_paths: list[Path] = []
         display_payloads: list = []
         materializations: list[MaterializationResult] = []
@@ -1102,8 +1102,8 @@ class HookIntegrator(BaseIntegrator):
             # A FIFO or other special file is refused by name, never read (#5561).
             read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
-            if self.check_collision(
-                target_path, rel_path, managed_files, force, diagnostics=diagnostics
+            if kept_unmanaged_hook_file(
+                self, target_path, rel_path, rewritten, managed_files, force, diagnostics
             ):
                 continue
 
@@ -1231,6 +1231,7 @@ class HookIntegrator(BaseIntegrator):
                 exclude_json_files=True,
                 source_plan=source_plan,
                 selected_bundle_files=hook_sources.bundle_for("copilot"),
+                target=target,
             )
             scripts_copied += copy_result.scripts_copied
             scripts_adopted += copy_result.files_adopted
@@ -1417,7 +1418,7 @@ class HookIntegrator(BaseIntegrator):
                 elif config.target_key == "codex":
                     entries = _to_codex_hook_entries(entries)
                 elif config.target_key == "gemini":
-                    entries = _to_gemini_hook_entries(entries)
+                    entries = _to_gemini_hook_entries(entries, event_name)
                 elif config.target_key == "antigravity":
                     entries = _to_antigravity_hook_entries(
                         entries, event_name, (package_name, hook_file.name)

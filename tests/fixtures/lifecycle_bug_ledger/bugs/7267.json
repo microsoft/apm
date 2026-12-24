@@ -1,0 +1,27 @@
+{
+  "issue": 7267,
+  "pr": 7268,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g of a bundle whose hooks run scripts was refused when CODEX_HOME is an absolute path outside HOME ('outside the allowed base directory'), and --dry-run reported success without listing the hook scripts under such a root. The containment owner now derives its relocatable hook targets from the user-root variables whose targets deploy hooks at user scope (integration/hook_bundle.relocatable_hook_targets: Claude, Codex, Copilot), and the hook preview plans a relocated root through a stand-in (install/local_bundle_relocated_preview.py).",
+  "failure_modes": [
+    "outcome",
+    "routing",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "routing.authorized_targets_only",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_a_codex_home_above_home_is_refused_before_anything_is_written",
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_a_dry_run_and_the_install_agree_on_a_relocated_root",
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_a_relative_codex_home_refuses_and_changes_nothing",
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_a_relocated_root_without_user_hooks_installs_as_before",
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_an_unset_codex_home_installs_and_uninstalls_under_the_default_root",
+    "tests/integration/test_relocated_hook_roots_lifecycle.py::test_user_bundle_hooks_install_and_uninstall_under_a_codex_home_outside_home",
+    "tests/unit/integration/test_hook_containment_root.py::test_the_relocated_hook_roots_are_every_user_root_variable_with_user_hooks"
+  ],
+  "why_missed": "Relocated-root containment was added per harness (#4772 for CLAUDE_CONFIG_DIR, #7229 for COPILOT_HOME) as a hand list, so no cell asked every user-root variable whose target deploys user-scope hooks; and no cell compared a user-scope dry run's listed files with what the install then wrote under a relocated root (law: the reported outcome matches the state).",
+  "negative_control": "With src at edcf0b0b the Codex install cell exits 1 naming the allowed base directory HOME and the above-HOME cell leaves the deployed skill behind; the dry-run agreement cell fails for Codex (dry run 0, install 1) and, once the containment owner is fixed alone, still fails for every relocatable target because the listing omits the hook scripts. The relative, unset and hermes/pi/opencode cells pass on main and on the fix (controls). Making relocatable_hook_targets return the old hand list {claude, copilot} turns the Codex cells and the derived-set cell red again."
+}

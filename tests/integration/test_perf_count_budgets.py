@@ -42,11 +42,12 @@ import functools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -55,12 +56,15 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
     CLAUDE_JOURNEYS,
+    COMPILE_JOURNEYS,
     FLOOR_TABLE_PATH,
     IMPORT_MODULES,
     JOURNAL_JOURNEYS,
+    LINKING_SKILL_JOURNEYS,
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
+    NESTED_JOURNEYS,
     OVERLAY_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
@@ -439,7 +443,92 @@ def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     runs["install-g-50-skills-linked"], runs["uninstall-g-50-skills-linked"] = (
         _run_linked_skill_journey(work, apm)
     )
+    runs.update(_run_linking_skill_journeys(work, apm))
     return runs
+
+
+def _run_linking_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """install -g, audit --ci and install -g --frozen of 50 skills that each link to one
+    shared document outside their folder (#7410: link text costs per path, not per link);
+    then a frozen install where Claude and Copilot share one root (CLAUDE_CONFIG_DIR ==
+    COPILOT_HOME) inside HOME, whose lock keys resolve through the same memo. A shared
+    root outside HOME is refused since #7620 (#7543)."""
+    runs = _linking_journeys(
+        work,
+        apm,
+        "world-linking",
+        (
+            ("install-g-50-linking-skills", ("install", "-g"), False),
+            ("audit-g-50-linking-skills", ("audit", "--ci"), True),
+            ("install-g-50-linking-skills-frozen", ("install", "-g", "--frozen"), False),
+        ),
+    )
+    runs.update(
+        _linking_journeys(
+            work,
+            apm,
+            "world-linking-shared",
+            (
+                ("install-g-50-linking-skills-shared-root-setup", ("install", "-g"), False),
+                (
+                    "install-g-50-linking-skills-shared-root-frozen",
+                    ("install", "-g", "--frozen"),
+                    False,
+                ),
+            ),
+            shared=True,
+        )
+    )
+    return runs
+
+
+def _linking_journeys(
+    work: Path, apm: list[str], name: str, steps: tuple, *, shared: bool = False
+) -> dict[str, tuple]:
+    with serve_offline((), work / name) as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        for skill in (package / ".apm" / "skills").iterdir():
+            text = (skill / "SKILL.md").read_text(encoding="utf-8")
+            (skill / "SKILL.md").write_text(
+                text + "Read [the guide](../../../docs/guide.md) first.\n", encoding="utf-8"
+            )
+        (package / "docs").mkdir()
+        (package / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+        dump_yaml(
+            {
+                "name": "skills50-user",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"] if shared else ["claude"],
+                "dependencies": {"apm": [str(package)]},
+            },
+            isolated.config_root / "apm.yml",
+        )
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        root = isolated.home / ".claude"
+        if shared:
+            root = isolated.home / "shared-harness"
+            env.update(CLAUDE_CONFIG_DIR=str(root), COPILOT_HOME=str(root))
+            (root / "skills").mkdir(parents=True)
+        else:
+            root.mkdir(parents=True, exist_ok=True)  # the world the plain rows were measured in
+        runs: dict[str, tuple] = {}
+        for journey, args, from_config in steps:
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, *args],
+                cwd=isolated.config_root if from_config else isolated.home,
+                env=env,
+                log=work / f"{journey}.jsonl",
+            )
+            linked = [
+                path
+                for path in (root / "skills").glob("*/SKILL.md")
+                if "](../../../" in path.read_text(encoding="utf-8")
+            ]
+            done = result.returncode == 0 and len(linked) == _SKILLS
+            runs[journey] = (result, done, flatten(counts, world.traffic().as_dict()))
+        return runs
 
 
 def _uninstall_skills(
@@ -514,6 +603,41 @@ def plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _newest_change_ns(root: Path) -> int:
+    """The latest mtime or ctime of any entry under *root* (never following a link)."""
+    newest = 0
+    for folder, dirs, files in os.walk(root):
+        for name in (*dirs, *files):
+            info = os.lstat(os.path.join(folder, name))
+            newest = max(newest, info.st_mtime_ns, info.st_ctime_ns)
+    return newest
+
+
+def _wait_until_settled(root: Path) -> None:
+    """Start the re-pass only once every input it reads is past the racy grain.
+
+    A no-op re-pass records its verdict, and the read set keys a file the run
+    opened by its stat tuple unless it changed within ``RACY_GRAIN_NS`` before
+    the record is issued; then it also hashes the file (the git-index rule,
+    install/read_set.py). Back to back, how much of the previous journey is
+    still racy depends on the runner's speed, so apm.lock.yaml was read 25 or 26
+    times. A real re-pass comes later: the world waits out the grain (polled
+    against the owner's constants), so the count is the settled one.
+    """
+    from apm_cli.install.read_set import RACY_GRAIN_NS, TICK_LAG_NS
+
+    newest = _newest_change_ns(root)
+    deadline = time.time_ns() + 10 * (RACY_GRAIN_NS + TICK_LAG_NS)
+    while time.time_ns() - newest <= RACY_GRAIN_NS + TICK_LAG_NS:
+        now = time.time_ns()
+        if now > deadline:
+            pytest.fail(
+                f"inputs under {root} never settled: newest change {newest} ns, now {now} ns "
+                "(clock skew or a future timestamp)"
+            )
+        time.sleep(TICK_LAG_NS / 1e9)
+
+
 def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
     with serve_offline((), work / "world") as world:
         isolated = world.isolated
@@ -536,6 +660,8 @@ def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             ("install-g-14-plugins", plugins.new),
             ("install-g-23-plugins-repass", (*plugins.pre, *plugins.new)),
         ):
+            if journey == "install-g-23-plugins-repass":
+                _wait_until_settled(work / "world")
             world.reset_traffic()
             result, counts = run_counted(
                 [*install, *map(str, paths)],
@@ -672,6 +798,50 @@ def native_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
             shutil.rmtree(work, ignore_errors=True)
 
 
+@pytest.fixture(scope="module")
+def nested_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A converged project whose package holds its own subfolder package, installed again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_noop_journey(
+            work,
+            list(apm_engine_command),
+            NESTED_JOURNEYS[0],
+            # A loose target: both packages deploy files, so the lock proves the no-op.
+            ("opencode",),
+            fast_path=_NOOP_ATTESTED,
+            tree=_nested_package_tree,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _nested_package_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
+    """The plugin world's ``kit`` as an APM package declaring its plugins/sub folder."""
+    tree = _claude_plugin_tree(root, targets)
+    kit = tree.packages["kit"]
+    shutil.move(kit / ".claude-plugin", kit / "plugins" / "sub" / ".claude-plugin")
+    shutil.move(kit / "skills", kit / "plugins" / "sub" / "skills")
+    (kit / ".apm" / "skills" / "kit-own").mkdir(parents=True)
+    write_lf(
+        kit / ".apm" / "skills" / "kit-own" / "SKILL.md",
+        "---\nname: kit-own\ndescription: kit-own\n---\nKit.\n",
+    )
+    dump_yaml(
+        {"name": "kit", "version": "1.0.0", "dependencies": {"apm": [{"path": "./plugins/sub"}]}},
+        kit / "apm.yml",
+    )
+    return tree
+
+
+@pytest.mark.parametrize("journey", NESTED_JOURNEYS)
+def test_nested_journey_stays_within_its_count_budget(journey: str, nested_runs) -> None:
+    """#7330: nesting is judged from the lock rows in memory; the no-op reads nothing more."""
+    result, replayed, observed = nested_runs[journey]
+    assert replayed, result.stderr[-3000:]
+    _assert_within_budget(journey, result, replayed, observed)
+
+
 def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
     """One Claude-format git plugin ``kit`` and a consumer of it on *targets*."""
     recipe = TreeRecipe(name="plugin-1", packages=1, owner="perf-plugin", targets=targets)
@@ -708,6 +878,7 @@ def _run_plugin_noop_journey(
     *,
     fast_path: str = _NOOP_REPLAY,
     replay_journey: str | None = None,
+    tree: Callable[[Path, tuple[str, ...]], TreeFixture] | None = None,
 ) -> dict[str, tuple]:
     """Converge the plugin project, then count a repeat install that takes *fast_path*.
 
@@ -722,7 +893,7 @@ def _run_plugin_noop_journey(
     the child in APM_PERF_SPAWN_LOG, which a git child's environment copy keys,
     so a per-run path makes each replay's environment differ (#6824).
     """
-    tree = _claude_plugin_tree(work / "plugin", targets)
+    tree = (tree or _claude_plugin_tree)(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
         project = tree.project
         if "claude" in targets:
@@ -739,7 +910,8 @@ def _run_plugin_noop_journey(
         )
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
-        assert "package_type: marketplace_plugin" in lock, lock
+        nested = "virtual_path: plugins/sub" in lock
+        assert nested or "package_type: marketplace_plugin" in lock, lock
         runs: dict[str, tuple] = {}
         identity = _root_identity(project)
         for index, overlay in enumerate(overlays):
@@ -807,6 +979,73 @@ def _run_overlay_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
         )
         replayed = "install fast path: no-op" in result.stderr
         return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.fixture(scope="module")
+def compile_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """A codex git checkout with a gitignored public/ of generated HTML, compiled."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_compile_journey(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_compile_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """``apm compile`` reads the ignored, untracked paths in ONE git call (#7446)."""
+    journey = COMPILE_JOURNEYS[0]
+
+    def _write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_lf(path, text)
+
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / f"{journey}-package")
+        project = isolated.work_root / journey
+        rules = project / ".apm" / "instructions"
+        rules.mkdir(parents=True)
+        for name, applies in (("general", "**"), ("python", "**/*.py"), ("html", "**/*.html")):
+            _write(
+                rules / f"{name}.instructions.md",
+                f"---\ndescription: {name}\napplyTo: '{applies}'\n---\n\nRule {name}.\n",
+            )
+        _write(project / "src" / "app.py", "x = 1\n")
+        _write(project / ".gitignore", "public/\n")
+        for i in range(50):
+            _write(project / "public" / f"p{i:02d}" / "index.html", "<html></html>\n")
+        manifest = {
+            "name": f"{journey}-project",
+            "version": "1.0.0",
+            "targets": ["codex"],
+            "dependencies": {"apm": [str(package)]},
+        }
+        dump_yaml(manifest, project / "apm.yml")
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        subprocess.run(["git", "init", "-q", str(project)], env=env, check=True)
+        first, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
+        )
+        assert first.returncode == 0, first.stdout[-2000:] + first.stderr[-2000:]
+        # A team checkout: what install deployed is committed, public/ stays ignored.
+        identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid"}
+        identity |= {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        for argv in (("add", "-A"), ("commit", "-q", "-m", "team")):
+            subprocess.run(["git", *argv], cwd=project, env={**env, **identity}, check=True)
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "compile"], cwd=project, env=env, log=work / f"{journey}.jsonl"
+        )
+        placed = (project / "AGENTS.md").is_file() and not (
+            project / "public" / "AGENTS.md"
+        ).exists()
+        return {journey: (result, placed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", COMPILE_JOURNEYS)
+def test_compile_journey_stays_within_its_count_budget(journey: str, compile_runs) -> None:
+    """#7446: compile asks git for ignored paths once, whatever public/ holds."""
+    _assert_within_budget(journey, *compile_runs[journey])
 
 
 @pytest.mark.parametrize("journey", OVERLAY_JOURNEYS)
@@ -1038,9 +1277,10 @@ def test_each_install_phase_is_at_its_floor_or_names_a_faster_design(plugin_runs
     )
 
 
-@pytest.mark.parametrize("journey", SKILL_JOURNEYS)
+@pytest.mark.parametrize("journey", SKILL_JOURNEYS + LINKING_SKILL_JOURNEYS)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
-    """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
+    """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install
+    and uninstall; 50 linking skills cost per distinct path, not per link (#7410)."""
     _assert_within_budget(journey, *skill_runs[journey])
 
 

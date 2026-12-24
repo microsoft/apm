@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copytree, rmtree
 
 
@@ -423,3 +423,133 @@ def without_personal(project_root: Path, files: dict) -> dict:
 
     personal = excluded_personal_files(project_root) if files else frozenset()
     return {rel: path for rel, path in files.items() if rel not in personal} if personal else files
+
+
+def _bin_rows(lock_dep) -> dict[str, set[str]]:
+    """``{skill folder: its recorded bin/ rows}`` at the layout ``--trust-bin`` writes.
+
+    A row ``<folder>/bin/<path>`` counts only beside that folder's own
+    ``SKILL.md`` row (or the folder's row): a skill folder named ``bin`` or a
+    ``bin`` folder nested deeper is no deployed top-level ``bin/``.
+    """
+    recorded = {
+        str(path).replace("\\", "/").rstrip("/")
+        for path in (*lock_dep.deployed_files, *(lock_dep.deployed_file_hashes or {}))
+    }
+    rows: dict[str, set[str]] = {}
+    for path in recorded:
+        folder, marker, rest = path.partition("/bin/")
+        parts = PurePosixPath(path).parts
+        if (
+            not marker
+            or not rest
+            or PurePosixPath(path).is_absolute()
+            or PureWindowsPath(path).anchor
+            or ".." in parts
+        ):
+            continue  # only a plain relative row names a deployed skill folder
+        if folder in recorded or f"{folder}/SKILL.md" in recorded:
+            rows.setdefault(folder, set()).add(path)
+    return rows
+
+
+class ReplayBinPosture:
+    """The audit replay's per-file ``bin/`` posture, read from each lock row (#7286).
+
+    An install deploys a package's top-level ``bin/`` into its skill folder
+    only when its run trusts it (``--trust-bin``), and the lock records each
+    file. The replay renders exactly the recorded files the locked package
+    source ships at that path, so they are compared with the source rather
+    than reported as orphaned; nothing else under that ``bin/`` is rendered,
+    and a live file there that no row records is drift
+    (:func:`unrecorded_bin_findings`). Cost: one pass over each row's
+    recorded paths; only for a row recording ``bin/`` files, one listing of
+    the package's top-level ``bin/`` and of each scratch ``bin/`` it renders.
+    """
+
+    def __init__(self, scratch_root: Path) -> None:
+        self._scratch = scratch_root
+        self._rows: dict[str, set[str]] = {}
+
+    def trust(self, lock_dep, install_path: Path) -> bool | None:
+        """``True`` when the row records a file the package's top-level bin/ ships."""
+        self._rows = {}
+        if getattr(lock_dep, "local_path", None) == ".":
+            return None  # the project's own content is always trusted
+        source = Path(install_path) / "bin"
+        rows = _bin_rows(lock_dep)
+        if not rows or source.is_symlink() or not source.is_dir():
+            return None
+        shipped = {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()}
+        self._rows = {
+            folder: kept
+            for folder, paths in rows.items()
+            if (kept := {p for p in paths if p.partition("/bin/")[2] in shipped})
+        }
+        return True if self._rows else None
+
+    def prune(self) -> None:
+        """Remove from the scratch tree each rendered bin/ file no row records."""
+        from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
+
+        for folder, paths in self._rows.items():
+            rendered = self._scratch / folder / "bin"
+            try:  # only ever inside the scratch tree the replay wrote
+                ensure_path_within(rendered, self._scratch)
+            except PathTraversalError:
+                continue
+            if rendered.is_symlink() or not rendered.is_dir():
+                continue
+            for path in sorted(rendered.rglob("*")):
+                rel = f"{folder}/bin/{path.relative_to(rendered).as_posix()}"
+                if path.is_file() and rel not in paths:
+                    path.unlink()
+        self._rows = {}
+
+
+def unrecorded_bin_findings(project_root: Path, lockfile, findings) -> list:
+    """Drift for each live file under a recorded skill ``bin/`` that no row records."""
+    from apm_cli.install.drift import DriftFinding
+
+    seen = {finding.path for finding in findings}
+    found = []
+    for key, dependency in (getattr(lockfile, "dependencies", None) or {}).items():
+        if key == ".":
+            continue
+        for folder, paths in _bin_rows(dependency).items():
+            live = Path(project_root) / folder / "bin"
+            if live.is_symlink() or not live.is_dir():
+                continue
+            known = paths | seen
+            for path in sorted(live.rglob("*")):
+                rel = f"{folder}/bin/{path.relative_to(live).as_posix()}"
+                if (path.is_file() or path.is_symlink()) and rel not in known:
+                    found.append(DriftFinding(path=rel, kind="unrecorded", package=key))
+    return sorted(found, key=lambda finding: (finding.path, finding.package))
+
+
+def replay_exec_allow_map_type(config):
+    """Return the allow-map class the replay builds for *config*.
+
+    Cleanup evidence (``recorded_exec_authority``) renders the executables a
+    lock row records as deployed even after a later deny, so the evidence gate
+    can prove and remove the hooks APM wrote. Audit keeps the current gate (#3958).
+    """
+    from apm_cli.install.exec_gate import ReplayExecAllowMap
+
+    if not getattr(config, "recorded_exec_authority", False):
+        return ReplayExecAllowMap
+
+    class RecordedExecAllowMap(ReplayExecAllowMap):
+        def for_dependency(self, lock_dep, package_info=None):
+            from apm_cli.security.executables import (
+                AUTHORIZED_REPLAY,
+                TRUST_DEPLOYED,
+                authorized_exec_map,
+            )
+
+            if getattr(lock_dep, "exec_status", None) in (None, TRUST_DEPLOYED):
+                return authorized_exec_map(AUTHORIZED_REPLAY)
+            return super().for_dependency(lock_dep, package_info)
+
+    return RecordedExecAllowMap

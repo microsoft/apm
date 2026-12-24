@@ -138,6 +138,95 @@ def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     )
 
 
+def _roots_to_materialize(ctx: Any, targets: list[TargetProfile]) -> list[TargetProfile]:
+    """The targets whose missing user-scope root this install creates.
+
+    Every one, except under ``--frozen``: a frozen run writes only what the lock
+    records, so it creates the root of a target the lock records files under
+    (an agents-only package's ``~/.claude`` is restored as before) and never one
+    it records nothing under, not even for a moment (#7533). Project scope keeps
+    creating its roots: a fresh clone's frozen install deploys into an ignored root.
+    """
+    from apm_cli.install.service import InstallService
+
+    if not InstallService.frozen_disposition(ctx).replay:
+        return targets
+    lockfile = InstallService.frozen_replay_lockfile(ctx)
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    claims = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile) if lockfile else ()
+    return [
+        t for t in targets if lock_records_under(str(t.managed_deploy_root or t.root_dir), claims)
+    ]
+
+
+def lock_records_under(root: str, claims: Iterable[str]) -> bool:
+    """Whether a recorded claim is *root* itself or a path below it.
+
+    Matched on the whole root with a segment boundary: a claim under ``.gemini``
+    is not under ``.gemini/config``, and a relocated (absolute) root matches only
+    claims below that path. ``~/`` and ``\\`` spellings are normalized.
+    """
+    base = root.replace("\\", "/").removeprefix("~/").rstrip("/")
+    for claim in claims:
+        path = claim.replace("\\", "/").removeprefix("~/")
+        if path.rstrip("/") == base or path.startswith(f"{base}/"):
+            return True
+    return False
+
+
+def target_roots_to_create(
+    targets: Iterable[TargetProfile], project_root: Path, explicit: object
+) -> list[tuple[TargetProfile, Path]]:
+    """``(target, root)`` for each missing target root an install creates (#7295).
+
+    The one selection rule: an explicitly selected target (``--target`` or
+    ``apm.yml`` ``targets:``) or an ``auto_create`` one gets its root, unless the
+    skill integrator creates it on demand or the target deploys outside the
+    project tree. :func:`_create_target_dirs` and the local-bundle route both ask here.
+    """
+    return [
+        (target, project_root / target.root_dir)
+        for target in targets
+        if target.resolved_deploy_root is None
+        and (target.auto_create or explicit)
+        and not target.skills_only
+        and not (project_root / target.root_dir).exists()
+    ]
+
+
+def deploy_with_selected_roots(
+    deploy: Any,
+    targets: Iterable[TargetProfile],
+    project_root: Path,
+    explicit: object,
+    dry_run: bool,
+    logger: Any,
+    create_config: bool,
+) -> dict:
+    """Run a local bundle's *deploy* after creating each selected target's missing root (#7295).
+
+    The roots are :func:`target_roots_to_create`'s, as the registry route makes
+    them; a dry run creates none (``local_bundle_hooks._selected_roots`` plans
+    them), and a failed deploy removes the roots it made, left empty.
+    """
+    from ..transaction_journal import deploy_put_back_on_failure
+
+    created: list[Path] = []
+    try:
+        if not dry_run:  # each root is recorded as it is made, so a partial run rolls back
+            _create_target_dirs(targets, project_root, explicit, logger, created=created)
+        return deploy_put_back_on_failure()(deploy)(
+            dry_run=dry_run, logger=logger, create_config=create_config
+        )
+    except BaseException:
+        from ..deploy_snapshot import remove_empty_directories
+
+        # The registry route's rollback owner (InstallTransaction._remove_created_target_roots).
+        remove_empty_directories(Path(root) for root in created)
+        raise
+
+
 def _create_target_dirs(
     targets: Iterable[TargetProfile],
     project_root: Path,
@@ -165,15 +254,8 @@ def _create_target_dirs(
     for _t in targets:
         refuse_unusable_link(project_root, _t.root_dir, _t.name)
     created = [] if created is None else created
-    for _t in targets:
-        if not _t.auto_create and not explicit:
-            continue
-        if _t.skills_only:
-            # The skill integrator creates the root when it writes a skill, so
-            # an install that deploys nothing leaves no empty directory behind.
-            continue
+    for _t, _target_dir in target_roots_to_create(targets, project_root, explicit):
         _root = _t.root_dir
-        _target_dir = project_root / _root
         if not _target_dir.exists():
             try:
                 # Through the seam: a -g root behind a link another user owns is refused (#5578).
@@ -392,7 +474,11 @@ def _resolve_targets_by_scope(
                     "deployed. Check 'target:' in apm.yml or use --target."
                 )
         _create_target_dirs(
-            targets, ctx.project_root, explicit, ctx.logger, created=ctx.created_target_roots
+            _roots_to_materialize(ctx, targets),
+            ctx.project_root,
+            explicit,
+            ctx.logger,
+            created=ctx.created_target_roots,
         )
         return targets
 
@@ -563,6 +649,9 @@ def run(ctx: InstallContext) -> None:
     from apm_cli.install.overlay_policy import withhold_before_roots
 
     withhold_before_roots(ctx)  # #5955 clause 8: before any personal root is checked or made
+    from apm_cli.install.harness_overlay import withhold_symlinked_personal
+
+    withhold_symlinked_personal(ctx)  # #7633: a symlinked personal root never fails the team
     if ctx.scope is not InstallScope.USER and (
         personal or personal_state_present(ctx.project_root)
     ):

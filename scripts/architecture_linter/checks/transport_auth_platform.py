@@ -379,7 +379,10 @@ def _check_host_credential_resolution(provider: FactsProvider) -> tuple[Violatio
         ),
         (
             "src/apm_cli/install/pipeline.py",
-            ("probe_env = auth_resolver.git_env_for_remote(", "key = (host, dep.port, org)"),
+            (
+                "probe_env = auth_resolver.git_env_for_remote(",
+                "key = (host, dep.port, org, _use_ssh)",
+            ),
         ),
         ("src/apm_cli/install/helpers/ref_reuse.py", ("hardened_git_env_for_context",)),
         (
@@ -696,7 +699,7 @@ def _check_marketplace_package_remote(provider: FactsProvider) -> tuple[Violatio
         (
             "src/apm_cli/install/validation.py",
             "_uses_clone_root_probe",
-            ("initial_transport_scheme(dep_ref) == 'ssh'",),
+            ("initial_transport_scheme(dep_ref, protocol_pref) == 'ssh'",),
         ),
         (
             "src/apm_cli/deps/git_reference_resolver.py",
@@ -1335,13 +1338,14 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
             "Git authorization config replacement must route through utils/git_env.py",
         )
     )
-    for path in (
-        "src/apm_cli/deps/clone_engine.py",
-        "src/apm_cli/deps/download_strategies.py",
-        "src/apm_cli/deps/github_downloader.py",
-        "src/apm_cli/deps/github_downloader_validation.py",
-        "src/apm_cli/install/pipeline.py",
-        "src/apm_cli/install/validation.py",
+    for path, needle in (
+        ("src/apm_cli/deps/clone_engine.py", "git_env_for_remote("),
+        ("src/apm_cli/deps/download_strategies.py", "git_env_for_remote("),
+        ("src/apm_cli/deps/github_downloader.py", "git_env_for_remote("),
+        ("src/apm_cli/deps/github_downloader_validation.py", "git_env_for_remote("),
+        ("src/apm_cli/install/pipeline.py", "git_env_for_remote("),
+        # auth_chain.attempt_git_env applies git_env_for_remote to a plan attempt.
+        ("src/apm_cli/install/validation.py", "attempt_git_env("),
     ):
         findings.extend(
             _require_subs(
@@ -1349,7 +1353,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
                 inv,
                 _RID_GIT_CHILD_ENV,
                 path,
-                ("git_env_for_remote(",),
+                (needle,),
                 "Credential environments must apply AuthResolver remote transport policy",
             )
         )

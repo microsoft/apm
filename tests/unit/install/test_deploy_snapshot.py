@@ -3989,3 +3989,278 @@ def test_a_script_that_forgets_memos_cannot_strand_the_settled_marker(
     with invocation_scope():
         recall_settled_commit(project)
         assert not settled_interrupted_commit()
+
+
+def _failing_bundle_deploy(project: Path, *, stage=None):
+    """A local-bundle install that writes two paths and then fails (#7229)."""
+
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(project / ".github" / "new.md", "new\n")
+            write_seam.write_text_lf(project / ".github" / "kept.md", "changed\n")
+            if stage is not None:
+                stage(project / "apm.lock.yaml")
+            raise RuntimeError("refused")
+
+    return install
+
+
+def test_a_local_bundle_deploy_that_fails_before_its_lockfile_is_staged_is_put_back(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.install.transaction import journaled_local_bundle
+
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    (project / ".github" / "kept.md").write_bytes(b"user\n")
+    monkeypatch.chdir(project)
+    before = _tree(project)
+
+    with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+        journaled_local_bundle(_failing_bundle_deploy(project))(global_=False)
+
+    assert _tree(project) == before
+
+
+def test_a_local_bundle_deploy_that_staged_its_lockfile_removal_keeps_its_writes(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A staged removal is a recorded change, like a staged write: nothing is put back."""
+    from apm_cli.deps.lockfile_write_authority import remove_lockfile
+    from apm_cli.install.transaction import journaled_local_bundle
+
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    (project / ".github" / "kept.md").write_bytes(b"user\n")
+    monkeypatch.chdir(project)
+    install = _failing_bundle_deploy(project, stage=remove_lockfile)
+
+    with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+        journaled_local_bundle(install)(global_=False)
+
+    assert (project / ".github" / "new.md").read_text() == "new\n"
+    assert (project / ".github" / "kept.md").read_text() == "changed\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX directory modes")
+def test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copies(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.install.transaction import journaled_local_bundle
+
+    project = tmp_path / "project"
+    github = project / ".github"
+    github.mkdir(parents=True)
+    (github / "kept.md").write_bytes(b"user\n")
+    monkeypatch.chdir(project)
+
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(github / "kept.md", "changed\n")
+            github.chmod(0o500)  # the folder turns read-only: the restore cannot finish
+            raise RuntimeError("refused")
+
+    try:
+        with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+            journaled_local_bundle(install)(global_=False)
+    finally:
+        github.chmod(0o700)
+
+    stores = list((apm_home / "install-snapshots").iterdir())
+    assert len(stores) == 1 and stores[0].name.startswith("retained-"), stores
+    copies = [p.read_bytes() for p in stores[0].rglob("*") if p.is_file()]
+    assert b"user\n" in copies, copies
+
+
+def test_a_local_bundle_failure_after_its_deploy_keeps_the_deployed_files(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the deploy itself is put back; a later step's failure keeps its files."""
+    from apm_cli.install.transaction import journaled_local_bundle
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    monkeypatch.chdir(project)
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(project / ".github" / "new.md", "new\n")
+        raise RuntimeError("a later step failed")
+
+    with pytest.raises(RuntimeError), lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+        journaled_local_bundle(install)(global_=False)
+
+    assert (project / ".github" / "new.md").read_text() == "new\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX links")
+def test_a_rollback_restores_only_inside_the_resolved_root(
+    tmp_path: Path, apm_home: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A folder that changed between the write and the failure is never restored through."""
+    from apm_cli.install.transaction import journaled_local_bundle
+    from apm_cli.install.transaction_journal import deploy_put_back_on_failure
+    from apm_cli.utils.path_security import following_user_links
+
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    profile = tmp_path / "copilot-profile"
+    (profile / "hooks").mkdir(parents=True)
+    (profile / "hooks" / "kept.json").write_bytes(b"user\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "kept.json").write_bytes(b"elsewhere\n")
+    outside_before = _tree(elsewhere)
+
+    def install(**_kwargs) -> None:
+        with deploy_put_back_on_failure():
+            write_seam.write_text_lf(profile / "hooks" / "kept.json", "changed\n")
+            write_seam.write_text_lf(profile / "hooks" / "new.json", "new\n")
+            # The hooks folder is replaced before the failure.
+            (profile / "hooks").rename(tmp_path / "moved-hooks")
+            os.symlink(elsewhere, profile / "hooks")
+            raise RuntimeError("refused")
+
+    with following_user_links([profile]), pytest.raises(RuntimeError):
+        with lockfile_write_scope(LockfileWriter.INSTALL_BUNDLE):
+            journaled_local_bundle(install)(global_=True)
+
+    assert _tree(elsewhere) == outside_before
+    captured = capsys.readouterr()
+    shown = " ".join((captured.out + captured.err).split())
+    assert str(profile / "hooks" / "kept.json") in shown, shown
+
+
+def test_an_abandoned_bundle_install_puts_a_raising_deploy_back_once(
+    tmp_path: Path, apm_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#7283 review: a local-bundle deploy that raises is put back by #7229's
+    restore, which discards the journal's copies; the abandoned install's own
+    put-back then finds nothing left and restores nothing a second time."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.install.transaction_journal import (
+        bind_bundle_journal,
+        deploy_put_back_on_failure,
+        local_bundle_deploy_journal,
+    )
+
+    workspace = tmp_path / "project"
+    skill = workspace / ".claude" / "skills" / "s" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("v1\n", encoding="utf-8")
+    journal = DeployJournal(apm_home / "install-snapshots")
+
+    def seam(path, contents, expected=None, size=None):
+        journal.record(path, contents=contents, expected=expected, size=size)
+
+    write_seam.listen(seam, journal.after_write)
+    try:
+        with (
+            pytest.raises(OSError, match="injected"),
+            local_bundle_deploy_journal(journal, workspace, seam),
+            deploy_put_back_on_failure(),
+        ):
+            write_seam.atomic_write_text(skill, "v2\n")
+            raise OSError(5, "injected deploy failure")
+    finally:
+        write_seam.stop_listening(seam)
+    restored = capsys.readouterr()
+
+    bind_bundle_journal(journal, lambda: None, abandoned=True)
+
+    again = capsys.readouterr()
+    assert skill.read_text(encoding="utf-8") == "v1\n"
+    assert "Could not put" not in again.out + again.err, again
+    assert "Could not put" not in restored.out + restored.err, restored
+
+
+def test_a_linked_apm_home_is_followed_and_a_deeper_link_is_kept_with_its_cause(
+    tmp_path: Path,
+) -> None:
+    """#7473: at -g, APM home (~/.apm) sits inside the deploy root (HOME). A user's
+    dotfiles link at ~/.apm is followed, so the receipt written through it is restored;
+    a link deeper in the deploy root (~/.agents) still keeps its path, and the headline
+    names that cause with one step, which, run as printed, leaves no retained copies."""
+    import shlex
+    import shutil
+
+    from apm_cli.install.deploy_replay_state import restore_headline
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON, DeployJournal
+
+    home, dotfiles = tmp_path / "home", tmp_path / "dotfiles"
+    for name in ("apm/deployment-receipts", "agents/skills/s"):
+        (dotfiles / name).mkdir(parents=True)
+    home.mkdir()
+    try:
+        (home / ".apm").symlink_to(dotfiles / "apm", target_is_directory=True)
+        (home / ".agents").symlink_to(dotfiles / "agents", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account cannot create symbolic links")
+    receipt = home / ".apm" / "deployment-receipts" / "r.json"
+    skill = home / ".agents" / "skills" / "s" / "SKILL.md"
+    for path in (receipt, skill):
+        path.write_bytes(b"before\n")
+    journal = DeployJournal(home / ".apm" / "install-snapshots")
+    journal.contain = home
+    for path in (receipt, skill):
+        journal.record(path)
+        path.write_bytes(b"after\n")
+
+    issues = journal.restore()
+
+    assert receipt.read_bytes() == b"before\n"
+    assert [why for path, why in issues if path == receipt] == []
+    retained = [path for path, why in issues if why == RETAINED_COPIES_REASON]
+    assert (skill, "kept: a parent directory is a symbolic link") in issues, issues
+    assert len(retained) == 1, issues
+    headline = restore_headline(issues)
+    assert headline.startswith("Some deployed files were kept as they are: a symbolic link"), (
+        headline
+    )
+    assert "Close programs" not in headline and headline.isascii(), headline
+    # The step as printed: POSIX rm -r, or PowerShell Remove-Item with '' escaping.
+    posix = re.search(r'run "rm -r ([^"]+)"', headline)
+    windows = re.search(r"run \"Remove-Item -Recurse -LiteralPath '((?:[^']|'')*)'\"", headline)
+    step = (posix or windows) if os.name != "nt" else windows
+    assert step is not None, headline
+    named = shlex.split(step.group(1))[0] if step is posix else step.group(1).replace("''", "'")
+    assert Path(named) == retained[0], headline
+    shutil.rmtree(named)
+    assert not list((home / ".apm" / "install-snapshots").iterdir())
+
+
+@pytest.mark.parametrize(
+    ("reasons", "linked"),
+    [
+        (["kept: a parent directory is a symbolic link"], True),
+        (["kept: a link on this path now points elsewhere"], True),
+        (["kept: a parent directory is a symbolic link", "could not restore: busy"], False),
+        (["could not restore: busy"], False),
+        ([], False),
+    ],
+    ids=["link-parent", "link-repointed", "link-and-io", "io", "retained-only"],
+)
+def test_the_restore_headline_names_a_link_only_when_a_link_kept_a_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], reasons: list[str], linked: bool
+) -> None:
+    """#7473: the link headline and its kept-journal step need at least one path a
+    link kept, and nothing else; any other cause keeps the I/O headline."""
+    from apm_cli.core.command_logger import InstallLogger
+    from apm_cli.install.deploy_replay_state import report_deploy_restore
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+
+    issues = [(tmp_path / f"f{n}", why) for n, why in enumerate(reasons)]
+    retained = tmp_path / "retained-x"
+    logger = InstallLogger(verbose=False, dry_run=False, partial=False)
+    report_deploy_restore(logger, [*issues, (retained, RETAINED_COPIES_REASON)])
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert ("Some deployed files were kept as they are" in said) is linked, said
+    assert ("Close programs using them" in said) is not linked, said
+    assert said.count(str(retained)) == (3 if linked else 1), said  # step + detail

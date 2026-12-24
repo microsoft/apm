@@ -655,7 +655,7 @@ class TestUpdateCommand:
         """``apm update --dry-run`` shows plan and exits without changes."""
         with runner.isolated_filesystem():
             Path("apm.yml").write_text(
-                "name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n    org/pkg: github:org/pkg\n",
+                "name: proj\nversion: 1.0.0\ndependencies:\n  apm: []\n",
                 encoding="utf-8",
             )
             with (
