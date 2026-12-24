@@ -291,11 +291,7 @@ def test_a_named_update_leaves_an_untouched_parked_plugin_server_unwritten(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _UserWorld(tmp_path, apm_binary_path)
-    other = world.work / "other"
-    other_skill = other / ".apm" / "skills" / "o0" / "SKILL.md"
-    other_skill.parent.mkdir(parents=True)
-    other_skill.write_text("---\nname: o0\ndescription: d\n---\nBody\n", encoding="utf-8")
-    (other / "apm.yml").write_text("name: other\nversion: 1.0.0\n", encoding="utf-8")
+    other = _write_other(world)
     manifest = world.home / ".apm" / "apm.yml"
     world.declare(world.bundle)
     manifest.write_text(
@@ -305,13 +301,60 @@ def test_a_named_update_leaves_an_untouched_parked_plugin_server_unwritten(
     installed = world.run("install", "-g")
     assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
     # GIVEN: the other package's copy is gone, so a named update re-resolves it alone.
-    lock = yaml.safe_load((world.home / ".apm" / "apm.lock.yaml").read_text("utf-8"))
-    (other_row,) = [row for row in lock["dependencies"] if row["name"] == "other"]
-    shutil.rmtree(world.home / ".apm" / "apm_modules" / other_row["repo_url"])
+    _remove_installed_copy(world, "other")
 
     updated = world.run("update", "-g", other.as_posix(), "-y")
 
     assert not (world.home / ".claude.json").exists(), _evidence(updated)
+
+
+def _write_other(world: _UserWorld) -> Path:
+    other = world.work / "other"
+    other_skill = other / ".apm" / "skills" / "o0" / "SKILL.md"
+    other_skill.parent.mkdir(parents=True)
+    other_skill.write_text("---\nname: o0\ndescription: d\n---\nBody\n", encoding="utf-8")
+    (other / "apm.yml").write_text("name: other\nversion: 1.0.0\n", encoding="utf-8")
+    return other
+
+
+def _remove_installed_copy(world: _UserWorld, name: str) -> None:
+    lock = yaml.safe_load((world.home / ".apm" / "apm.lock.yaml").read_text("utf-8"))
+    (row,) = [row for row in lock["dependencies"] if row["name"] == name]
+    shutil.rmtree(world.home / ".apm" / "apm_modules" / row["repo_url"])
+
+
+@pytest.mark.parametrize(
+    ("installed_for", "edited_to", "expected"),
+    [("copilot", "claude", set()), ("claude", "copilot", {_SERVER})],
+    ids=["parked-by-the-edit", "unparked-by-the-edit"],
+)
+def test_a_named_update_decides_an_edited_untouched_row_as_install_does(
+    tmp_path: Path, apm_binary_path: Path, installed_for: str, edited_to: str, expected: set[str]
+) -> None:
+    """The bundle's targets are edited after install, then another package is
+    updated by name. The bundle's row is not re-resolved, so only the manifest's
+    selection, not the one the lock recorded, says whether it is parked."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    other = _write_other(world)
+    head = "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+    manifest = world.home / ".apm" / "apm.yml"
+    for target in (installed_for, edited_to):
+        manifest.write_text(
+            head + _edge(world.bundle.as_posix(), target) + f"    - path: {other.as_posix()}\n",
+            encoding="utf-8",
+        )
+        if target == installed_for:
+            world.run("install", "-g")
+    _remove_installed_copy(world, "other")
+
+    updated = world.run("update", "-g", other.as_posix(), "-y")
+
+    assert _claude_servers(world.home) == expected, _evidence(updated)
+    assert _copilot_servers(world.home) == expected, _evidence(updated)
+    installed = world.run("install", "-g")
+    assert (_PARKED in installed.stdout + installed.stderr) == (not expected), _evidence(installed)
+    assert _claude_servers(world.home) == expected, _evidence(installed)
+    assert _copilot_servers(world.home) == expected, _evidence(installed)
 
 
 def _edge(path: str, target: str) -> str:

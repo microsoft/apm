@@ -95,9 +95,13 @@ def test_an_incomplete_walk_leaves_each_locked_selection_standing(tmp_path: Path
     assert declared is None
 
 
-@pytest.mark.parametrize(("package_type", "walks"), [("apm_package", 0), ("marketplace_plugin", 1)])
+@pytest.mark.parametrize(
+    ("package_type", "recorded", "walks"),
+    [("apm_package", False, 0), ("marketplace_plugin", True, 0), ("marketplace_plugin", False, 1)],
+    ids=["not-a-plugin", "recorded-plugin", "recordless-plugin"],
+)
 def test_the_declared_walk_runs_only_for_a_row_it_could_change(
-    tmp_path: Path, package_type: str, walks: int
+    tmp_path: Path, package_type: str, recorded: bool, walks: int
 ) -> None:
     from apm_cli.native_plugins.scopes import locked_native_keys
 
@@ -114,9 +118,12 @@ def test_the_declared_walk_runs_only_for_a_row_it_could_change(
     for i in range(2):
         (tmp_path / "apm_modules" / "owner" / f"r{i}").mkdir(parents=True)
     calls: list[None] = []
+    lock = LockFile.read(tmp_path / "apm.lock.yaml")
+    for dep in lock.dependencies.values():
+        dep.native_plugin = object() if recorded else None
 
     locked_native_keys(
-        LockFile.read(tmp_path / "apm.lock.yaml"),
+        lock,
         tmp_path / "apm_modules",
         [],
         lambda: calls.append(None),
