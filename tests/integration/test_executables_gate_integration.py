@@ -1376,6 +1376,40 @@ class TestApproveDenyCommandsIntegration:
         assert result.exit_code == 0, result.output
         assert "  acme/hooky: 1 hook(s)" in result.output.splitlines(), result.output
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX folder layouts")
+    def test_a_folder_that_cannot_be_read_is_listed_and_refused(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Review thread 5045549785: without the lockfile, a folder whose declaration
+        cannot be read (an OSError) is listed with a named reason and ``--all`` refuses,
+        never a traceback. Red on 08ea75f2: the read error escapes."""
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd
+
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        before = manifest.read_bytes()
+        unreadable = tmp_path / "apm_modules" / "acme"
+        (unreadable / "empty").mkdir(parents=True)
+        is_file = Path.is_file
+
+        def failing_is_file(path: Path) -> bool:
+            if path == unreadable / "apm.yml":
+                raise PermissionError(13, "Permission denied", str(path))
+            return is_file(path)
+
+        monkeypatch.setattr(Path, "is_file", failing_is_file)
+        monkeypatch.chdir(tmp_path)
+
+        result = CliRunner().invoke(approve_cmd, ["--all"])
+
+        assert result.exit_code == 1, result.output
+        assert not isinstance(result.exception, PermissionError), result.exception
+        assert "  acme: cannot be read" in result.output.splitlines(), result.output
+        assert "Run 'apm install' to generate apm.lock.yaml" in " ".join(result.output.split())
+        assert manifest.read_bytes() == before
+
     @pytest.mark.parametrize("args", [["approve", "--all"], ["approve", "acme"], ["deny", "acme"]])
     def test_no_grant_for_an_owner_folder_without_lockfile(
         self, tmp_path: Path, monkeypatch, args: list[str]

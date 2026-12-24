@@ -17,6 +17,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -321,6 +322,86 @@ def test_approve_without_the_lockfile_ignores_a_dot_folder_without_executables(
         assert result.returncode == 0, _output(result)
         assert ".cache" not in _output(result), _output(result)
     assert manifest.read_bytes() == before, _output(approved)
+
+
+_SKILLS_ONLY = {"skills/s/SKILL.md": _HOOKY}
+_PLAIN_SKILL = "---\nname: plain\ndescription: d\n---\nbody\n"
+
+
+def _layout(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="ascii")
+    return root
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX folder layouts")
+@pytest.mark.parametrize(
+    ("where", "files", "listed"),
+    [
+        ("acme/kit", _SKILLS_ONLY, "acme/kit"),
+        ("hooky", {"SKILL.md": _HOOKY}, "hooky"),
+        ("flat/inner", _SKILLS_ONLY, "flat/inner"),
+    ],
+    ids=["skills-only-repo", "top-level-package", "nested-in-known-package"],
+)
+def test_approve_without_the_lockfile_names_a_folder_the_scan_does_not_read(
+    lifecycle_world: World, where: str, files: dict[str, str], listed: str
+) -> None:
+    """Review thread 5045549785: with apm.lock.yaml deleted, a folder in apm_modules
+    the scan does not read as a package is named with "cannot be checked without
+    apm.lock.yaml", ``--all`` refuses with the install step and writes nothing; the
+    install run as printed then lets ``--all`` finish. Red on 08ea75f2: the folder is
+    skipped, so ``--all`` reports nothing pending or grants it unread."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _serve_authored(world, "acme/plain", {"SKILL.md": _PLAIN_SKILL})
+    manifest = _declare_entries(world, "acme/plain")
+    installed = _run_verbatim(world, "apm install", "project")
+    assert installed.returncode == 0, _output(installed)
+    modules = world.project / "apm_modules"
+    if where.startswith("flat/"):
+        _layout(modules / "flat", {"SKILL.md": _PLAIN_SKILL})
+    source = _layout(world.root / f"layout-{where.replace('/', '-')}", files)
+    (modules / where).symlink_to(source, target_is_directory=True)
+    before = manifest.read_bytes()
+    (world.project / "apm.lock.yaml").unlink()
+
+    refused = _run_verbatim(world, "apm approve --all", "project")
+
+    shown = _output(refused)
+    assert refused.returncode == 1, shown
+    assert f"{listed}: cannot be checked without apm.lock.yaml" in shown, shown
+    printed = _QUOTED.findall(shown)
+    assert printed == ["apm install"], shown
+    assert manifest.read_bytes() == before, shown
+    ran = _run_verbatim(world, printed[0], "project")
+    assert ran.returncode == 0, _output(ran)
+    finished = _run_verbatim(world, "apm approve --all", "project")
+    assert finished.returncode == 0, _output(finished)
+
+
+def test_approve_without_the_lockfile_still_approves_a_known_package(
+    lifecycle_world: World,
+) -> None:
+    """Control for 5045549785: a flat package written in place (nothing for the scan to
+    skip) is still read and approved by ``--all`` without the lockfile (green on
+    08ea75f2 and after the fix)."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _serve_authored(world, "acme/plain", {"SKILL.md": _PLAIN_SKILL})
+    manifest = _declare_entries(world, "acme/plain")
+    installed = _run_verbatim(world, "apm install", "project")
+    assert installed.returncode == 0, _output(installed)
+    _layout(world.project / "apm_modules" / "flat", {"SKILL.md": _HOOKY})
+    (world.project / "apm.lock.yaml").unlink()
+
+    approved = _run_verbatim(world, "apm approve --all", "project")
+
+    assert approved.returncode == 0, _output(approved)
+    assert "cannot be checked" not in _output(approved), _output(approved)
+    allowed = yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]["allow"]
+    assert [key.split("#", 1)[0] for key in allowed] == ["flat"], allowed
 
 
 _LEGACY_GRANT = "acme/old:\n  hooks: true\n"
