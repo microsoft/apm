@@ -137,6 +137,16 @@ def _render(root: Path, owned: dict[str, str]) -> dict[str, tuple[bytes, int]]:
         return generated
 
 
+def _reserve(reserved: set[Path], path: Path) -> None:
+    """Every output is a file, so none may be another output's directory."""
+    for other in reserved:
+        if path == other:
+            raise ValueError(f"Multiple writers for {path}")
+        if path.is_relative_to(other) or other.is_relative_to(path):
+            raise ValueError(f"Multiple writers for overlapping paths: {path} and {other}")
+    reserved.add(path)
+
+
 @dataclass
 class NativePlan:
     project: Path
@@ -158,9 +168,7 @@ class NativePlan:
         for name, (data, mode) in generated.items():
             path = root / name
             self.validate_destination(path)
-            if path in reserved:
-                raise ValueError(f"Multiple writers for {path}")
-            reserved.add(path)
+            _reserve(reserved, path)
             expected = lstat_identity(path)
             old = _regular(path)
             changed = old != data or (
@@ -218,25 +226,23 @@ def prepare_native_files(options: BuildOptions, check: bool, logger: CommandLogg
     if not active:
         return plan
 
-    reserved = {
-        resolve_effective_output_path(
-            config, MARKETPLACE_OUTPUTS[name], project, options.marketplace_path_overrides
-        )
-        for name in active
-        if name in MARKETPLACE_OUTPUTS
-    }
+    reserved: set[Path] = set()
+    for name in active:
+        if name in MARKETPLACE_OUTPUTS:
+            output = resolve_effective_output_path(
+                config, MARKETPLACE_OUTPUTS[name], project, options.marketplace_path_overrides
+            )
+            _reserve(reserved, output)
     if options.apm_yml_path.is_file():
         targets = manifest_target_restriction(
             load_yaml(options.apm_yml_path) or {}, options.apm_yml_path
         )
         for ecosystem in project_manifest_ecosystems(targets, options.bundle_format):
-            reserved.add(project / PLUGIN_ECOSYSTEM_PATHS[ecosystem])
+            _reserve(reserved, project / PLUGIN_ECOSYSTEM_PATHS[ecosystem])
 
     record = project / ".apm" / _RECORD
     plan.validate_destination(record)
-    if record in reserved:
-        raise ValueError(f"Multiple writers for {record}")
-    reserved.add(record)
+    _reserve(reserved, record)
     identity = lstat_identity(record)
     entries = _ownership(record)
     seen = set()

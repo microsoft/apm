@@ -413,3 +413,19 @@ def test_hook_destination_checked_before_and_after_planning(plugin, tmp_path, li
             plan.publish()
             assert (target / "scripts/probe.py").read_bytes() == expected
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("target", ["hooks", "plugin.json/catalog.json", "plugin.json"])
+def test_reject_overlapping_catalog_before_writes(tmp_path, script_hook, target):
+    before = snapshot(tmp_path)
+    output = pack(
+        "--marketplace", "all", "--marketplace-path", f"claude=plugins/demo/{target}", code=1
+    )
+    assert "Multiple writers" in output
+    assert snapshot(tmp_path) == before
+
+
+def test_catalog_can_share_a_directory_with_native_files(tmp_path, script_hook):
+    pack("--marketplace", "all", "--marketplace-path", "claude=plugins/demo/hooks/catalog.json")
+    assert (tmp_path / "plugins/demo/hooks/catalog.json").is_file()
+    assert (tmp_path / "plugins/demo/hooks/scripts/probe.py").is_file()
