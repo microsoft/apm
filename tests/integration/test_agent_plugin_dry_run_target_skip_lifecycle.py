@@ -918,3 +918,60 @@ def test_a_hook_only_dependency_counts_beside_a_skipped_plugin(
     again = apm("install")
     assert again.returncode == 0, _evidence(again)
     assert _tree_bytes(project) == converged, _evidence(again)
+
+
+def _lsp_entry(name: str) -> str:
+    return (
+        f"    - name: {name}\n      command: inert-language-server\n"
+        f"      extensionToLanguage:\n        .{name}: {name}\n"
+    )
+
+
+_CLAUDE_LSP = ".claude/skills/apm-lsp/.claude-plugin/plugin.json"
+
+
+@pytest.mark.parametrize("case", ["lsp-only-dependency", "root-lsp-control"])
+def test_an_lsp_server_settles_the_verdict_like_an_mcp_server(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """#7570 review: an LSP-only dependency whose server the services stage configures
+    on Claude rescues the install beside the skipped Agent Plugin, and the server is in
+    Claude's native LSP config. Control: a server declared at the root never rescues it;
+    beside an unconfigured dependency MCP server the install refuses, writing nothing."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, "claude", deps=())
+    rescue = case == "lsp-only-dependency"
+    if rescue:
+        lsp_only = "name: lsp-only\nversion: 1.0.0\ndependencies:\n  lsp:\n" + _lsp_entry("dep-lsp")
+        _write(project / "vendor" / "lsp-only" / "apm.yml", lsp_only)
+        deps, root = "    - ./vendor/ap-kit\n    - ./vendor/lsp-only\n", ""
+    else:
+        _write(
+            project / "vendor" / "mcp-only" / "apm.yml", _MCP_ONLY + "      targets: [copilot]\n"
+        )
+        deps, root = (
+            "    - ./vendor/ap-kit\n    - ./vendor/mcp-only\n",
+            "  lsp:\n" + _lsp_entry("root-lsp"),
+        )
+    (project / "apm.yml").write_text(
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - claude\ndependencies:\n  apm:\n{deps}{root}",
+        encoding="ascii",
+    )
+    before = _tree_bytes(project)
+
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert text.isascii(), _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    if rescue:
+        assert installed.returncode == 0, _evidence(installed)
+        assert "dep-lsp" in (project / _CLAUDE_LSP).read_text(encoding="utf-8")
+    else:
+        assert installed.returncode == 1, _evidence(installed)
+        assert "Installation failed" in text, _evidence(installed)
+        assert _tree_bytes(project) == before, _evidence(installed)
