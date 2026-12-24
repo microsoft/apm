@@ -265,14 +265,19 @@ def test_the_user_s_own_hooks_are_never_gated_by_the_short_name_check(homes) -> 
     ("name", "config", "earlier"),
     [
         ("claude", "settings.json", "$HOME/.claude/hooks/pkg/scripts/x.sh"),
+        ("claude", "settings.json", ".claude/hooks/pkg/scripts/x.sh"),
+        ("claude", "settings.json", "{home}/.claude/hooks/pkg/scripts/x.sh"),
         ("codex", "hooks.json", "{home}/.codex/hooks/pkg/scripts/x.sh"),
+        ("codex", "hooks.json", ".codex/hooks/pkg/scripts/x.sh"),
     ],
+    ids=["claude-1.0.1", "claude-relative", "claude-absolute", "codex-1.0.1", "codex-relative"],
 )
 def test_an_entry_in_the_1_0_1_spelling_under_a_spaced_home_is_still_proven(
     tmp_path, monkeypatch, name: str, config: str, earlier: str
 ) -> None:
     """#7711 respells a spaced home as one shell word; an entry an earlier APM wrote
-    with its own marker stays APM's, not a kept user entry."""
+    with its own marker stays APM's, not a kept user entry. That holds for the
+    1.0.1 spelling and for the relative and unescaped absolute forms an older APM wrote."""
     from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
 
     home = tmp_path / "John Doe"
