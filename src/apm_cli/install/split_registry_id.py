@@ -8,6 +8,7 @@ that from a chosen sub-path; the registry can, when it serves the longer id too.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,7 +46,8 @@ def split_id_notices(
 ) -> list[str]:
     """One line per entry of *package* whose registry also serves ``<id>/<path>``.
 
-    An entry that the blocking policy of *policy_provider* refuses is never looked up.
+    Nothing is looked up when the blocking policy of *policy_provider* refuses the
+    entry or the longer id.
     """
     from apm_cli.core.remediation import scoped_command
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
@@ -74,6 +76,10 @@ def split_id_notices(
             dep, registries, existing_lockfile=locked
         )
         longer = f"{dep.repo_url}/{dep.virtual_path}"
+        # An id folds the casing a path keeps, so a deny can cover only the longer id.
+        restored = replace(dep, repo_url=longer, virtual_path=None, is_virtual=False)
+        if identity_policy_denial(restored, policy) is not None:
+            continue
         if resolver.serves_package(dep.registry_name, longer):
             # The restored id may not match the lock row that names the registry.
             registry = "" if named else f" and 'registry: {dep.registry_name}'"

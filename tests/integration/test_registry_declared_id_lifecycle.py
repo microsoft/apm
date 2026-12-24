@@ -354,6 +354,40 @@ def test_a_denied_entry_is_refused_before_the_registry_is_asked(
     assert not [r for r in proxy.observations if "/packages/" in r.path]
 
 
+def _cased_split_world(tmp_path: Path, binary: Path, path: str) -> _World:
+    """A split whose ``path:`` keeps casing that an ``id:`` would fold."""
+    world = _World(tmp_path, binary, f"acme/team/{path}")
+    body = "---\nname: alpha\ndescription: other\n---\nOTHER PACKAGE\n"
+    files = [("apm.yml", "name: team\nversion: 1.0.0\n"), (f"{path}/SKILL.md", body)]
+    world.gateway.registry.seed("acme/team", "1.0.0", flat_registry_archive(files))
+    _write(world, "dependencies", {**_SPLIT, "path": path})
+    return world
+
+
+@pytest.mark.parametrize("denied", [True, False], ids=["denied", "control"])
+@pytest.mark.parametrize("command", [("install",), ("audit", "--ci")], ids=" ".join)
+def test_a_longer_id_the_policy_denies_is_never_looked_up(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...], denied: bool
+) -> None:
+    """A deny ignores the casing of an id, but not of the entry's own path."""
+    world = _cased_split_world(tmp_path, apm_binary_path, "Skills/Alpha")
+    with world.serve() as proxy:
+        world.install()
+        if denied:
+            policy = world.policy.read_text(encoding="ascii")
+            policy = policy.replace("contoso/forbidden", "acme/team/skills/alpha")
+            world.policy.write_text(policy, encoding="ascii")
+        proxy.clear()
+        result = world.attempt(*command, "--policy", str(world.policy))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    longer = "/packages/acme/team/skills/alpha/"
+    asked = [r for r in proxy.observations if longer in unquote(r.path).lower()]
+    assert bool(asked) is not denied, output
+    assert ("also serves" in output) is not denied, output
+
+
 @pytest.mark.parametrize("flag", ["--policy", "--policy-add"])
 def test_an_audit_flag_that_denies_the_entry_stops_the_lookup(
     tmp_path: Path, apm_binary_path: Path, flag: str
@@ -431,11 +465,7 @@ def test_the_notice_finds_the_registry_the_lockfile_records(
     that row: the step names the registry.
     """
     longer = f"acme/team/{path}"
-    world = _World(tmp_path, apm_binary_path, longer)
-    body = "---\nname: alpha\ndescription: other\n---\nOTHER PACKAGE\n"
-    files = [("apm.yml", "name: team\nversion: 1.0.0\n"), (f"{path}/SKILL.md", body)]
-    world.gateway.registry.seed("acme/team", "1.0.0", flat_registry_archive(files))
-    _write(world, "dependencies", {**_SPLIT, "path": path})
+    world = _cased_split_world(tmp_path, apm_binary_path, path)
 
     with world.serve():
         world.install()
