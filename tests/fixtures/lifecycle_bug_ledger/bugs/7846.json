@@ -1,0 +1,20 @@
+{
+  "issue": 7846,
+  "fixed_in": "Unreleased",
+  "summary": "Windows retry and remediation commands double-quoted paths that PowerShell or cmd could expand. The shared renderer now prints a quoted placeholder for those words, and a bound deploy root tries a safe relative path before asking for substitution.",
+  "failure_modes": [
+    "portability",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_manifest_journal_quoting.py::test_windows_expansion_is_replaced_with_a_quoted_placeholder",
+    "tests/unit/install/test_manifest_journal_quoting.py::test_windows_remedy_root_uses_a_safe_relative_path_or_a_named_placeholder",
+    "tests/integration/test_windows_remedy_shell_words.py::test_printed_words_reach_windows_argv"
+  ],
+  "component_only": "pure-function: The renderer changes command text only. The component test checks the rendered text at the real shell-to-argv boundary without mutating installation state.",
+  "why_missed": "The quoting tests checked splitting and metacharacters that double quotes protect, without running expansion-sensitive words through either Windows shell.",
+  "negative_control": "With the old double-quote renderer, the placeholder and root fallback assertions fail and both cmd.exe and Windows PowerShell pass different arguments to the argv probe. Literal controls still pass."
+}
