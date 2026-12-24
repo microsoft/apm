@@ -342,18 +342,15 @@ def _materialize_install_path(
         from apm_cli.deps.registry.auth import (
             dependency_ref_with_registry_name_from_lockfile,
         )
+        from apm_cli.install.registry_wiring import replay_locked_package
 
         download_ref = dependency_ref_with_registry_name_from_lockfile(
             dep_ref,
             registries or {},
             locked_dep=lock_dep,
         )
-        package_info = registry_resolver.download_from_lockfile(
-            download_ref,
-            candidate,
-            resolved_url=lock_dep.resolved_url,
-            resolved_hash=lock_dep.resolved_hash,
-            version=lock_dep.version,
+        package_info = replay_locked_package(
+            registry_resolver, download_ref, candidate, lock_dep, lockfile
         )
     else:
         if downloader is None:
