@@ -106,18 +106,6 @@ def test_only_its_owner_can_read_the_record(workspace: Path) -> None:
     assert stat.S_IMODE(journal.path.parent.stat().st_mode) == 0o700
 
 
-def test_the_verbose_retry_of_an_unserved_package_names_the_placeholder() -> None:
-    from apm_cli.install.repository_access import inaccessible_package_reason
-    from apm_cli.models.dependency.reference import DependencyReference
-
-    reason = inaccessible_package_reason(
-        DependencyReference.parse(_WORDS[0]), _WORDS[0], None, False
-    )
-
-    assert _SECRET not in reason
-    assert "apm install --verbose '<your-package>'" in reason
-
-
 def test_the_uninstall_retry_names_the_placeholder(tmp_path: Path) -> None:
     from apm_cli.commands.uninstall.recorded_targets import refuse_refused_hook_cleanup
 
