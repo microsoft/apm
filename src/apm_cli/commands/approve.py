@@ -29,6 +29,7 @@ from apm_cli.core.remediation import (
     EXECUTABLES_APPROVED,
     EXECUTABLES_DENIED,
     EXECUTABLES_UNAPPROVED,
+    INSTALLED_FILES_DIFFER,
     LOCKFILE_RECORDS_INCONSISTENT,
 )
 from apm_cli.core.scope import manifest_file
@@ -748,7 +749,9 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         for decl in pending:
             pins = _pins_for(decl)
             _rich_echo(f"  {_identity(decl)}: {decl.summary_line()}")
-            states = _item_states(ctx, decl, pins)
+            from ..security.approve_remedy import item_states
+
+            states = item_states(ctx, decl, pins)
             if not effective.gate_enabled:
                 # No layer opts in, so these deploy today; the review is ahead of the opt-in.
                 states = {
@@ -1428,6 +1431,19 @@ def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = No
     return abbreviated
 
 
+def _restore_installed_files_remedy(*, approve: str | None = None) -> str:
+    """Render the restore step, followed by the approval command when known."""
+    from dataclasses import replace
+
+    from ..core.remediation import delimiter
+
+    remedy = INSTALLED_FILES_DIFFER
+    if approve is not None:
+        quote = delimiter(approve)
+        remedy = replace(remedy, then="run {approve}").bind(approve=f"{quote}{approve}{quote}")
+    return remedy.sentence()
+
+
 def _record_declaration(
     allow: dict, decl: ExecutableDeclaration, abbreviated: list[str] | None = None
 ) -> str | None:
@@ -1477,7 +1493,7 @@ def _first_approval_parks(
     deny: dict,
     *,
     logger: CommandLogger,
-) -> list[tuple[str, list[str]]]:
+) -> list[tuple[ExecutableDeclaration, list[str]]]:
     """Packages a first project approval would park by turning the gate on."""
     from ..models.manifest_io import load_manifest
     from ..security.executables import (
@@ -1511,12 +1527,15 @@ def _first_approval_parks(
             if not verdict.allowed
         ]
         if blocked:
-            parked.append((_identity(decl), blocked))
+            parked.append((decl, blocked))
     return parked
 
 
-def _confirm_first_approval(parked: list[tuple[str, list[str]]]) -> bool:
+def _confirm_first_approval(parked: list[tuple[ExecutableDeclaration, list[str]]]) -> bool:
     """Warn that the gate turns on; ask on a TTY, proceed otherwise."""
+    from shlex import join
+
+    from ..core.remediation import scoped_command
     from ..security.executables import _is_interactive
 
     noun = "package" if len(parked) == 1 else "packages"
@@ -1525,10 +1544,17 @@ def _confirm_first_approval(parked: list[tuple[str, list[str]]]) -> bool:
         f"{len(parked)} other {noun}:",
         symbol="warning",
     )
-    for identity, types in parked:
-        _rich_echo(f"      {identity} ({', '.join(types)})")
-    names = " ".join(identity for identity, _ in parked)
-    _rich_echo(f"    Review: apm approve --pending  |  Approve them: apm approve {names}")
+    for decl, types in parked:
+        _rich_echo(f"      {_identity(decl)} ({', '.join(types)})")
+    names = join([_identity(decl) for decl, _ in parked])
+    review = scoped_command("apm approve --pending")
+    approve = scoped_command(f"apm approve {names}")
+    if any(not decl.content_verified for decl, _ in parked):
+        approve = _restore_installed_files_remedy(approve=approve)
+        _rich_echo(f"    Review: {review}", soft_wrap=True)
+        _rich_echo(f"    Approve them: {approve}", soft_wrap=True)
+    else:
+        _rich_echo(f"    Review: {review}  |  Approve them: {approve}", soft_wrap=True)
     if not _is_interactive():
         return True
     return interactive.confirm("    Continue?", default=False)
@@ -1834,38 +1860,6 @@ def _lift_deny_hint(layer: str, identity: str, *, user_scope: bool = False) -> s
     from ..security.executables_support import lift_deny_command
 
     return lift_deny_command(layer, identity, user_scope=user_scope)
-
-
-def _item_states(ctx, decl: ExecutableDeclaration, pins: list) -> dict[tuple[str, str], str]:
-    """Per-item approval state for display: approved, changed or not approved."""
-    from ..security.trust import TrustSubject, admit, admit_native_plugin, pinned_layer, plugin_pin
-
-    keys = (decl.package_key, _identity(decl))
-    states = {}
-    if decl.native_plugin and decl.install_path:
-        verdict = admit_native_plugin(ctx, keys, Path(decl.install_path))
-        if verdict.allowed:
-            state = "approved" if plugin_pin(ctx, keys) else "approved, any content"
-        else:
-            state = {
-                "definition-changed": "changed since approval",
-                "denied": "denied",
-                "apm-owned-reference": f"cannot be approved: {verdict.detail}",
-            }.get(str(verdict.reason), "not approved")
-        return {(pin.exec_type, pin.item): state for pin in pins}
-    for pin in pins:
-        subject = TrustSubject(keys, pin.exec_type, pin.item, pin.fingerprint)
-        verdict = admit(ctx, subject)
-        if verdict.allowed:
-            pinned = pinned_layer(ctx, subject) is not None
-            states[(pin.exec_type, pin.item)] = "approved" if pinned else "approved, any content"
-        elif verdict.reason == "definition-changed":
-            states[(pin.exec_type, pin.item)] = "changed since approval"
-        elif verdict.reason == "denied":
-            states[(pin.exec_type, pin.item)] = "denied"
-        else:
-            states[(pin.exec_type, pin.item)] = "not approved"
-    return states
 
 
 def _pending_declarations(manifest: Path, *, logger: CommandLogger) -> list:

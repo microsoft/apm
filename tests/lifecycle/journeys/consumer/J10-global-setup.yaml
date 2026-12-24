@@ -438,6 +438,24 @@ steps:
           has: {$HOME/allowed/AGENTS.md: [Use four spaces.]}
           absent: [$HOME/allowed/CLAUDE.md, $HOME/allowed/GEMINI.md]
     rerun: ["apm compile --target codex,cursor"]
+  # Steps 29-30 (#5793): a private raw policy-source URL without explicit credentials
+  # fails closed with HTTP 401 and names only the explicit-credential remedy, so following
+  # it can never loosen enforcement by clearing the selection.
+  - n: 29
+    run: [apm config set policy-source https://proxy.lifecycle.test/artifactory/github/apm-policy.yml]
+    exit: 0
+    files: []
+    key_lines: ["User-scope (-g) installs, updates and uninstalls now enforce it."]
+    outcome:
+      has: {$APM_HOME/config.json: ['"policy_source"', '/artifactory/github/apm-policy.yml']}
+  - n: 30
+    run: [apm install -g --target claude]
+    scope: user
+    exit: 1
+    files: []
+    key_lines:
+      - "private raw policy URL with no explicit credential"
+      - "put an explicit credential in this URL"
 harness_variants:
   targets: [pi]
   replace:

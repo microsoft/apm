@@ -219,6 +219,38 @@ def parked_trust_remedy(blocked: list[Any], recommend: Iterable[str], *, user_sc
     return f"{blocked[0].package_name}: {pin_refusal(blocked[0])}"
 
 
+def item_states(ctx: Any, decl: Any, pins: list) -> dict[tuple[str, str], str]:
+    """Per-item approval state for display: approved, changed or not approved."""
+    from .trust import TrustSubject, admit, admit_native_plugin, pinned_layer, plugin_pin
+
+    keys = (decl.package_key, _strip_version(decl.package_key))
+    states = {}
+    if decl.native_plugin and decl.install_path:
+        verdict = admit_native_plugin(ctx, keys, Path(decl.install_path))
+        if verdict.allowed:
+            state = "approved" if plugin_pin(ctx, keys) else "approved, any content"
+        else:
+            state = {
+                "definition-changed": "changed since approval",
+                "denied": "denied",
+                "apm-owned-reference": f"cannot be approved: {verdict.detail}",
+            }.get(str(verdict.reason), "not approved")
+        return {(pin.exec_type, pin.item): state for pin in pins}
+    for pin in pins:
+        subject = TrustSubject(keys, pin.exec_type, pin.item, pin.fingerprint)
+        verdict = admit(ctx, subject)
+        if verdict.allowed:
+            pinned = pinned_layer(ctx, subject) is not None
+            states[(pin.exec_type, pin.item)] = "approved" if pinned else "approved, any content"
+        elif verdict.reason == "definition-changed":
+            states[(pin.exec_type, pin.item)] = "changed since approval"
+        elif verdict.reason == "denied":
+            states[(pin.exec_type, pin.item)] = "denied"
+        else:
+            states[(pin.exec_type, pin.item)] = "not approved"
+    return states
+
+
 def deny_cause(layer: str) -> str:
     """The true cause a deny in *layer* keeps a key out of the remedy."""
     return _DENY_CAUSES.get(layer, f"a deny ({layer}) approving cannot lift denies it")
