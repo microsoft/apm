@@ -440,6 +440,42 @@ def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, l
     )
 
 
+def test_agent_files_of_one_package_are_discovered_once_per_command(tmp_path, monkeypatch) -> None:
+    """#7862 review: agent discovery walks a package root once per command,
+    however many deployed agents of that package the command checks -- two
+    agents, one affected link each, in one invocation (an audit or frozen
+    install run). Counted at the I/O boundary: the root ``*.agent.md`` glob."""
+    import pathlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    live, rendered, old = _parenthesised_world(tmp_path, "agent")
+    package = tmp_path / "apm_modules" / "org" / "p-linked"
+    (package / ".apm" / "agents" / "q-agent.agent.md").write_text(
+        f"Read [the manual]({old}).\n", encoding="ascii"
+    )
+    live_q = live.parent / "q-agent.md"
+    live_q.write_text("deployed\n", encoding="ascii")  # same folder: same rendered links
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
+    walks: list[pathlib.Path] = []
+    real_glob = pathlib.Path.glob
+
+    def counting_glob(self, pattern, *args, **kwargs):
+        if pattern == "*.agent.md":
+            walks.append(self)
+        return real_glob(self, pattern, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "glob", counting_glob)
+
+    with invocation_scope():
+        for agent in (live, live_q):
+            assert retired_renders.trusts_earlier_spelling(
+                rendered, deployed, agent, parenthesised_only=True
+            )
+
+    assert walks == [package.resolve()]
+
+
 @pytest.mark.parametrize(
     ("deployed", "mixed_layout"),
     [

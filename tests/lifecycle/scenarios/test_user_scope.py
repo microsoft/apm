@@ -529,7 +529,8 @@ def _publish_linked(
         (source / ".apm" / "instructions").mkdir()
         (source / ".apm" / "instructions" / "p-rule.instructions.md").write_text(
             '---\ndescription: A rule.\napplyTo: "**"\n---\n\n'
-            "Keep [the notes](../context/notes.context.md) in mind.\n",
+            "Keep [the notes](../context/notes.context.md) in mind.\n"
+            + ("Read [the manual](../context/manual(v2).context.md).\n" if parenthesised else ""),
             encoding="ascii",
         )
     (source / "docs").mkdir()
@@ -872,17 +873,44 @@ def _publish_root_linked(world) -> str:
     return f"{ORG}/p-root#v1.0.0"
 
 
-@pytest.mark.parametrize("shape", ("agent", "nested-skill", "root-skill"))
-def test_a_parenthesised_link_from_every_layout_still_verifies(lifecycle_world, shape) -> None:
-    """#7707 final review: an agent, a nested skill member and a root
-    ``SKILL.md`` deployed before #7705 keep their unrewritten parenthesised
-    link through ``apm audit --ci`` and ``apm install --frozen``."""
-    world = lifecycle_world
-    use_policy(world, "allow")
-    _user_policy_on(world)
+def _publish_agent_layout(world, layout: str) -> str:
+    """An agent linking a parenthesised context file from the package root
+    (``p-agent.agent.md``) or from a nested ``.apm/agents/team/`` folder (#7858)."""
+    source = world.root / f"p-{layout}"
+    (source / ".apm" / "context").mkdir(parents=True)
+    (source / ".apm" / "context" / "manual(v2).context.md").write_text(
+        "# Manual\n", encoding="ascii"
+    )
+    if layout == "root-agent":
+        agent, link = source / "p-agent.agent.md", ".apm/context/manual(v2).context.md"
+    else:
+        agent = source / ".apm" / "agents" / "team" / "p-agent.agent.md"
+        link = "../../context/manual(v2).context.md"
+    agent.parent.mkdir(parents=True, exist_ok=True)
+    agent.write_text(
+        f"---\ndescription: An agent.\n---\n\nRead [the manual]({link}).\n", encoding="ascii"
+    )
+    (source / "apm.yml").write_text(f"name: p-{layout}\nversion: 1.0.0\n", encoding="ascii")
+    world.services.publish(f"{ORG}/p-{layout}", source)
+    return f"{ORG}/p-{layout}#v1.0.0"
+
+
+def _earlier_layout(world, shape: str) -> tuple[str, str]:
+    """Install *shape* with the link patterns before #7705; its deployed path and old link."""
     if shape == "root-skill":
         spec, target = _publish_root_linked(world), "copilot"
         deployed_rel, old = ".agents/skills/p-root/SKILL.md", ".apm/context/manual(v2).context.md"
+    elif shape == "kiro-steering":
+        # #7858: Kiro deploys instructions under .kiro/steering/, from .apm/instructions.
+        (world.project / ".kiro").mkdir(exist_ok=True)
+        spec, target = _publish_linked(world, rule=True, parenthesised=True), "kiro"
+        deployed_rel, old = ".kiro/steering/p-rule.md", "../context/manual(v2).context.md"
+    elif shape == "root-agent":
+        spec, target = _publish_agent_layout(world, shape), "claude"
+        deployed_rel, old = ".claude/agents/p-agent.md", ".apm/context/manual(v2).context.md"
+    elif shape == "nested-agent":
+        spec, target = _publish_agent_layout(world, shape), "claude"
+        deployed_rel, old = ".claude/agents/p-agent.md", "../../context/manual(v2).context.md"
     elif shape == "agent":
         spec, target = _publish_linked(world, agent=True, parenthesised=True), "claude"
         deployed_rel, old = ".claude/agents/p-agent.md", "../context/manual(v2).context.md"
@@ -905,6 +933,23 @@ def test_a_parenthesised_link_from_every_layout_still_verifies(lifecycle_world, 
     assert earlier.returncode == 0, _said(earlier)
     deployed = world.project / deployed_rel
     assert f"[the manual]({old})" in deployed.read_text(encoding="ascii"), deployed_rel
+    return deployed_rel, old
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ("agent", "nested-skill", "root-skill", "kiro-steering", "root-agent", "nested-agent"),
+)
+def test_a_parenthesised_link_from_every_layout_still_verifies(lifecycle_world, shape) -> None:
+    """#7707 final review: an agent, a nested skill member and a root
+    ``SKILL.md`` deployed before #7705 keep their unrewritten parenthesised
+    link through ``apm audit --ci`` and ``apm install --frozen``; so do a
+    Kiro steering rule and a package-root or nested agent (#7858)."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    deployed_rel, _old = _earlier_layout(world, shape)
+    deployed = world.project / deployed_rel
     written = ((world.project / "apm.lock.yaml").read_bytes(), deployed.read_bytes())
 
     frozen = driver.run(world, ("install", "--frozen"), scope="project")
@@ -913,6 +958,36 @@ def test_a_parenthesised_link_from_every_layout_still_verifies(lifecycle_world, 
     assert frozen.returncode == 0, f"{shape}: {_said(frozen)}"
     assert audited.returncode == 0, f"{shape}: {_said(audited)}"
     assert ((world.project / "apm.lock.yaml").read_bytes(), deployed.read_bytes()) == written
+
+
+@pytest.mark.parametrize("shape", ("kiro-steering", "root-agent", "nested-agent"))
+def test_an_edited_earlier_render_from_a_found_source_is_drift(lifecycle_world, shape) -> None:
+    """#7858 control: once the lookup finds a Kiro rule's or an agent's source, a
+    text edit next to the old link is still drift, even with the lock's hash
+    edited to match; ``apm install --frozen`` and ``apm audit --ci`` both refuse."""
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    deployed_rel, old = _earlier_layout(world, shape)
+    deployed = world.project / deployed_rel
+    text = deployed.read_text(encoding="ascii")
+    deployed.write_text(text.replace(f"]({old}).", f"]({old}) first."), encoding="ascii")
+    assert deployed.read_text(encoding="ascii") != text
+    lock = world.project / "apm.lock.yaml"
+    locked = lock.read_text(encoding="utf-8")
+    hashed = re.search(rf"{re.escape(deployed_rel)}: (sha256:[0-9a-f]+)", locked)
+    assert hashed, locked
+    lock.write_text(locked.replace(hashed.group(1), compute_file_hash(deployed)), encoding="utf-8")
+
+    frozen = driver.run(world, ("install", "--frozen"), scope="project")
+    audited = driver.run(world, ("audit", "--ci"), scope="project")
+
+    assert frozen.returncode == 1, f"{shape}: {_said(frozen)}"
+    assert not _kept_lines(frozen), _said(frozen)
+    assert audited.returncode == 1, f"{shape}: {_said(audited)}"
+    assert deployed_rel in _said(audited), _said(audited)
 
 
 @pytest.mark.parametrize("shape", ("agent", "query", "command"))
