@@ -210,3 +210,26 @@ def test_an_explicit_ssh_reference_contacts_its_ssh_remote(
 
     assert key == "https://github.com/o/r"
     assert (cache_contact(GitHubPackageDownloader(), dep, key) or key) == contact
+
+
+@pytest.mark.parametrize(
+    ("source", "row", "noted"),
+    [
+        ("ssh://deploy@git.corp.example/Team/Tool.git", "git.corp.example/Team/tool", None),
+        ("ssh://deploy@git.corp.example/Team/Tool.git", "git.corp.example/Team/Tool", "deploy"),
+        ("ssh://alice@github.com/Acme/Tools.git", "acme/tools", "alice"),
+    ],
+    ids=["case-sensitive-other-repo", "case-sensitive-same-repo", "github-case-insensitive"],
+)
+def test_an_ssh_source_marks_only_the_repository_it_names(
+    _fresh_ssh_sources, source: str, row: str, noted: str | None
+) -> None:
+    """On a host whose paths are case-sensitive, ``Team/Tool`` and ``Team/tool`` are two
+    repositories: only the one the SSH source named inherits SSH. github.com paths
+    are case-insensitive, so any casing does (#7482 review)."""
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+
+    note_ssh_source(DependencyReference.parse(source))
+    dep = DependencyReference.parse(row)
+
+    assert noted_ssh_user(dep.host, dep.port, dep.repo_url) == noted

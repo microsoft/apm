@@ -99,7 +99,11 @@ _SSH_SOURCES: dict[tuple[str, int | None, str], str] = {}
 def _source_key(host: str | None, port: int | None, repo_url: str | None):
     if not host or not repo_url:
         return None
-    return _canonical_host(host), port, repo_url.strip("/").lower()
+    from apm_cli.models.dependency.identity import normalize_package_repo_url
+
+    # The host decides path casing: GitHub folds it, an unknown git host may not.
+    repo = normalize_package_repo_url(repo_url.strip("/"), host=host)
+    return _canonical_host(host), port, repo
 
 
 def note_ssh_source(dep_ref) -> None:
