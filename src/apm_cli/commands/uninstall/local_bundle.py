@@ -212,10 +212,7 @@ def _refuse_replaced_slot(
 
 def _slot_remedy(entry: Any, user_scope: bool, **values: str):
     """*entry* bound to *values*, in the ``-g`` form at user scope."""
-    if user_scope:
-        words = entry.command.split()
-        entry = entry.with_command(" ".join([*words[:2], "-g", *words[2:]]))
-    return entry.bind(**values)
+    return entry.for_scope(user_scope=user_scope).bind(**values)
 
 
 def _resolve_scope(scope: Any, manifest_path: Path, logger: Any) -> _BundleScope | str:
