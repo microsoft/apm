@@ -1,5 +1,6 @@
 {
   "issue": 7593,
+  "pr": 7782,
   "fixed_in": "Unreleased",
   "summary": "When a packed bundle was changed after it was packed, apm install refused it and told every user to run 'apm pack' to rebuild it from its source. Only the bundle's author has that source: in a consumer's project the printed step packs the consumer's own project, or fails. The refusal now names a fresh copy of the bundle and the same install again (by path, with -g at user scope, or 'apm install' for a bundle apm.yml declares). 'apm pack' is still named when the bundle is installed by path from the project it was packed from. One owner picks the step, bundle_admission._changed_bundle_step, and both texts are catalog entries in core/remediation.py.",
   "failure_modes": [
