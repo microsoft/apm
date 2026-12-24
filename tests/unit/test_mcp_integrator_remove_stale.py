@@ -897,9 +897,8 @@ def test_clean_json_removal_names_config_file_not_harness_label(tmp_path, monkey
     config_path = tmp_path / ".cursor" / "mcp.json"
     config_path.parent.mkdir()
     config_path.write_text(
-        json.dumps(
-            {"mcpServers": {"stale": {"command": "old"}, "keep": {"command": "keep"}}}
-        ), encoding="utf-8"
+        json.dumps({"mcpServers": {"stale": {"command": "old"}, "keep": {"command": "keep"}}}),
+        encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
     logger = MagicMock()
@@ -923,9 +922,8 @@ def test_clean_json_removal_abbreviates_home_config_outside_cwd(tmp_path, monkey
     config_path = home / ".cursor" / "mcp.json"
     config_path.parent.mkdir(parents=True)
     config_path.write_text(
-        json.dumps(
-            {"mcpServers": {"stale": {"command": "old"}, "keep": {"command": "keep"}}}
-        ), encoding="utf-8"
+        json.dumps({"mcpServers": {"stale": {"command": "old"}, "keep": {"command": "keep"}}}),
+        encoding="utf-8",
     )
     work = tmp_path / "work"
     work.mkdir()
