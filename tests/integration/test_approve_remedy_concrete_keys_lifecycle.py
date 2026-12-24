@@ -526,3 +526,34 @@ def test_install_pin_hint_omits_a_key_a_deny_on_another_type_blocks(
     for command in re.findall(r"Pin: (apm approve \S+)", text):
         ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
         assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"
+    # Control (5005359142): nothing names the package, and the printed review step
+    # states why approving it cannot pin it.
+    assert "Pin: apm approve" not in text, text
+    review = output(world.apm(consumer, "approve", "--list", expect=None))
+    assert "your --user executables.deny denies it" in review or "user-deny" in review, review
+
+
+def test_install_pin_hint_leaves_out_a_personal_grant_for_a_package_not_installed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Threads 5045313847 and 5005359142: a --user content-blind grant for a package
+    this project does not install sits beside the project's own content-blind grant.
+    Install's 'Pin:' names only the installed key; run as printed it pins (rc 0) and a
+    rerun changes no byte. Red on 1d8b4aba: the hint also names the absent package,
+    and the printed command exits 1."""
+    world, consumer = _world(tmp_path, apm_binary_path, {"allow": {_KEY: {"hooks": True}}}, _POLICY)
+    config = world.isolated.config_root / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    absent = {"executables": {"allow": {"acme/not-here": {"hooks": True}}, "deny": {}}}
+    config.write_text(json.dumps(absent), encoding="utf-8")
+
+    installed = world.apm(consumer, "install", expect=None)
+
+    text = output(installed)
+    assert installed.returncode == 0, text
+    pin = re.search(r"Pin: (apm approve .*?)(?: \[|$)", text)
+    assert pin and "not-here" not in pin.group(1), text
+    assert shlex.split(pin.group(1))[2:] == [_KEY], pin.group(1)
+    _run_twice(world, consumer, pin.group(1))
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    assert isinstance(allow[_KEY].get("hooks"), dict), allow  # pinned to content
