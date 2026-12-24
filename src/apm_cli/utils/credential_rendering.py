@@ -1473,13 +1473,12 @@ def recorded_package(word: str) -> str:
     return UNPRINTED_PACKAGE if holds_credential(word) else word
 
 
-def unrecorded_package_step(
-    packages: Iterable[str] | str, why: str = "the record never keeps a credential"
-) -> str:
-    """What a printed retry needs when it shows a package as :data:`UNPRINTED_PACKAGE`."""
-    if UNPRINTED_PACKAGE not in packages:
+def unrecorded_package_step(printed: str) -> str:
+    """What a *printed* command needs when it shows a package as :data:`UNPRINTED_PACKAGE`
+    (a credential it never repeats, or a word a Windows shell would expand)."""
+    if UNPRINTED_PACKAGE not in printed:
         return ""
-    return f" Type the package you gave in place of {UNPRINTED_PACKAGE}: {why}."
+    return f" Type the package you gave in place of {UNPRINTED_PACKAGE}."
 
 
 def printable_package(word: str) -> str:
@@ -1500,22 +1499,26 @@ _WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
 _EXPANDED_IN_QUOTES = re.compile(r"`|\$[A-Za-z0-9_:{($?^]|%[^%]+%")
 
 
-def _windows_word(word: str) -> str:
+def _windows_word(word: str, placeholder: str = "<path>") -> str:
     """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes. A
-    word no quoting keeps literal in both shells prints as a placeholder (#7887's rule)."""
+    word no quoting keeps literal in both shells prints as *placeholder* (#7887's rule)."""
     if _EXPANDED_IN_QUOTES.search(word):
-        return '"<path>"'
+        return f'"{placeholder}"'
     if word and not _WINDOWS_SPECIAL.intersection(word):
         return word
     return '"' + word.replace('"', '""') + '"'
 
 
-def shell_words(words: list[str], *, windows: bool | None = None) -> str:
-    """*words* as one command line for this platform's shell (*windows* overrides it)."""
+def shell_words(
+    words: list[str], *, windows: bool | None = None, placeholder: str = "<path>"
+) -> str:
+    """*words* as one command line for this platform's shell (*windows* overrides it). On
+    Windows a word a shell would expand inside quotes prints as *placeholder*: a package
+    retry passes :data:`UNPRINTED_PACKAGE` and adds :func:`unrecorded_package_step`."""
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     # Words can come from data on disk: never echo control or ANSI bytes to the terminal.
     safe = [printable_ascii_text(w) for w in words]
     if os.name == "nt" if windows is None else windows:
-        return " ".join(_windows_word(w) for w in safe)
+        return " ".join(_windows_word(w, placeholder) for w in safe)
     return " ".join(shlex.quote(w) for w in safe)

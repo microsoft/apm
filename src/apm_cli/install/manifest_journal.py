@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.utils.credential_rendering import (  # shell_words: callers import it here
+    UNPRINTED_PACKAGE,
     recorded_package,
     shell_words,
     unrecorded_package_step,
@@ -641,7 +642,8 @@ _LISTS = ("written", "packages", "options", "bootstrap_options")
 def _retry(record: dict[str, Any]) -> str:
     """The arguments of the exact ``apm install`` that repeats the interrupted add."""
     bootstrap = record["bootstrap_options"] if record["prior"] is None else []
-    return shell_words([*record["options"], *bootstrap, *record["packages"]])
+    words = [*record["options"], *bootstrap, *record["packages"]]
+    return shell_words(words, placeholder=UNPRINTED_PACKAGE)
 
 
 def _interrupted(record: dict[str, Any]) -> str:
@@ -778,7 +780,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
         if update
         else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
-    ) + unrecorded_package_step(record["packages"])
+    ) + unrecorded_package_step(fix)
     if current == prior:
         # The add staged apm.yml until its commit point (#6383): nothing to put back.
         _retire(path, record)

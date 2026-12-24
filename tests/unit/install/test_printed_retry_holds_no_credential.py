@@ -51,3 +51,27 @@ def test_the_hook_cleanup_retry_says_what_to_type_for_the_placeholder() -> None:
 
     assert f"apm uninstall -g {placeholder}" in step, step
     assert "Type the package you gave in place of <your-package>" in step, step
+
+
+def test_an_ado_package_cmd_would_expand_prints_as_a_package_placeholder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """5049858570 (QL): on Windows, cmd.exe expands text between two percent signs even
+    inside double quotes, so an Azure DevOps package whose project name holds two "%20"
+    escapes prints as <your-package> with what to type there, and none of its text
+    reaches the shell. Red at b9cad7a5: it printed the word double-quoted."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.repository_access import inaccessible_package_reason
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    monkeypatch.setattr("apm_cli.utils.credential_rendering.os", SimpleNamespace(name="nt"))
+    package = "dev.azure.com/org/My%20Big%20Project/_git/repo"
+
+    reason = inaccessible_package_reason(
+        DependencyReference.parse("acme/pkg"), package, None, False
+    )
+
+    assert 'apm install --verbose "<your-package>"' in reason, reason
+    assert "Type the package you gave in place of <your-package>." in reason, reason
+    assert "%20" not in reason, reason

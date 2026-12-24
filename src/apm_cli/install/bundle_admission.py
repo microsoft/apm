@@ -554,7 +554,12 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
     from ..core.scope import InstallScope, get_source_root
-    from ..utils.credential_rendering import holds_credential, printable_package
+    from ..utils.credential_rendering import (
+        UNPRINTED_PACKAGE,
+        holds_credential,
+        printable_package,
+        unrecorded_package_step,
+    )
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
     from .typed_options import typed_install_options, typed_install_packages
@@ -594,7 +599,10 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
             words.append(value if exact(value) else f"<your {option} value>")
     if not words:
         return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
-    return BUNDLE_COPY_CHANGED.bind(bundle=shell_words(words)).sentence()
+    # A word a Windows shell would expand prints as the placeholder of what it stands for.
+    shown = UNPRINTED_PACKAGE if bundle_arg is None else UNPRINTED_BUNDLE_PATH
+    rendered = shell_words(words, placeholder=shown)
+    return BUNDLE_COPY_CHANGED.bind(bundle=rendered).sentence() + unrecorded_package_step(rendered)
 
 
 def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:

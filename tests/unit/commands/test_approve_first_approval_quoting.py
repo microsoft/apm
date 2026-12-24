@@ -38,18 +38,21 @@ def test_the_approve_step_quotes_a_path_for_the_shell_that_runs_it(
 
 @pytest.mark.parametrize(
     ("windows", "word"),
-    [(True, '"<path>"'), (False, "'./$HOME/demo'")],
+    [(True, '"<your-package>"'), (False, "'./$HOME/demo'")],
     ids=["windows-shell", "posix-shell"],
 )
 def test_a_path_a_shell_would_expand_never_prints_as_a_quoted_word_powershell_reads(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], windows: bool, word: str
 ) -> None:
-    """5049858570: PowerShell expands "$HOME" inside double quotes, so on Windows the path
-    prints as the placeholder #7887 uses; POSIX single quotes keep it literal. Red at
-    9836424b: the Windows hint double-quoted it."""
+    """5049858570: PowerShell expands "$HOME" inside double quotes, so on Windows the
+    package prints as <your-package> with what to type there (#7887's rule, the package
+    noun); POSIX single quotes keep it literal. Red at 9836424b: the Windows hint
+    double-quoted it."""
     platform = SimpleNamespace(name="nt" if windows else "posix")
     monkeypatch.setattr("apm_cli.utils.credential_rendering.os", platform)
     monkeypatch.setenv("CI", "1")
     assert _confirm_first_approval([_parked("./$HOME/demo"), _parked("acme/pkg")]) is True
     printed = " ".join(capsys.readouterr().out.split())
     assert f"Approve them: apm approve {word} acme/pkg" in printed, printed
+    typed = "Type the package you gave in place of <your-package>."
+    assert (typed in printed) is windows, printed

@@ -173,7 +173,7 @@ def _typed_step(packages: str) -> str:
     """What to type in place of a package the retry shows as <your-package> (5049858627)."""
     from ...utils.credential_rendering import unrecorded_package_step
 
-    return unrecorded_package_step(packages, "a printed command never repeats a credential")
+    return unrecorded_package_step(packages)
 
 
 def _refuse_invalid_manifest(
@@ -225,9 +225,10 @@ def refuse_refused_hook_cleanup(
     )
 
     user_scope = scope["user_scope"]
-    from ...utils.credential_rendering import printable_package, shell_words
+    from ...utils.credential_rendering import UNPRINTED_PACKAGE, printable_package, shell_words
 
-    packages = shell_words([printable_package(p) for p in scope["packages"]]) or "<package>"
+    printed = [printable_package(p) for p in scope["packages"]]
+    packages = shell_words(printed, placeholder=UNPRINTED_PACKAGE) or "<package>"
     kept = frozenset(scope.get("kept_paths") or ())
 
     def remedy(entry: Any) -> str:
