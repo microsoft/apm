@@ -80,14 +80,16 @@ def _only_packed_lockfile_changed(
     A repack records a new packing time (#7375). The installed image supplies
     the locked ``apm.lock.yaml`` bytes; the lock row's hash stays the oracle.
     """
-    from apm_cli.bundle.local_bundle import looks_like_local_bundle
+    from apm_cli.bundle.local_bundle import detect_local_bundle
     from apm_cli.deps.lockfile_regular import read_lockfile_bytes
     from apm_cli.install.phases.local_content import compute_local_package_hash
 
-    packed = source / "apm.lock.yaml"
-    if not (source.is_dir() and looks_like_local_bundle(source) and packed.is_file()):
+    if not (source.is_dir() and (source / "apm.lock.yaml").is_file()):
         return False
     try:
+        # The path route's directory rule: an APM source package is no bundle.
+        if detect_local_bundle(source) is None:
+            return False
         image = dependency.to_dependency_ref().get_install_path(modules)
         locked = image / "apm.lock.yaml"
         if locked.is_symlink() or not locked.is_file():

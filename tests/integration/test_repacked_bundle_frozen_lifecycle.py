@@ -211,3 +211,25 @@ def test_a_repack_under_a_redirected_root_is_refused_by_name(
     assert frozen.returncode == 1, _evidence(frozen)
     assert _state(target) == before, "I7: a refused --frozen changed durable state"
     assert "packed apm.lock.yaml changed" in _text(frozen), _evidence(frozen)
+
+
+def test_control_a_source_package_lockfile_change_is_a_content_change(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """An APM source package with a plugin.json is no bundle: never called repacked."""
+    world = lifecycle_world
+    source = _source(world)
+    (source / "plugin.json").write_text('{"name": "p-rep", "version": "1.0.0"}', encoding="ascii")
+    lock = source / "apm.lock.yaml"
+    lock.write_text("lockfile_version: '1'\ndependencies: []\n", encoding="ascii")
+    _declare(world, source, "project")
+    _ok(world, "install")
+    assert (world.project / "apm_modules" / "_local" / "p-rep" / "apm.lock.yaml").is_file()
+
+    lock.write_text(lock.read_text(encoding="ascii") + "# edited\n", encoding="ascii")
+    frozen = _apm(world, "install", "--frozen")
+    audit = _apm(world, "audit", "--ci")
+    for result in (frozen, audit):
+        assert result.returncode == 1, _evidence(result)
+        assert "content differs from its locked snapshot" in _text(result), _evidence(result)
+        assert "repacked" not in _text(result), _evidence(result)
