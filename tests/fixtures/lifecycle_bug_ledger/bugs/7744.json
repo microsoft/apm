@@ -2,7 +2,7 @@
   "issue": 7744,
   "pr": 7774,
   "fixed_in": "Unreleased",
-  "summary": "A hook entry a user moved to another event, or edited in place, in ~/.claude/settings.json was kept by a denied, narrowed or codex-native retire but never named, or named once and then never again, because the retire dropped its sidecar record; an edited copy under a second event of one package was not named either. The retire now names a moved entry, keeps the record of every entry it leaves (restore_records, as the uninstall and orphan retires do), and edited_records counts copies per (event, content).",
+  "summary": "A hook entry a user moved to another event, or edited in place, in ~/.claude/settings.json was kept by a denied, narrowed or codex-native retire but never named, or named once and then never again, because the retire dropped its sidecar record; an edited copy under a second event of one package was not named either. The retire now names a moved entry, keeps the record of every entry it leaves (restore_records, as the uninstall and orphan retires do), and edited_records counts copies per (event, content). Matching is per owner: another package's identical copy left in the original event never stands in for a moved entry, and identical moved copies of two packages each keep their record and are named on later commands (hook_moved_entry.owner_of, keyed by bundle slug, else the marker's leaf). Known limit: two different packages that share a leaf name and ship byte-identical hooks stay grouped as one owner, as before, so only one record is kept for their moved copies; pinned by the shared-leaf control.",
   "failure_modes": [
     "observation",
     "ownership"
@@ -16,7 +16,10 @@
     "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_an_uninstall_after_a_denied_install_names_the_moved_entry_again",
     "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_a_repeated_denied_install_names_the_moved_entry_again",
     "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_an_edited_copy_is_named_under_either_event_of_a_two_event_package",
-    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it"
+    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it",
+    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_another_packages_identical_copy_never_stands_in_for_the_moved_entry",
+    "tests/integration/test_user_scope_hook_moved_entry_lifecycle.py::test_a_third_packages_merge_keeps_both_owners_moved_records",
+    "tests/unit/integration/test_hook_merge_keeps.py::test_identical_moved_copies_keep_one_record_per_leaf"
   ],
-  "negative_control": "red-first: at the parent commit the four cells fail (the later command prints no kept line, and the edited first-event copy is not named); drop the _restore_claims call in target_filter.announced_reconcile and the again cells fail."
+  "negative_control": "red-first: at the parent commit the four cells fail (the later command prints no kept line, and the edited first-event copy is not named); drop the _restore_claims call in target_filter.announced_reconcile and the again cells fail. With hook_moved_entry.py and hook_ownership.py before the per-owner fix, the two-package cells fail: the moved entry is not named while another package's identical copy stays in place, and a third package's merge retains only one of two owners' moved records; the distinct-leaves unit row fails the same way, while the shared-leaf row passes on both, as a control."
 }
