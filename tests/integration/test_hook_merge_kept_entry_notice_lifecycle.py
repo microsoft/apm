@@ -498,3 +498,28 @@ def test_twin_running_a_lookalike_path_is_not_adopted(
         _assert_kept_named_once(result, cell)
         assert rendered.count(path) == 2, rendered  # kept beside the fresh one
     _assert_silent_rerun(cell.apm("install"), cell, rendered)
+
+
+def test_a_linked_sidecar_replaced_on_reinstall_is_named_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7818: a symlinked apm-hooks.json replaced by install is named once; rerun silent."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    shared = tmp_path / "shared-apm-hooks.json"
+    shared.write_bytes(cell.sidecar.read_bytes())
+    shared_before = shared.read_bytes()
+    cell.sidecar.unlink()
+    cell.sidecar.symlink_to(shared)
+
+    result = cell.apm("install")
+
+    line = ".claude/apm-hooks.json was a symbolic link; install replaced it with a regular file"
+    assert result.returncode == 0, _text(result)
+    assert _text(result).count(line) == 1, _text(result)
+    assert not cell.sidecar.is_symlink()
+    assert shared.read_bytes() == shared_before
+    assert "p.sh" in cell.config.read_text(encoding="utf-8")
+
+    rerun = cell.apm("install")
+    assert rerun.returncode == 0, _text(rerun)
+    assert line not in _text(rerun), _text(rerun)

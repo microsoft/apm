@@ -1,0 +1,20 @@
+{
+  "issue": 7818,
+  "pr": 7820,
+  "fixed_in": "Unreleased",
+  "summary": "When the hook merge replaced a symlinked apm-hooks.json sidecar with a regular file, install said nothing, so a user sharing that file through a link lost the link silently (the link target itself was untouched). MergeKeeps.write_sidecar now records a replaced link and warn() prints one [i] line naming it; a regular file prints nothing. Following the link stays out of scope.",
+  "failure_modes": [
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_a_linked_sidecar_replaced_on_reinstall_is_named_once",
+    "tests/unit/integration/test_hook_merge_keeps_sidecar.py::test_a_linked_sidecar_is_named_once_when_replaced"
+  ],
+  "why_missed": "The sidecar tests covered kept records and change reporting for a regular file only; no cell made apm-hooks.json a symbolic link, so the write path replacing the link had no diagnostic oracle (I7: nothing is skipped silently) and the replacement stayed invisible.",
+  "negative_control": "test_a_linked_sidecar_replaced_on_reinstall_is_named_once and the unit cell are red on the pre-fix source (22e99972^): the linked sidecar is replaced but no line is printed, so the exact one-line assertion fails; the regular-file control prints nothing on both. Green at the head with the line once, the link target untouched, and the rerun silent."
+}
