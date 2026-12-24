@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1008,6 +1009,69 @@ class TestConfigConsistency:
         lock = LockFile.read(get_lockfile_path(tmp_path))
         result = _check_config_consistency(manifest, lock)
         assert result.passed
+
+    @pytest.mark.parametrize("parked", (False, True))
+    def test_a_pass_claims_only_the_declarations_it_compared(self, tmp_path, parked):
+        """#7358: both passing lines (plain, and with a server parked because its
+        definition changed) say the declarations agree with the lockfile, never that
+        the deployed MCP configs match, and name the deployed files as not run."""
+        _write_apm_yml(tmp_path, mcp=["my-server"])
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies: []
+                mcp_configs:
+                  my-server:
+                    name: my-server
+            """),
+        )
+        from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.models.apm_package import APMPackage
+        from apm_cli.policy.models import CIAuditResult
+
+        manifest = APMPackage.from_apm_yml(tmp_path / "apm.yml")
+        lock = LockFile.read(get_lockfile_path(tmp_path))
+        if parked:
+            lock.mcp_omissions = {"held": {"reason": "definition-changed", "declaration": "x"}}
+        result = _check_config_consistency(manifest, lock)
+
+        assert result.passed
+        assert result.message.startswith("MCP declarations agree with apm.lock.yaml")
+        assert "MCP configs match" not in result.message
+        assert ("parked" in result.message) is parked
+        (check,) = CIAuditResult(checks=[result]).to_json()["checks"]
+        assert check["not_run"] == [
+            {"subject": "deployed MCP config files", "reason": result.not_run[0].reason}
+        ]
+
+    def test_incomplete_primitive_coverage_makes_the_report_incomplete(self):
+        """#7607 review: a JSON report is complete only when no check left a part
+        unexamined, whether a not-run part or incomplete primitive coverage."""
+        from apm_cli.policy.models import CheckResult, CIAuditResult, NotRun
+        from apm_cli.security.file_scanner import CoverageEntry
+
+        partial = CoverageEntry(
+            file=".claude/settings.json",
+            target="claude",
+            kind="hooks",
+            pointer="",
+            tracked=True,
+            status="incomplete",
+            diagnostic="malformed JSON",
+        )
+        scanned = CheckResult(name="content-integrity", passed=True, message="ok")
+        cases = {
+            "clean": (scanned, True),
+            "incomplete-coverage": (replace(scanned, coverage=(partial,)), False),
+            "not-run": (replace(scanned, not_run=(NotRun("x", "y"),)), False),
+        }
+        for name, (check, complete) in cases.items():
+            report = CIAuditResult(checks=[check]).to_json()
+            assert report["complete"] is complete, name
+            executed = CIAuditResult(checks=[check]).to_sarif()["runs"][0]["invocations"][0]
+            assert executed["executionSuccessful"] is (name != "incomplete-coverage"), name
 
     def test_fail_mcp_config_drift(self, tmp_path):
         # Manifest declares server with transport override, lockfile has plain
@@ -2573,6 +2637,17 @@ class TestCheckDriftCacheMiss:
         assert check_result.name == "drift"
         assert "skipped" in check_result.message.lower()
         assert "apm install" in check_result.message
+        # #7358: a skipped drift replay is reported not run, never as examined.
+        assert [gap.subject for gap in check_result.not_run] == ["drift replay"]
+        report = CIAuditResult(checks=[check_result]).to_json()
+        assert report["complete"] is False
+        assert report["summary"] == {
+            "total": 1,
+            "passed": 1,
+            "failed": 0,
+            "warned": 0,
+            "not_run": 1,
+        }
 
     def test_cache_miss_does_not_block_other_checks(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2860,3 +2935,35 @@ def test_vcs_findings_with_windows_separators_name_their_folder_once() -> None:
     grouped = [finding.path for finding in _group_vcs_findings(findings)]
 
     assert grouped == ["C:/Users/me/.claude/skills/pkg/.git/", f"{live}\\SKILL.md"]
+
+
+@pytest.mark.parametrize("stop", ("fail-fast", "no-lockfile"))
+def test_a_stopped_audit_names_the_checks_it_did_not_run(tmp_path, stop) -> None:
+    """#7358: a fail-fast stop, or a lockfile refusal the rest needs, leaves the later
+    checks unexamined. The report names that once (never as a check, so total, passed
+    and failed stay the checks that ran) and is incomplete."""
+    _write_apm_yml(tmp_path, deps=["owner/repo"])
+    if stop == "fail-fast":
+        _write_lockfile(
+            tmp_path,
+            textwrap.dedent("""\
+                lockfile_version: '1'
+                generated_at: '2025-01-01T00:00:00Z'
+                dependencies: []
+            """),
+        )
+
+    result = run_baseline_checks(tmp_path, fail_fast=True)
+
+    failed = [check.name for check in result.checks if not check.passed]
+    assert len(failed) == 1, failed
+    (gap,) = result.not_run
+    assert gap.subject == "checks after the first failure"
+    assert failed[0] in gap.reason
+    assert ("--no-fail-fast" in gap.reason) is (stop == "fail-fast")
+    report = result.to_json()
+    assert report["complete"] is False
+    assert report["not_run"] == [gap.to_json()]
+    assert report["summary"]["total"] == len(result.checks)
+    assert report["summary"]["failed"] == 1
+    assert report["summary"]["not_run"] == 1 + sum(len(c.not_run) for c in result.checks)

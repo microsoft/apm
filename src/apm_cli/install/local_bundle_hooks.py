@@ -123,7 +123,12 @@ def integrate_local_bundle_hooks(
         if hooks_approved is None:
             from .local_bundle_handler import bundle_denied_hint
 
-            reason = bundle_denied_hint(str(approval_key), "hooks", user_scope=user_scope)
+            reason = bundle_denied_hint(
+                str(approval_key),
+                "hooks",
+                user_scope=user_scope,
+                allow_executables=allow_executables,
+            )
         else:
             reason = (
                 "hooks are executable and not approved for this exact bundle content. "

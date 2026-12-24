@@ -1,0 +1,39 @@
+{
+  "issue": 7419,
+  "pr": 7447,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g parked a native plugin whose skills: selection Claude cannot honour and withheld its MCP server, but apm update -g -y on the same state wrote that server (into ~/.claude.json, and ~/.copilot/mcp-config.json at mixed targets) while the plugin stayed parked. native_service_runtimes keeps a routed plugin's servers out of its harnesses only for the keys the running command routed natively; update reconciles MCP without a routing phase and passed none. update now passes the keys its install pipeline routed this run (added and re-keyed rows included) plus native_plugins/scopes.locked_native_keys for the locked rows it did not re-route (any native route, as install records it), classified on the command's effective targets (--target included), so install and update reach one outcome.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_user_scope_cells_run_under_an_enforcing_policy",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_reaches_the_outcome_install_reached_for_the_plugin_mcp_server[parked-plugin]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_reaches_the_outcome_install_reached_for_the_plugin_mcp_server[loose-control]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_leaves_an_added_parked_plugin_server_unwritten",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_leaves_a_re_keyed_parked_plugin_server_unwritten",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_leaves_a_legacy_parked_row_server_unwritten",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_with_target_classifies_on_the_targets_it_deploys_to",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_mixed_targets_update_matches_install_on_every_harness",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_the_printed_unpark_step_lets_install_and_update_load_the_server",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_project_update_keeps_the_loose_plugin_server_install_wrote",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_decides_a_row_it_re_resolved_off_the_native_route_as_install_does",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_a_named_update_leaves_an_untouched_parked_plugin_server_unwritten",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_merges_every_declaring_edge_as_install_does[direct-claude]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_merges_every_declaring_edge_as_install_does[direct-copilot]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_merges_every_declaring_edge_as_install_does[dev]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_update_merges_every_declaring_edge_as_install_does[transitive]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_a_named_update_decides_an_edited_untouched_row_as_install_does[parked-by-the-edit]",
+    "tests/integration/test_update_parked_plugin_mcp_lifecycle.py::test_a_named_update_decides_an_edited_untouched_row_as_install_does[unparked-by-the-edit]",
+    "tests/unit/commands/test_update_native_route.py::test_a_named_update_keeps_an_untouched_parked_plugin_native",
+    "tests/unit/commands/test_update_native_route.py::test_a_row_this_run_processed_is_decided_by_this_run_alone",
+    "tests/unit/commands/test_update_declared_walk.py::test_declared_selections_merge_a_dev_edge_with_the_direct_one",
+    "tests/unit/commands/test_update_declared_walk.py::test_an_incomplete_walk_leaves_each_locked_selection_standing",
+    "tests/unit/commands/test_update_declared_walk.py::test_the_declared_walk_runs_only_for_a_row_it_could_change[recordless-plugin]"
+  ],
+  "why_missed": "Parked-plugin cells (#6825, #7036) drove install and approve; no cell ran update on a state install had parked, so the second MCP path that runs no routing phase was never compared with install's outcome (law: one durable outcome for one state).",
+  "negative_control": "On main 6f0a7b47 src: [parked-plugin], added, re-keyed and mixed-target parity fail (update writes echo-srv). On e79fab3a (pre-update lock, replays_whole, manifest targets): added, re-keyed, --target copilot and mixed-target parity fail. The legacy-row, unpark, policy and both controls pass on main and head (guards). Mutation: locked_native_keys lists every locked row -> [loose-control] fails (assert set() == {'echo-srv'}). The Copilot leg at mixed targets is a strict KnownFailure on #7465. On 305740ba (union over every locked row, the row's recorded selection) the re-resolved cell fails: a dependency narrowed to targets [copilot] after parking stays suppressed on update (assert [None, None] == [<copilot config>, <claude config>]); install writes it. On 52774eb6 (last manifest edge per key) the bundle declared for claude then copilot fails: update writes ~/.claude.json, install does not. The named-update cell is a guard (green on 52774eb6 too). Owner cell: with 52774eb6's choice (active_package_keys) in _pipeline_native_route, test_a_named_update_keeps_an_untouched_parked_plugin_native fails (assert frozenset() == frozenset({'parked'})). On 219139e0 (the selection merged from direct edges only) the [dev] and [transitive] edge cells fail (assert {'echo-srv'} == set()): a no-change update -g -y writes the parked server into ~/.claude.json and Copilot's config; the fix merges every declaring edge through deps.reachability.declared_node_selections and keeps the locked selection on an incomplete walk. Mutation on 73a02c3c: locked_native_keys never calls the declared walk -> both named-update-after-edit cells fail (parked-by-the-edit: assert ({'echo-srv'}, {'echo-srv'}) == (set(), set()), update writes the server the edit parked) and the recordless-plugin walk-count cell fails (assert 0 == 1); the lazy walk skips only rows it cannot change."
+}
