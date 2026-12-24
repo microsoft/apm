@@ -1,0 +1,20 @@
+{
+  "issue": 7621,
+  "pr": 7623,
+  "fixed_in": "Unreleased",
+  "summary": "apm install for Cursor refused a PreToolUse guard on Edit|MultiEdit|Write, the common guard on every file edit, because the Cursor matcher translation had no MultiEdit entry; the whole install failed with a message about regex, Glob and MCP translations that did not apply. MultiEdit now maps to Cursor Write under the existing rule that a file-tool matcher names both Edit and Write, and a tool with no Cursor equivalent is named in the error.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept",
+    "hooks.untranslatable_fail_closed"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_cursor_hook_tool_matchers.py::test_an_every_edit_guard_is_written_as_cursor_write",
+    "tests/lifecycle/scenarios/test_cursor_hook_tool_matchers.py::test_a_guard_cursor_cannot_render_is_refused_with_its_reason[unmapped-tool]",
+    "tests/unit/integration/test_cursor_hook_native_contract.py::test_cursor_writes_claude_multiedit_guard_as_write"
+  ],
+  "why_missed": "the Cursor cells pinned Bash and Edit|Write and refused single Edit or Write, but no cell used MultiEdit, the third Claude file tool, so the gap in the Claude-to-Cursor mapping went unnoticed",
+  "negative_control": "tests/lifecycle/scenarios/test_cursor_hook_tool_matchers.py::test_a_guard_cursor_cannot_render_is_refused_with_its_reason[multiedit-alone]"
+}

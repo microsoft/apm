@@ -133,6 +133,8 @@ class ReplayConfig:
     records: bool = True
     # Cleanup evidence (#3701) also renders targets the lock recorded.
     include_recorded_targets: bool = False
+    # Cleanup evidence renders the executables the lock records as deployed.
+    recorded_exec_authority: bool = False
     # Gets (package key, deployed paths, scratch root) right after each render (#5048).
     on_package: Callable[[str, list[str], Path], None] | None = None
 
@@ -225,7 +227,7 @@ def _verify_remote_cache_candidate(
         from apm_cli.drift import locked_copy_holds_commit
 
         # One copy-validity owner for install and audit (#3964).
-        if not locked_copy_holds_commit(lock_dep, candidate):
+        if not locked_copy_holds_commit(lock_dep, candidate, lockfile):
             raise CacheMissError(
                 f"{candidate} does not hold the locked commit {lock_dep.resolved_commit}; "
                 f"{_advice.REPLAY_CACHE_STALE.clause()}"
@@ -340,18 +342,15 @@ def _materialize_install_path(
         from apm_cli.deps.registry.auth import (
             dependency_ref_with_registry_name_from_lockfile,
         )
+        from apm_cli.install.registry_wiring import replay_locked_package
 
         download_ref = dependency_ref_with_registry_name_from_lockfile(
             dep_ref,
             registries or {},
             locked_dep=lock_dep,
         )
-        package_info = registry_resolver.download_from_lockfile(
-            download_ref,
-            candidate,
-            resolved_url=lock_dep.resolved_url,
-            resolved_hash=lock_dep.resolved_hash,
-            version=lock_dep.version,
+        package_info = replay_locked_package(
+            registry_resolver, download_ref, candidate, lock_dep, lockfile
         )
     else:
         if downloader is None:
@@ -574,9 +573,6 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         else project_root / "apm_modules"
     )
     live_modules_dir = project_root / "apm_modules"
-    deployment_modules_dir, deployment_frame = replay_deployment_frame(
-        scratch_root, project_root, user_scope=config.user_scope
-    )
     codex_records = None
 
     converged_targets = _filter_targets(
@@ -590,6 +586,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         config.targets,
     )
     targets = replay_targets(converged_targets, lock=lock)
+    deployment_modules_dir, deployment_frame = replay_deployment_frame(
+        scratch_root, project_root, user_scope=config.user_scope, targets=converged_targets
+    )
     from apm_cli.install.replay_transport import replay_sources
 
     downloader, registry_resolver, registries, declared_transports = replay_sources(
@@ -603,8 +602,8 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     diagnostics = DiagnosticCollector(verbose=logger.verbose)
     integrators = _make_integrators()
     if config.user_scope:
-        # Scratch writes, but hook commands name the live user root install -g wrote.
-        integrators["hook"].replay_command_root = deployment_frame[1]
+        # Scratch writes; hook commands name the live roots install -g wrote (#7543).
+        integrators["hook"].replay_command_root = deployment_frame
 
     # Pre-create target root dirs in scratch so integrators with
     # auto_create=False do not skip non-skill primitives during replay.
@@ -633,14 +632,14 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
 
     logger.replay_start()
     replayed_count = 0
-    from apm_cli.install.exec_gate import ReplayExecAllowMap
+    from apm_cli.install.drift_replay_support import replay_exec_allow_map_type
 
     served = ReplayRecords.for_replay(
         config, project_root, lock, targets, integrators, scratch_root, enabled=config.records
     )
     # The records' discovery and the executables gate share one policy fetch.
     config = served.config
-    gated_allow_map = ReplayExecAllowMap(
+    gated_allow_map = replay_exec_allow_map_type(config)(
         project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     local_parent_index = build_local_parent_index(lock)
@@ -762,10 +761,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         verify_native_plugin_cache(
                             lock_dep,
                             install_path,
-                            # The materialized replay image, not the link frame (#3901).
-                            replay_path=install_path,
+                            replay_path=install_path,  # the replay image, not the link (#3901)
                             live_modules=live_modules_dir,
                             scratch_root=scratch_root,
+                            lockfile=lock,
                         )
                         if identity := result.get("codex_source_identity"):
                             from apm_cli.codex_plugins.registrar import verify_codex_source_identity

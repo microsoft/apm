@@ -156,6 +156,10 @@ def test_subset_fails_closed_on_prepared_replay_error(
     assert pointer.message == (
         "not verified: the install replay failed (reported under skill-subset-consistency)"
     )
+    # #7358: neither the owner nor the pointer examined its comparison.
+    assert [gap.subject for gap in owner.not_run] == ["skill-subset-consistency comparison"]
+    assert [gap.subject for gap in pointer.not_run] == ["config-consistency comparison"]
+    assert result.complete is False
     owned = run_baseline_checks(
         subset_project, fail_fast=False, prepared_replay_error=error, replay_error_owner="drift"
     )

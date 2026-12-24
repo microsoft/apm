@@ -1,0 +1,20 @@
+{
+  "issue": 7507,
+  "pr": 7532,
+  "fixed_in": "Unreleased",
+  "summary": "A dependency narrowed with targets: [copilot] after install left apm update -g -y on its no-change path: the lockfile kept no target_subset and the Claude files stayed deployed, so the next apm install -g cleaned them and rewrote the lockfile. update now treats a resolved skills/targets selection (the merged selections of every declaring manifest, devDependencies included, carried on the update plan) that differs from the lock (install/frozen_selection.frozen_selection_changes, the comparison --frozen refuses on) as work to reconcile and runs the pipeline install runs, so update followed by install changes no byte.",
+  "failure_modes": [
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[narrowed]",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_the_declared_selection_so_install_changes_nothing[control]",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_an_unchanged_update_with_a_merged_selection_is_main_s_no_op",
+    "tests/integration/test_update_records_selection_lifecycle.py::test_update_records_a_dev_dependency_narrowing_so_install_changes_nothing"
+  ],
+  "why_missed": "Selection cells (req-rs-018) drove install and --frozen; no cell changed a selection and then ran update, whose no-change decision reads refs only, so update followed by install was never checked for I2.",
+  "negative_control": "On main 6f0a7b47 src with this PR's test, [narrowed] fails at the lock row after update (assert None == ['copilot']); [control] passes on main and on head. The control lock is compared with a golden captured from a main-src run (tests/integration/goldens/update_selection_control_lock.yaml), after update and after install."
+}

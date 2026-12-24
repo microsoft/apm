@@ -192,6 +192,12 @@ from scripts.architecture_linter.checks.install_manifest_text_read import (
     GUARD_MANIFEST_TEXT_READ,
     check_manifest_text_read,
 )
+from scripts.architecture_linter.checks.install_nested_package_hash import (
+    GUARD as _GUARD_NESTED_PACKAGE_HASH,
+)
+from scripts.architecture_linter.checks.install_nested_package_hash import (
+    check_nested_package_hash,
+)
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
@@ -594,6 +600,11 @@ RULES: tuple[Rule, ...] = (
         _GUARD_PACKAGE_CONTENT_HASH,
         "Package content hashing, its lockfile stream and promotion stay owned by utils/content_hash.py.",
         check_package_content_hash,
+    ),
+    _rule(
+        _GUARD_NESTED_PACKAGE_HASH,
+        "A package copy is verified against its lock row by one owner, nested rows and old locks included.",
+        check_nested_package_hash,
     ),
     _rule(
         GUARD_POLICY_OUTCOME_ROUTING,

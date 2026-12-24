@@ -671,7 +671,7 @@ class TestRound4WarnSurfacedOnHappyPath:
         )
         with (
             self._patch_validate(msg),
-            patch("apm_cli.install.validation._rich_warning") as rich,
+            patch("apm_cli.install.virtual_validation._rich_warning") as rich,
         ):
             ok = install_validation._validate_package_exists(
                 "owner/repo/sub#v1",

@@ -152,7 +152,10 @@ def _declared_exec_types(
     install = Path(package_info.install_path)
     native = whole or native_install(package_info)
     if native:
-        exec_types = native_plugin_exec_types(install)
+        # A skill frontmatter hook is asked for whenever the gate is on now: a native row
+        # records no per-file SKILL.md, and one locked with the gate off no exec status.
+        asks = skill_hooks is None or _gate_on_now(skill_hooks)
+        exec_types = native_plugin_exec_types(install, skill_hooks=asks)
     else:
         exec_types = scan_package_executables(
             install, package_name, "", approval_identity=pkg_key
@@ -262,6 +265,29 @@ def manifest_targets(apm_package: Any, project_root: Path, *, user_scope: bool) 
             project_root, user_scope=user_scope, explicit_target=explicit, create_config=False
         )
     except Exception:
+        return None
+
+
+def command_targets(
+    apm_package: Any, project_root: Path, *, user_scope: bool, explicit: Any = None
+) -> list | None:
+    """The targets a command deploys to: its effective decision (``--target`` or the
+    one install resolved) when given, else what the manifest selects.
+
+    ``None`` when the resolver refuses them; a caller then credits no row with a
+    native route. Any other error propagates.
+    """
+    if not explicit:
+        return manifest_targets(apm_package, project_root, user_scope=user_scope)
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.integration.targets import resolve_targets
+    from apm_cli.utils.path_security import PathTraversalError
+
+    try:
+        return resolve_targets(
+            project_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        )
+    except (TargetResolutionError, PathTraversalError):
         return None
 
 

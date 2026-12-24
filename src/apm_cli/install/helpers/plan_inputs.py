@@ -99,13 +99,22 @@ def build_resolved_update_plan(ctx: InstallContext, lockfile: LockFile | None) -
             record_package_digests(ctx, key, digests)
     from apm_cli.install.pipeline_entry import verified_marketplace_sources
 
-    return build_update_plan(
+    plan = build_update_plan(
         lockfile,
         ctx.deps_to_install,
         complete_resolved_dep_keys=ctx.update_plan_complete_dep_keys if ctx.only_packages else None,
         resolved_content_hashes=ctx.package_hashes,
         verified_sources=verified_marketplace_sources(ctx),
     )
+    if lockfile is None:
+        return plan
+    from dataclasses import replace
+
+    from apm_cli.install.frozen_selection import frozen_selection_changes
+
+    # The resolved, merged selections, as ``--frozen`` compares them (#7507).
+    changes = tuple(frozen_selection_changes(ctx.deps_to_install, lockfile))
+    return replace(plan, selection_changes=changes)
 
 
 def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: UpdatePlan) -> dict:
@@ -141,7 +150,7 @@ def _primitive_changes(ctx: InstallContext, lockfile: LockFile | None, plan: Upd
             # new revision), so there is no new copy to compare: claim nothing.
             continue
         prior = staging.prior_copy(path) if staging is not None else None
-        if prior is not None and not _matches_lock(prior, locked):
+        if prior is not None and not _matches_lock(prior, locked, lockfile):
             prior = None
 
         # Each side under its own selection: the lock row's for the old copy, and
@@ -171,19 +180,11 @@ def _replaced(staging, path) -> bool:
         return True  # unknown: compare, never skip a real change
 
 
-def _matches_lock(package_root, locked) -> bool:
+def _matches_lock(package_root, locked, lockfile) -> bool:
     """Whether the replaced copy is the one the lock records: the install's hash check."""
-    from apm_cli.deps.carried_license import verify_locked_package
+    from apm_cli.install.nested_packages import verify_locked_row
 
-    expected = getattr(locked, "content_hash", None)
-    if not expected:
-        return False
     try:
-        return verify_locked_package(
-            package_root,
-            expected,
-            getattr(locked, "carried_licenses", ()) or (),
-            framed=getattr(locked, "content_hash_framed", True),
-        )
+        return verify_locked_row(package_root, locked, lockfile)
     except OSError:
         return False

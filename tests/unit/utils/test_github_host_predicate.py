@@ -75,3 +75,23 @@ class TestAdoAuthFailureSignal:
         wrapped.__cause__ = inner
         assert is_ado_auth_failure_signal(wrapped) is True
         assert is_ado_auth_failure_signal(str(wrapped)) is False
+
+
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("git@gitlab.com: Permission denied (publickey).", True),
+        ("git@gitea.example.org: Permission denied (publickey,password).", True),
+        ("Received disconnect: Too many authentication failures", True),
+        ("Gitea: User permission denied for reading acme/tools.", False),
+        ("fatal: permission denied", False),
+        ("Host key verification failed.", False),
+    ],
+    ids=["publickey", "publickey-password", "too-many", "server-text", "bare", "host-key"],
+)
+def test_openssh_auth_refusal_is_anchored_to_openssh_forms(text: str, refusal: bool) -> None:
+    """OpenSSH's "Permission denied (" and exhausted-methods forms are refusals; a bare
+    "permission denied" from the server after authentication is not."""
+    from apm_cli.utils.github_host import is_openssh_auth_refusal
+
+    assert is_openssh_auth_refusal(text) is refusal

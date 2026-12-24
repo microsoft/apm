@@ -54,6 +54,8 @@ class MergeKeeps:
     markers: frozenset = frozenset()
     # Taken before write_sidecar strips the inline markers the decision reads.
     beside: dict = field(default_factory=dict)
+    # Set when write_sidecar replaced a symlinked sidecar (#7818).
+    link_replaced: list = field(default_factory=list)
 
     def write_sidecar(
         self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope
@@ -74,9 +76,18 @@ class MergeKeeps:
 
         self.beside.update({id(entry): self._written(event, entry) for event, entry in self.kept})
         data = sidecar_with_retained(hooks, self.retained)
+        if user_scope:
+            from apm_cli.integration.hook_source_cleanup import leaf_markers
+
+            # A -g plain-name record repeating its owner's names an edit, never proves.
+            if leaves := leaf_markers(self.markers):
+                data = {event: kept_leaf_copies(records, leaves) for event, records in data.items()}
         before = _sidecar_bytes(sidecar_path)
+        was_link = sidecar_path.is_symlink()
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+            if was_link and not sidecar_path.is_symlink():
+                self.link_replaced.append(sidecar_path.name)
             # A preview writes nothing, so a sidecar that did not exist still does not.
             return _sidecar_bytes(sidecar_path) != before
         if sidecar_path.exists():
@@ -95,10 +106,16 @@ class MergeKeeps:
 
     def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
         """Name each kept edited entry once on the merge path (R137); exit stays 0."""
-        if not self.kept or diagnostics is None:
+        if diagnostics is None or (not self.kept and not self.link_replaced):
             return
         owner = integrator._get_package_name(package_info, project_root)
         shown = f"{getattr(target, 'root_dir', json_path.parent.name)}/{json_path.name}"
+        for name in self.link_replaced:
+            diagnostics.info(
+                f"{shown.rsplit('/', 1)[0]}/{name} was a symbolic link; "
+                "install replaced it with a regular file",
+                package=owner,
+            )
 
         def written(event: str, entry: dict) -> bool:
             return self.beside.get(id(entry), self._written(event, entry))
@@ -175,6 +192,29 @@ def sidecar_with_retained(hooks: dict, retained: dict) -> dict:
                 if record not in entries:
                     entries.append(record)
     return data
+
+
+def kept_leaf_copies(records: list, leaves) -> list:
+    """*records* with each *leaves* record that repeats its owner's content tagged ``_apm_kept``.
+
+    Its owner is spelled in full or by its -g plain name: the copy names, never proves.
+    """
+    from apm_cli.integration.hook_ownership import _content_key
+
+    def same(a: dict, b: dict) -> bool:
+        x, y = a.get("_apm_source"), b.get("_apm_source")
+        if not isinstance(x, str) or not isinstance(y, str) or _KEPT in b:
+            return False
+        owner = x == y or x == y.rsplit("/", 1)[-1] or y == x.rsplit("/", 1)[-1]
+        return owner and _content_key(a) == _content_key(b)
+
+    tagged = [
+        {**r, _KEPT: True}
+        if owned_by(r, leaves) and any(same(r, o) for o in records if o is not r)
+        else r
+        for r in records
+    ]
+    return [r for i, r in enumerate(tagged) if r not in tagged[:i]]
 
 
 def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:

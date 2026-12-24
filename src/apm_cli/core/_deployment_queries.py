@@ -61,6 +61,76 @@ class CallRoots:
         return self._resolved[key]
 
 
+def _matched(
+    candidate: Path,
+    checked: Sequence[tuple[Any, Path]],
+    resolve_root: Callable[[Path], Path],
+) -> tuple[Any, Path, Path] | None:
+    """``(target, root, resolved root)`` of the first *checked* root holding *candidate*.
+
+    Only after every root missed is each retried with resolved HOME spelled as
+    configured HOME (``logical_home_path``), so a call without a symlinked HOME
+    does no extra work. Every root, rebased ones included, is resolved through
+    *resolve_root*: once per ledger call (#7488).
+    """
+    from apm_cli.utils.path_security import logical_home_path
+
+    for target, root in checked:
+        resolved = resolve_root(root)
+        if resolved_relative_within(candidate, resolved) is not None:
+            return target, root, resolved
+    for target, root in checked:
+        logical_root = logical_home_path(root)
+        if logical_root is None:
+            continue
+        resolved = resolve_root(logical_root)
+        if resolved_relative_within(candidate, resolved) is not None:
+            return target, logical_root, resolved
+    return None
+
+
+def _encode_match(ledger: Any, candidate: Path, match: tuple[Any, Path, Path], roots: Any) -> Any:
+    """Encode *candidate*, found under *match*'s root.
+
+    A candidate reached through a link the encoder cannot spell (a resolved
+    HOME spelled ``/private/var`` beside a configured ``/var``) is spelled under
+    the matched root instead, when that root and its resolution are one
+    physical folder: the identity ``ci_checks._claim_place`` judges claims by.
+    """
+    from apm_cli.utils.path_security import physical_identity
+
+    target, root, resolved = match
+    try:
+        return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
+    except RuntimeError:
+        relative = resolved_relative_within(candidate, resolved)
+        if relative is None or physical_identity(root) != physical_identity(resolved):
+            raise
+        spelled = Path(os.path.abspath(root)) / relative
+        return ledger._encode(spelled, target, Path(os.path.abspath(ledger.root)))
+
+
+def _skills_checked(ledger: Any, targets: Sequence[Any]) -> list[tuple[Any, Path]]:
+    return [
+        (target, target.skills_deploy_path(ledger.root))
+        for target in targets
+        if target.supports("skills")
+    ]
+
+
+def _write_checked(ledger: Any, targets: Sequence[Any]) -> list[tuple[Any, Path]]:
+    checked: list[tuple[Any, Path]] = []
+    for target in targets:
+        checked.append((target, target.deploy_path(ledger.root)))
+        if target.resolved_deploy_root is None:
+            checked.extend(
+                (target, ledger.root / mapping.deploy_root)
+                for mapping in target.primitives.values()
+                if mapping.deploy_root
+            )
+    return checked
+
+
 def skills_locator(
     ledger: Any,
     path: Path,
@@ -72,13 +142,8 @@ def skills_locator(
     resolve_root = roots or locator_path
     if candidate is None:
         candidate = locator_path(path)
-    for target in targets:
-        if not target.supports("skills"):
-            continue
-        skills_root = resolve_root(target.skills_deploy_path(ledger.root))
-        if resolved_relative_within(candidate, skills_root) is not None:
-            return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    return None
+    match = _matched(candidate, _skills_checked(ledger, targets), resolve_root)
+    return None if match is None else _encode_match(ledger, candidate, match, roots)
 
 
 def write_locator(
@@ -88,22 +153,17 @@ def write_locator(
     roots: Callable[[Path], Path] | None = None,
     candidate: Path | None = None,
 ) -> Any:
-    """Locate a final-rendered write inside a target's roots, resolving *path* once."""
+    """Locate a final-rendered write inside a target's roots, resolving *path* once.
+
+    The skills lookup, its HOME rebase included, completes before any general
+    root is tried: a general root (Claude's at ``CLAUDE_CONFIG_DIR=$HOME``) never
+    claims a skill another target's skills root holds (#7488).
+    """
     resolve_root = roots or locator_path
     if candidate is None:
         candidate = locator_path(path)
     locator = skills_locator(ledger, path, targets, roots, candidate)
     if locator is not None:
         return locator
-    for target in targets:
-        target_roots = [target.deploy_path(ledger.root)]
-        if target.resolved_deploy_root is None:
-            target_roots.extend(
-                ledger.root / mapping.deploy_root
-                for mapping in target.primitives.values()
-                if mapping.deploy_root
-            )
-        for root in target_roots:
-            if resolved_relative_within(candidate, resolve_root(root)) is not None:
-                return ledger._encode(candidate, target, roots(ledger.root) if roots else None)
-    return None
+    match = _matched(candidate, _write_checked(ledger, targets), resolve_root)
+    return None if match is None else _encode_match(ledger, candidate, match, roots)
