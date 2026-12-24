@@ -37,6 +37,7 @@ from apm_cli.integration.hook_ownership import dependency_hook_sources
 from apm_cli.integration.hook_source_cleanup import (
     empty_hook_write_suppressed,
     inject_defaults,
+    sidecar_claims_for,
 )
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.models.apm_package import APMPackage, PackageInfo
@@ -5444,7 +5445,7 @@ def test_dependency_named_local_bundle_stays_dependency_owned(spec: str) -> None
     assert hooks == {"PreToolUse": [{"_apm_source": bundle_marker}]}
 
 
-# ─── Empty hook source leaves the target config file alone (#7190) ───────────
+# --- Empty hook source leaves the target config file alone (#7190) ---
 
 
 @pytest.mark.parametrize("target_name", ["claude", "cursor", "codex", "gemini", "antigravity"])
@@ -5526,16 +5527,57 @@ def test_empty_hook_document_still_retires_previously_owned_entries(tmp_path):
     assert json.loads(settings.read_text()) == {"hooks": {}}
 
 
+def test_empty_hook_document_leaves_sibling_sidecar_and_user_formatted_config_alone(tmp_path):
+    """A shared sidecar owned by a sibling package does not force a rewrite (#7190, #7195)."""
+    project = tmp_path / "project"
+    claude = project / ".claude"
+    claude.mkdir(parents=True)
+    sibling = tmp_path / "sibling-pkg"
+    (sibling / "hooks").mkdir(parents=True)
+    (sibling / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo sibling"}]}]}}
+        )
+    )
+    empty = tmp_path / "empty-hooks"
+    (empty / "hooks").mkdir(parents=True)
+    (empty / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {}}))
+    integrator = HookIntegrator()
+    integrator.integrate_hooks_for_target(
+        KNOWN_TARGETS["claude"], _make_package_info(sibling, "sibling-pkg"), project
+    )
+    settings = claude / "settings.json"
+    sidecar = claude / _APM_HOOKS_SIDECAR
+    assert sidecar.exists()
+    data = json.loads(settings.read_text())
+    data["permissions"] = {"allow": ["Bash"]}
+    settings.write_text(json.dumps(data, indent=4))
+    before_settings = settings.read_bytes()
+    before_sidecar = sidecar.read_bytes()
+
+    result = integrator.integrate_hooks_for_target(
+        KNOWN_TARGETS["claude"], _make_package_info(empty, "empty-hooks"), project
+    )
+
+    assert settings.read_bytes() == before_settings
+    assert sidecar.read_bytes() == before_sidecar
+    assert result.files_integrated == 0
+
+
 def test_hook_write_helpers_distinguish_empty_ownership():
     """The suppression helper keys on the Counter element, not the always-truthy tuple (#7190)."""
     empty = (Counter(), frozenset())
     owned = (Counter({("Stop", ""): 1}), frozenset())
+    markers = frozenset({"empty-hooks"})
 
     assert empty_hook_write_suppressed(0, empty, False)
     assert not empty_hook_write_suppressed(1, empty, False)
     assert not empty_hook_write_suppressed(0, owned, False)
-    # A stale sidecar keeps the cleanup write path.
+    # Only this package's sidecar claims keep the cleanup write path.
     assert not empty_hook_write_suppressed(0, empty, True)
+    assert sidecar_claims_for({"Stop": [{"_apm_source": "empty-hooks"}]}, markers)
+    assert not sidecar_claims_for({"Stop": [{"_apm_source": "sibling-pkg"}]}, markers)
+    assert not sidecar_claims_for({}, markers)
     log = MagicMock()
     target: dict = {}
     assert inject_defaults(target, "hooks.json", {"version": 1}, log) == ["version"]

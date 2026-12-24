@@ -201,19 +201,35 @@ def clean_source_entries(
         user_config.note_cleanup_failure(stats, exc)
 
 
+def sidecar_claims_for(sidecar: dict[str, Any], markers: frozenset[str]) -> bool:
+    """Whether the shared ownership sidecar holds any claim belonging to *markers*."""
+
+    def claims(value: Any) -> bool:
+        if isinstance(value, dict):
+            return value.get("_apm_source") in markers or any(
+                claims(item) for item in value.values()
+            )
+        if isinstance(value, list):
+            return any(claims(item) for item in value)
+        return False
+
+    return claims(sidecar)
+
+
 def empty_hook_write_suppressed(
     hooks_integrated: int,
     owned_before: OwnedHooks,
-    sidecar_present: bool,
+    own_sidecar_claims: bool,
 ) -> bool:
     """Whether a merge contributed and owned nothing, so its config write must be skipped (#7190).
 
     A package whose hook files contribute zero entries for a target must leave that
     target's settings file alone instead of materializing or rewriting an empty hooks
-    container; an existing reserved empty container is left byte-identical too. A stale
-    ownership sidecar keeps the old cleanup write path (#5551).
+    container; an existing reserved empty container is left byte-identical too. Only
+    sidecar claims belonging to this package keep the old cleanup write path (#5551);
+    a shared sidecar holding another package's live claims does not.
     """
-    return not (hooks_integrated or owned_before[0] or sidecar_present)
+    return not (hooks_integrated or owned_before[0] or own_sidecar_claims)
 
 
 def suppressed_hook_result(
@@ -353,4 +369,3 @@ def _name_leaf_entry(json_path: Path, entry: Any, event, package: str, *, read, 
 
 
 _LEAF_KEPT_MEMO = "user-scope-leaf-kept-entries"
-

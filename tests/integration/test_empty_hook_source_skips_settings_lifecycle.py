@@ -404,3 +404,41 @@ def test_previously_owned_hook_entries_are_retired_and_rest_of_file_is_preserved
     assert not any(
         entry.get("hooks") for entries in retired.get("hooks", {}).values() for entry in entries
     ), retired
+
+
+def test_empty_hook_document_leaves_sibling_hook_sidecar_and_user_formatted_settings_unchanged(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "sibling", base_env=dict(os.environ))
+    sources = LocalPackageFactory(isolated.package_root)
+    sibling = sources.create("sibling-hooked", targets=("claude",))
+    sources.add_hook(sibling, "hooks", _ONE_HOOK)
+    empty = sources.create("empty-hooked", targets=("claude",))
+    sources.add_hook(empty, "hooks", {"hooks": {}})
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("claude",))
+    world = _World(
+        consumer.root,
+        empty.root,
+        isolated.root,
+        consumer.root,
+        (),
+        isolated.subprocess_env(),
+        "project",
+    )
+    runner = ApmLifecycleRunner(apm_engine_command)
+    _run(runner, world, ("install", "--no-policy", str(sibling.root)), "sibling-hook-install")
+    settings = world.settings_file()
+    sidecar = settings.parent / "apm-hooks.json"
+    assert settings.exists()
+    assert sidecar.exists()
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["permissions"] = {"allow": ["Bash"]}
+    settings.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    before = (settings.read_bytes(), sidecar.read_bytes())
+
+    result = _run(
+        runner, world, ("install", "--no-policy", str(empty.root)), "empty-hook-sibling-install"
+    )
+
+    assert _SKIP_MESSAGE in result.stdout + result.stderr
+    assert (settings.read_bytes(), sidecar.read_bytes()) == before
