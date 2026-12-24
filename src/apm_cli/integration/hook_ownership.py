@@ -1805,20 +1805,20 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
     look proven, and the next run would remove it.
     """
     on_disk = Counter(  # per event: a copy under another event never stands in for it
-        (event, _content_key(entry))
+        (event, (_content_key(entry), hook_moved_entry.owner_of(entry["_apm_source"])))
         for event, entries in hooks.items()
         if isinstance(entries, list)
         for entry in entries
         if _owned_entry(entry) and entry["_apm_source"] in markers
     )
     retained: dict[str, list[dict]] = {}
-    seen: set[tuple[str, str]] = set()  # *markers* spell one owner: one slot per content (R163)
+    seen: set[tuple] = set()  # one slot per content and owner, its aliases grouped (R163)
     moved = hook_moved_entry.moved_records(hooks, sidecar, markers, kept)
     for event, records in sidecar.items():
         for record in records if isinstance(records, list) else ():
             if not (_owned_entry(record) and record["_apm_source"] in markers):
                 continue
-            key = _content_key(record)
+            key = _content_key(record), hook_moved_entry.owner_of(record["_apm_source"])
             if (event, key) in seen:
                 continue
             seen.add((event, key))
@@ -1978,7 +1978,7 @@ def kept_unproven_entries(
                     for prefix in scripts
                 )
             candidate = candidate and not runs_another_owners_script(event, entry, sidecar, markers)
-            if candidate and (event, entry) not in kept:
+            if candidate and ((event, entry) not in kept or any(entry is m for _e, m in moved)):
                 kept.append((event, entry))
     return kept
 

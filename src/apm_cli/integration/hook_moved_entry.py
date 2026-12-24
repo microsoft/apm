@@ -28,14 +28,32 @@ def _key(entry: dict) -> str:
     )
 
 
+def owner_of(marker: object) -> object:
+    """The one owner *marker* spells: a bundle's slug, else its leaf; ``None`` if unmarked.
+
+    A canonical marker and its legacy alias (the package's leaf name) group as
+    one owner whatever the lockfiles read so far; two packages sharing a leaf
+    stay one owner, as before. Cost: one string split per marker.
+    """
+    from apm_cli.integration.hook_ownership import parse_local_bundle_hook_source
+
+    if not isinstance(marker, str):
+        return None
+    if (bundle := parse_local_bundle_hook_source(marker)) is not None:
+        return ("bundle", bundle[0])
+    return marker.rsplit("/", 1)[-1]
+
+
 def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
     """``(event, entry, record)`` for each unmarked entry a free record matches cross-event.
 
-    *records* are ``(event, record)`` pairs of one owner's markers. The leaf and
-    full marker spell one owner, so a repeated content in an event is one record.
+    *records* are ``(event, record)`` pairs of one owner or several. A repeated
+    content in an event is one record per owner (:func:`owner_of`). A copy in
+    place counts for its own owner only, or for any owner when unmarked, so
+    another package's identical copy never stands in for this owner's.
     """
     in_place = Counter(
-        (event, _key(entry))
+        (event, _key(entry), owner_of(entry.get("_apm_source")))
         for event, entries in hooks.items()
         if isinstance(entries, list)
         for entry in entries
@@ -43,16 +61,16 @@ def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
     )
     free, seen = [], set()
     for event, record in records:
-        slot = (event, _key(record))
+        slot = (event, _key(record), owner_of(record["_apm_source"]))
         if slot in seen:
             continue
         seen.add(slot)
-        if in_place[slot]:
-            in_place[slot] -= 1
+        if (taken := next((s for s in (slot, (*slot[:2], None)) if in_place[s]), None)) is not None:
+            in_place[taken] -= 1
         else:
             free.append((slot, record))
     found: list[tuple[str, dict, dict]] = []
-    for (recorded, key), record in free:
+    for (recorded, key, _owner), record in free:
         match = next(
             (
                 (event, entry)

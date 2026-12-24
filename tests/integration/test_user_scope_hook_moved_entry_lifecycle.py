@@ -22,7 +22,9 @@ an uninstall of it refuses and changes nothing, as for any edited entry, and
 its printed remedy, followed as printed, finishes the uninstall. Once the
 user removes a kept entry, later commands name nothing. Another package's
 hook merged into the same file keeps the moved entry's record, so later
-commands still name it, once and only under its own package. A local bundle
+commands still name it, once and only under its own package; another
+package's identical copy never stands in for it, and two packages' identical
+moved copies keep one record each. A local bundle
 whose entry the user moved uninstalls at user scope: the entry is named and
 kept, not refused.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
@@ -589,6 +591,91 @@ def test_another_packages_merge_keeps_the_moved_entrys_record(
     for out in (merged, again, removed):
         assert out.count(_MOVED) == 1, out
         assert "matches test/otherpkg" not in out, out
+
+
+_NAMED = re.compile(
+    r"Kept a hook entry in ~/\.claude/settings\.json under PostToolUse/Bash \(command: echo "
+    r"moved-hook\): it matches test/(\w+)'s PreToolUse/Bash entry"
+)
+
+
+def _with_twin(moved: MovedWorld) -> str:
+    """A second package deploying a hook byte-identical to hookpkg's, both installed."""
+    twin = moved.world.publish("apkg", _inline_package)
+    moved.manifest(twin)
+    manifest = load_yaml(moved.world.isolated.config_root / "apm.yml")
+    manifest["executables"]["allow"][twin] = {"hooks": True}
+    dump_yaml(manifest, moved.world.isolated.config_root / "apm.yml")
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert len(moved.hooks()[_FROM]) == 2, moved.hooks()  # positive control: one copy each
+    return twin
+
+
+def _move_copies(moved: MovedWorld, count: int) -> None:
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    copies = settings["hooks"][_FROM]
+    settings["hooks"][_TO] = [copies.pop() for _ in range(count)]
+    if not copies:
+        del settings["hooks"][_FROM]
+    write(moved.config, json.dumps(settings, indent=2) + "\n")
+
+
+def test_another_packages_identical_copy_never_stands_in_for_the_moved_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Two packages deploy one identical hook; the user moves one copy: it is named every run."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    _with_twin(moved)
+    _move_copies(moved, 1)
+    moved.deny()
+
+    rc, denied = moved.run("install", "-g")
+    assert rc == 0, denied
+    after_deny = moved.config.read_bytes()
+    rc, again = moved.run("install", "-g")
+
+    assert rc == 0, again
+    hooks = json.loads(after_deny)["hooks"]
+    assert len(hooks[_TO]) == 1, hooks  # the moved copy is kept as is
+    assert len(hooks.get(_FROM, [])) == 1, hooks  # apkg's own copy stays deployed
+    assert len(_NAMED.findall(denied)) == 1, denied
+    assert len(_NAMED.findall(again)) == 1, again
+    assert moved.config.read_bytes() == after_deny
+
+
+def test_a_third_packages_merge_keeps_both_owners_moved_records(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Both packages' identical copies moved: a later merge keeps each owner's record."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    twin = _with_twin(moved)
+    _move_copies(moved, 2)
+    moved.deny()
+    rc, out = moved.run("deny", "-g", twin)
+    assert rc == 0, out
+    rc, denied = moved.run("install", "-g")
+    assert rc == 0, denied
+    other = moved.world.publish("otherpkg", _other_package("Stop"))
+    manifest = load_yaml(moved.world.isolated.config_root / "apm.yml")
+    manifest["dependencies"]["apm"].append(other)
+    manifest["executables"]["allow"][other] = {"hooks": True}
+    dump_yaml(manifest, moved.world.isolated.config_root / "apm.yml")
+
+    rc, merged = moved.run("install", "-g")
+    assert rc == 0, merged
+    records = json.loads(moved.sidecar.read_text(encoding="utf-8")).get(_FROM, [])
+    rc, first = moved.run("uninstall", "-g", moved.dep)
+    assert rc == 0, first
+    rc, second = moved.run("uninstall", "-g", twin)
+
+    assert rc == 0, second
+    assert sorted(r["_apm_source"].rsplit("/", 1)[-1] for r in records) == ["apkg", "hookpkg"]
+    assert sorted(_NAMED.findall(denied)) == ["apkg", "hookpkg"], denied
+    assert sorted(_NAMED.findall(merged)) == ["apkg", "hookpkg"], merged
+    assert _NAMED.findall(first) == ["hookpkg"], first
+    assert _NAMED.findall(second) == ["apkg"], second
+    assert len(moved.hooks()[_TO]) == 2  # both moved copies stay where the user put them
 
 
 def _inline_bundle(world: MarketplacePackWorld, tmp_path: Path) -> tuple[Path, str]:
