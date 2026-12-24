@@ -163,8 +163,10 @@ def test_a_declared_local_alias_without_a_lockfile_keeps_the_mapping_message(
     after = ArtifactSnapshotSet.capture(roots)
     for name in roots:
         diff = before.snapshot(name).diff(after.snapshot(name))
-        # The command's own lifecycle lock is the only thing it may leave behind.
+        # The command's own lifecycle lock is the only state it may leave behind; the
+        # daily update-check stamp is not state (CI skips it with APM_E2E_TESTS).
         lifecycle = {".apm-local", ".apm-local/.apm-lifecycle.lock", ".apm/.apm-lifecycle.lock"}
+        lifecycle |= {".cache", ".cache/apm", ".cache/apm/last_version_check"}
         assert diff.added <= lifecycle, (name, diff, _evidence(result))
         assert not diff.removed and not diff.changed, (name, diff, _evidence(result))
 
