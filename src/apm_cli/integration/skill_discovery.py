@@ -376,7 +376,11 @@ class SkillDiscovery:
         return messages
 
     def dedup_messages(
-        self, install_spec: str | None = None, tokens: Collection[str] | None = None
+        self,
+        install_spec: str | None = None,
+        tokens: Collection[str] | None = None,
+        *,
+        root_active: bool = False,
     ) -> list[str]:
         """One ``[i]`` line per extra copy of a selected skill (#7728).
 
@@ -387,6 +391,9 @@ class SkillDiscovery:
         silent, and without a selection behaviour is unchanged. Under a
         path pin covering the skill the line prints no ``--skill`` step,
         because that step would add to the pin and be refused (#7802).
+        While ``--root`` redirects writes the line likewise prints no
+        command: the step carries no ``--root``, so running it as printed
+        would write a second tree in the project.
         """
         if tokens is None:
             return []
@@ -417,7 +424,7 @@ class SkillDiscovery:
                 )
                 hint = (
                     ""
-                    if pinned
+                    if pinned or root_active
                     else " "
                     + self.add_hint(
                         install_spec, tokens, next(s for s in shadows if s.differs).copy
@@ -953,6 +960,7 @@ def report_skill_discovery(
     *,
     package: str,
     install_spec: str | None = None,
+    root_active: bool = False,
 ) -> bool:
     """Put discovery warnings in the install summary; refuse when conflicts leave nothing.
 
@@ -979,7 +987,7 @@ def report_skill_discovery(
         diagnostics.warn(message, package=package)
     for message in found.left_out_messages(install_spec) if tokens is None else ():
         diagnostics.info(message, package=package)
-    for message in found.dedup_messages(install_spec, tokens):
+    for message in found.dedup_messages(install_spec, tokens, root_active=root_active):
         diagnostics.info(message, package=package)
     refusal = _selection_refusal(found, tokens, install_spec)
     if refusal is not None:

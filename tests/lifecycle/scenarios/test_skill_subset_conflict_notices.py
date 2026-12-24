@@ -189,3 +189,76 @@ def test_a_path_pin_over_a_shadow_prints_no_skill_step(lifecycle_world: World, s
     assert "--skill" not in lines[0], output
     root = world.project if scope == "project" else world.home
     assert (root / _SKILLS / "doc-weaver" / "SKILL.md").read_bytes() == kept
+
+
+def _snapshot(root) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("scope", ["project", "user"], ids=["project-root", "global"])
+def test_by_name_step_under_root_or_global_converges_where_it_ran(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#7770 review: a by-name selection's differing-copy [i] step must work
+    as printed. Under `--root DIR` it prints no command (the step has no
+    --root, so running it would write a second tree in the project); DIR
+    converges on rerun and the project stays byte-same. With `-g` the
+    printed step carries the scope, converges user scope, and likewise
+    leaves the project byte-same."""
+    world = lifecycle_world
+    toolbox = world.project.parent / "toolbox"
+    toolbox.mkdir()
+    kept = _skill(toolbox, "skills/doc-weaver")
+    folder = toolbox / ".claude/skills/doc-weaver"
+    folder.mkdir(parents=True)
+    differing = (
+        b"---\nname: doc-weaver\ndescription: doc-weaver skill.\nlicense: other\n---\ndoc-weaver\n"
+    )
+    (folder / "SKILL.md").write_bytes(differing)
+    manifest_path = (world.project if scope == "project" else world.apm_home) / "apm.yml"
+    if scope == "project":
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    else:
+        manifest = {"name": "user", "version": "1.0.0"}
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest["targets"] = ["claude"]
+    manifest["dependencies"] = {"apm": [{"path": str(toolbox), "skills": ["doc-weaver"]}]}
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+    project_before = _snapshot(world.project)
+
+    if scope == "project":
+        dest = world.project.parent / "rooted"
+        for _ in range(2):  # rerun converges DIR, writes nothing in project
+            result = driver.run(world, ("install", "--root", str(dest)))
+            output = result.stdout + result.stderr
+            assert result.returncode == 0, output
+            lines = [
+                line
+                for line in output.splitlines()
+                if "[i]" in line and "'doc-weaver'" in line and "differs" in line
+            ]
+            assert len(lines) == 1, output
+            assert "--skill" not in lines[0], output
+            assert (dest / _SKILLS / "doc-weaver" / "SKILL.md").read_bytes() == kept
+            assert _snapshot(world.project) == project_before
+    else:
+        result = driver.run(world, ("install",), scope="user")
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        lines = [
+            line
+            for line in output.splitlines()
+            if "[i]" in line and "'doc-weaver'" in line and "differs" in line
+        ]
+        assert len(lines) == 1, output
+        command = lines[0][lines[0].index("apm install") :].split("' to install")[0]
+        rerun = driver.run(world, command)
+        rerun_output = rerun.stdout + rerun.stderr
+        assert rerun.returncode == 0, rerun_output
+        assert (world.home / _SKILLS / "doc-weaver" / "SKILL.md").read_bytes() == differing
+        assert _snapshot(world.project) == project_before
