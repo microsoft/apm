@@ -7,7 +7,7 @@ import shutil
 import sys
 from itertools import product
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 import pytest
 
@@ -55,8 +55,10 @@ def _assert_declared_package(world: _World, package: str, skills: set[str]) -> N
     (row,) = load_yaml(world.project / "apm.lock.yaml")["dependencies"]
     assert row["repo_url"].lower() == package.lower()
     assert "virtual_path" not in row
-    url = unquote(row["resolved_url"]).lower()
-    assert url.startswith(f"https://{REGISTRY_HOST}{BASE}/v1/packages/{package}/".lower()), url
+    url = urlparse(row["resolved_url"])
+    assert (url.scheme, url.netloc) == ("https", REGISTRY_HOST), url
+    path = unquote(url.path).lower()
+    assert path.startswith(f"{BASE}/v1/packages/{package}/".lower()), path
     root = world.project / ".claude" / "skills"
     assert {path.name for path in root.iterdir()} == skills
     for name in skills:

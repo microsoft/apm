@@ -622,10 +622,12 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     # ------------------------------------------------------------------
     from .commit_gate import check_before_resolve
     from .phases import resolve as _resolve_phase
-    from .split_registry_id import warn_split_ids_on_install
 
     check_before_resolve(ctx, _early_lockfile)
-    warn_split_ids_on_install(ctx)  # resolving the shorter id can fail (#7758)
+    if ctx.apm_package.registries:  # loaded only here: a no-op has a module budget
+        from .split_registry_id import warn_split_ids_on_install
+
+        warn_split_ids_on_install(ctx)  # resolving the shorter id can fail (#7758)
     refused = False
     ctx.tui.__enter__()
     try:
