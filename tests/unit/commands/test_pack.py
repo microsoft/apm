@@ -8,7 +8,7 @@ file lists and JSON error emission.
 from __future__ import annotations
 
 import json as _json
-import shlex
+from apm_cli.install.manifest_journal import shell_words
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -504,7 +504,7 @@ class TestRenderBundleResult:
         logger = _RecordingLogger()
         result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        expected = f"Share with: apm install {shlex.quote(str(Path('build/my-bundle').resolve()))}"
+        expected = f"Share with: apm install {shell_words([str(Path('build/my-bundle').resolve())])}"
         assert expected in logger.infos
 
     def test_live_count_names_the_embedded_lockfile(self) -> None:
@@ -520,7 +520,7 @@ class TestRenderBundleResult:
         result = _pack_result(files=["file.md"], bundle_path="build/my-bundle.zip")
         _render_bundle_result(logger, result, BundleFormat.APM, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
-        expected_prefix = f"Share with: apm unpack {shlex.quote(str(Path('build/my-bundle.zip').resolve()))} (deprecated"
+        expected_prefix = f"Share with: apm unpack {shell_words([str(Path('build/my-bundle.zip').resolve())])} (deprecated"
         assert share.startswith(expected_prefix)
         assert not share.startswith("Share with: apm install")
 

@@ -1,5 +1,3 @@
-import shlex
-from pathlib import Path
 """Deterministic scripts bundled with the release-acceptance skill."""
 
 from __future__ import annotations
@@ -116,7 +114,7 @@ class TestHints:
         text = (
             "[i] Run apm compile to refresh AGENTS.md.\n"
             "| apm install   | Install dependencies |\n"
-            f"Share with: apm install {shlex.quote(str(Path('build/project-1.0.0').resolve()))}\n"
+            "Share with: apm install ./build/project-1.0.0\n"
         )
         values = [hint["value"] for hint in capture.extract_hints(text, None)]
         assert values == ["apm compile", "apm install ./build/project-1.0.0"]

@@ -1,0 +1,16 @@
+{
+  "issue": 7188,
+  "summary": "apm pack share line emitted a producer-relative ./build/... path that fails when run from a consumer directory (#7188).",
+  "failure_modes": [
+    "cli_output",
+    "path_resolution"
+  ],
+  "properties": [
+    "share_line.consumer_executable",
+    "quoting.cross_platform"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/test_pack.py",
+    "tests/integration/test_pack_bundle_roundtrip_lifecycle.py::test_share_hint_in_a_bare_directory_leaves_an_auditable_project"
+  ]
+}

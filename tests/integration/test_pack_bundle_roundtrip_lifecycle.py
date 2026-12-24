@@ -1,4 +1,3 @@
-import shlex
 """`apm pack` bundles carry coherent versions and install as bundles (#3408, #3604, #3649).
 
 Chain: stale authored plugin.json (root + .claude-plugin) -> pack every bundle
@@ -11,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import zipfile
 from pathlib import Path
 
@@ -333,4 +333,24 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     remedy = re.search(r"Run '(apm init --yes)' to create apm\.yml\.", check["message"])
     assert remedy, check
     world.apm(consumer, *remedy.group(1).split()[1:])
+    world.apm(consumer, "audit", "--ci", "--no-policy")
+
+
+def test_share_hint_with_space_in_producer_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Share line with spaces in producer path remains runnable from consumer folder."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = world.isolated.work_root / "producer with spaces"
+    producer.mkdir(parents=True, exist_ok=True)
+    world.apm(producer, "install", "--no-policy")
+    packed = output(world.apm(producer, "pack", "--format", "claude-plugin"))
+    share = re.search(r"Share with: apm install (.+)$", packed, re.MULTILINE)
+    assert share, packed
+
+    consumer = world.isolated.work_root / "bare-consumer-space"
+    (consumer / ".claude").mkdir(parents=True)
+    bundle_parts = shlex.split(share.group(1).strip())
+    installed = world.apm(consumer, "install", bundle_parts[0], "--no-policy")
+    assert "Created apm.yml" in output(installed), output(installed)
     world.apm(consumer, "audit", "--ci", "--no-policy")
