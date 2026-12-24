@@ -445,7 +445,7 @@ def install_local_bundle(  # noqa: PLR0913
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"
-        log_bundle_deployed(logger, msg, deployed, targets)
+        log_bundle_deployed(logger, msg, deployed, targets, result)
         report_skill_read_overlap(logger, deployed, (t.name for t in targets), root=project_root)
         # Policy warnings this entry collected render as the pipeline's do (#4957).
         logger.render_summary()

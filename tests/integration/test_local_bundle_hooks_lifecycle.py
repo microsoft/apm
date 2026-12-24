@@ -174,7 +174,8 @@ def test_bundle_hooks_park_then_register_like_a_source_install(
     assert not (consumer / ".claude" / "hooks").exists()
 
     # Approved: registered through the same merge path as the source install.
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    installed = output(world.apm(consumer, "install", str(bundle)))
+    assert "1 hook(s) integrated -> .claude/settings.json, .claude/apm-hooks.json" in installed
     assert _hook_entries(consumer) == _hook_entries(source)
     assert _run_hook(world, consumer, "Bash") == _run_hook(world, source, "Bash") == "hookpkg\n"
     sidecar = json.loads((consumer / ".claude" / "apm-hooks.json").read_text())
@@ -186,7 +187,8 @@ def test_bundle_hooks_park_then_register_like_a_source_install(
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     # Reinstalling the same bundle replaces its entries instead of duplicating them.
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    repeat = output(world.apm(consumer, "install", str(bundle)))
+    assert ".claude/settings.json" not in repeat and ".claude/apm-hooks.json" not in repeat, repeat
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
 
     # A locally edited hook script survives a reinstall unless --force is passed.
@@ -264,13 +266,30 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
     # Copilot keeps the 'Bash' guard as a flat entry with Copilot's tool names
     # (#6530), by either path, and nothing is skipped.
     source = world.consumer("copilot-source", targets=("copilot",))
-    world.apm(source, "install", str(producer), "--no-policy")
+    package = output(world.apm(source, "install", str(producer)))
     world.apm(source, "approve", str(producer))
     world.apm(source, "install", "--no-policy")
     consumer = world.consumer("copilot-bundle", targets=("copilot",))
     _allow(consumer, key)
-    first = world.apm(consumer, "install", str(bundle), "--no-policy")
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    first = output(world.apm(consumer, "install", str(bundle)))
+    repeat = output(world.apm(consumer, "install", str(bundle)))
+
+    # The bundle also writes an approval record beside Copilot's per-package hooks (#7726).
+    line = "1 hook(s) integrated -> .github/hooks/"
+    assert line in package and _SIDECAR not in package, package
+    assert f"{line}, {_SIDECAR}" in first, first
+    assert first.count(_SIDECAR) == 1
+    assert first.isascii()
+    assert "hook(s) integrated" not in repeat and _SIDECAR not in repeat, repeat
+
+    # Rewriting only the approval record does not reinstall the hook.
+    sidecar = consumer / _SIDECAR
+    original = sidecar.read_bytes()
+    sidecar.write_bytes(original + b"\n")
+    repaired = output(world.apm(consumer, "install", str(bundle)))
+    assert sidecar.read_bytes() == original
+    assert f"hook state updated -> {_SIDECAR}" in repaired, repaired
+    assert "hook(s) integrated" not in repaired, repaired
 
     def copilot_hooks(project: Path) -> dict[str, list[str]]:
         (hook_file,) = (project / ".github" / "hooks").glob("*.json")
@@ -278,8 +297,7 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
         return {event: [e["matcher"] for e in entries] for event, entries in data["hooks"].items()}
 
     assert copilot_hooks(consumer) == copilot_hooks(source) == {"preToolUse": ["bash|powershell"]}
-    output = " ".join((first.stdout + first.stderr).split())
-    assert "Hook group skipped for Copilot only" not in output, output
+    assert "Hook group skipped for Copilot only" not in first, first
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     # User scope registers once, with a cwd-independent command.
