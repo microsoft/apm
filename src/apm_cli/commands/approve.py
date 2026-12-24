@@ -148,7 +148,9 @@ def _unlocked_packages_remedy(manifest: Path) -> str | None:
     if not any(
         _holds_unread_package(entry)
         for entry in apm_modules.iterdir()
-        if entry.is_dir() and not entry.name.startswith(".") and entry.name != "_local"
+        if entry.is_dir()
+        and not (entry.is_symlink() or entry.name.startswith(".") or entry.name == "_local")
+        and not _scan_reads(entry)
     ):
         return None
     return (
@@ -157,23 +159,25 @@ def _unlocked_packages_remedy(manifest: Path) -> str | None:
     )
 
 
-def _holds_unread_package(folder: Path) -> bool:
-    """Whether a package with executables lies below *folder*, where the scan never looks.
+def _scan_reads(folder: Path) -> bool:
+    """Whether the scan reads *folder* itself as a package, judged without walking it.
 
-    A package is what the scan itself reads as one, so ``owner/.github`` counts
-    and the inside of a flat package does not.
+    A walk would credit an ``owner/`` folder with the skills of its repositories.
     """
-    if (
-        folder.is_symlink()
-        or manifest_file(folder).exists()
-        or _unlocked_declaration(folder).has_executables
-    ):
-        return False
+    return (
+        manifest_file(folder).exists()
+        or (folder / ".apm").is_dir()
+        or (folder / "SKILL.md").is_file()
+        or any((folder / "hooks").glob("*.json"))
+    )
+
+
+def _holds_unread_package(folder: Path) -> bool:
+    """Whether a folder below *folder*, where the scan never looks, declares executables."""
     return any(
-        not child.is_symlink()
-        and (_unlocked_declaration(child).has_executables or _holds_unread_package(child))
+        _unlocked_declaration(child).has_executables or _holds_unread_package(child)
         for child in folder.iterdir()
-        if child.is_dir()
+        if child.is_dir() and not child.is_symlink() and child.name != ".git"
     )
 
 

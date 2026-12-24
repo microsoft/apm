@@ -821,6 +821,19 @@ class TestPromptNonInteractiveIntegration:
 # -------------------------------------------------------------------
 
 
+_HOOKS_ONLY = {"hooks/session.json": "{}"}
+_SKILL_WITH_HOOKS = {
+    "SKILL.md": (
+        "---\nname: hooky\ndescription: d\nhooks:\n  PreToolUse:\n    - matcher: Bash\n"
+        "      hooks:\n        - type: command\n          command: echo hi\n---\nbody\n"
+    )
+}
+_NESTED_IN_MANIFEST = {
+    "apm.yml": "name: mono\nversion: 1.0.0\n",
+    "packages/hooky/hooks/session.json": "{}",
+}
+
+
 class TestApproveDenyCommandsIntegration:
     """Integration: approve/deny commands with real apm.yml + apm_modules."""
 
@@ -890,25 +903,38 @@ class TestApproveDenyCommandsIntegration:
         assert "All packages with executables are approved" in result.output
 
     @pytest.mark.parametrize(
-        ("package", "unread"),
+        ("package", "files", "unread"),
         [
-            ("acme/hooky", True),
-            ("acme/.github", True),
-            ("org/project/hooky", True),
-            ("hooky", False),
+            ("acme/hooky", _HOOKS_ONLY, True),
+            ("acme/.github", _HOOKS_ONLY, True),
+            ("org/project/hooky", _HOOKS_ONLY, True),
+            ("acme/hooky", _SKILL_WITH_HOOKS, True),
+            ("acme/mono", _NESTED_IN_MANIFEST, True),
+            ("hooky", _HOOKS_ONLY, False),
+            ("hooky", _SKILL_WITH_HOOKS, False),
+        ],
+        ids=[
+            "owner-repo",
+            "owner-dot-repo",
+            "org-project-repo",
+            "owner-skill",
+            "nested-under-manifest",
+            "flat-hooks",
+            "flat-skill",
         ],
     )
     def test_approve_pending_without_lockfile_by_package_layout(
-        self, tmp_path: Path, monkeypatch, package: str, unread: bool
+        self, tmp_path: Path, monkeypatch, package: str, files: dict[str, str], unread: bool
     ) -> None:
         from click.testing import CliRunner
 
         from apm_cli.commands.approve import approve_cmd
 
         (tmp_path / "apm.yml").write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
-        hooks = tmp_path / "apm_modules" / package / "hooks"
-        hooks.mkdir(parents=True)
-        (hooks / "session.json").write_text("{}")
+        for name, text in files.items():
+            path = tmp_path / "apm_modules" / package / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
         monkeypatch.chdir(tmp_path)
         runner = CliRunner()
         if not unread:
