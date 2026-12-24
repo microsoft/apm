@@ -1475,9 +1475,8 @@ def _first_approval_parks(
 
 def _confirm_first_approval(parked: list[tuple[ExecutableDeclaration, list[str]]]) -> bool:
     """Warn that the gate turns on; ask on a TTY, proceed otherwise."""
-    from shlex import join
-
     from ..core.remediation import scoped_command
+    from ..install.manifest_journal import shell_words
     from ..security.executables import _is_interactive
 
     noun = "package" if len(parked) == 1 else "packages"
@@ -1488,7 +1487,8 @@ def _confirm_first_approval(parked: list[tuple[ExecutableDeclaration, list[str]]
     )
     for decl, types in parked:
         _rich_echo(f"      {_identity(decl)} ({', '.join(types)})")
-    names = join([_identity(decl) for decl, _ in parked])
+    # Quoted for this platform's shell: cmd.exe keeps single quotes literally (5047455834).
+    names = shell_words([_identity(decl) for decl, _ in parked])
     review = scoped_command("apm approve --pending")
     approve = scoped_command(f"apm approve {names}")
     if any(not decl.content_verified for decl, _ in parked):
