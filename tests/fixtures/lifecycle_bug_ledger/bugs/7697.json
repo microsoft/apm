@@ -1,5 +1,6 @@
 {
   "issue": 7697,
+  "pr": 7825,
   "fixed_in": "Unreleased",
   "summary": "With lock rows of a deployed skill missing (the folder row, or every row of the skill), apm install --no-frozen removed the skill's own files as stale, or left them unrecorded for the next install to remove: v1.0.0 and 1.0.1 printed 'Cleaned 2 stale deployed files' for SKILL.md and its siblings. Three causes, one per keep path. (1) A folder kept as the user's (an unmanaged collision, or a tracked personal folder) skipped the copy before the materialization session saw its members, so stale cleanup claimed them; install/skill_winners.kept_folder now records as kept each member the package still ships whose row the lock records. (2) A SKILL.md APM rewrites at deploy did not equal its raw source, so an untouched folder read as user-edited; the promote path now also compares the folder with this install's rendered output (tree_equals_install_output). (3) With every deployed_files row gone, the deployments ledger still vouched for the members but the copy saw them as unmanaged; skill_adoption.skill_tree_baselines adopts a shipped member the ledger still trusts. A file of the user's own is never recorded and stays byte-same; a member the package no longer ships is still removed when unchanged and kept, named once, when edited. No new lock or apm.yml field.",
   "failure_modes": [
