@@ -33,6 +33,9 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only
 
     from .discovery import PolicyFetchResult
 
+# Printed for a --policy URL that is not safe to print: the user types their own again.
+UNPRINTED_POLICY_SOURCE = "<your-policy-url>"
+
 _LOCK = threading.RLock()
 _active_source: str | None = None
 _replacing_source: str | None = None
@@ -117,10 +120,11 @@ def active_explicit_policy_source() -> str | None:
 
 
 def printable_explicit_policy_source() -> str | None:
-    """The active ``--policy`` source for a printed command, without its credentials.
+    """The active ``--policy`` source for a printed command, never with a credential.
 
-    A URL that needs the credential then fails to load, and a named source that fails
-    blocks: the printed command never installs without the policy.
+    A URL with a part that may hold one (user information, a query or a fragment) is
+    replaced by :data:`UNPRINTED_POLICY_SOURCE`: without that part it could name a
+    weaker policy. The placeholder names no policy, so running it as printed blocks.
     """
     from .discovery_support import _redact_policy_ref
 
@@ -129,7 +133,7 @@ def printable_explicit_policy_source() -> str | None:
         return None
     if os.path.isabs(source):  # a local file, made absolute when it was bound
         return source.replace(os.sep, "/")
-    return _redact_policy_ref(source)
+    return source if _redact_policy_ref(source) == source else UNPRINTED_POLICY_SOURCE
 
 
 @contextlib.contextmanager

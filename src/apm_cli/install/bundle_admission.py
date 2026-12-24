@@ -14,7 +14,6 @@ Each bundle format brings its own integrity check; the policy gate and the
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -578,12 +577,13 @@ def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
 
     A consumer's project can share the bundle's name, so the version and description
     count too, each read where 'apm pack' reads it: the version from ``apm.yml``, the
-    rest from an authored ``plugin.json`` when the pack would use one.
+    rest from an authored ``plugin.json`` when the pack would use one it can parse.
     """
     from ..bundle.formats import BundleFormat
-    from ..core.plugin_manifest import bundle_manifest_source, pack_written_manifests
+    from ..core.plugin_manifest import find_or_synthesize_plugin_json, pack_written_manifests
     from ..core.scope import manifest_file
     from ..deps.plugin_parser import synthesize_plugin_json_from_apm_yml
+    from .commit_gate import _SilentLogger
 
     apm_yml = manifest_file(directory)
     try:
@@ -591,10 +591,9 @@ def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
         version = packed.get("version") or "0.0.0"
         if bundle_info.agent_plugin is None:
             written = pack_written_manifests(directory, apm_yml, BundleFormat.CLAUDE_PLUGIN)
-            authored = bundle_manifest_source(directory, written)
-            if authored is not None:
-                text = authored.read_text(encoding="utf-8")  # sealed-source-exempt: the user's file
-                packed = json.loads(text)
+            packed = find_or_synthesize_plugin_json(
+                directory, apm_yml, written=written, logger=_SilentLogger()
+            )
     except (OSError, ValueError, yaml.YAMLError):
         return False
     stated = bundle_info.plugin_json

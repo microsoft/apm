@@ -19,7 +19,7 @@ from apm_cli.install.bundle_admission import (
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import shell_words
-from apm_cli.policy.explicit_source import explicit_policy_scope
+from apm_cli.policy.explicit_source import UNPRINTED_POLICY_SOURCE, explicit_policy_scope
 from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = [
@@ -152,6 +152,18 @@ def test_the_author_is_recognised_by_the_manifest_the_pack_reads(
     assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
 
 
+def test_the_author_is_recognised_when_the_pack_cannot_parse_plugin_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pack then takes the metadata from apm.yml; its warning is not repeated here."""
+    bundle = _changed_bundle(tmp_path)
+    _project(tmp_path / "source", "demo", monkeypatch)
+    Path("plugin.json").write_text("{malformed json]", encoding="ascii")
+    assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
+    captured = capsys.readouterr()
+    assert "could not parse" not in captured.out + captured.err
+
+
 def test_a_declared_bundle_reruns_the_manifest_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -186,13 +198,16 @@ def test_a_declared_bundle_keeps_the_requested_target(
     ("source", "printed"),
     [
         ("contoso/policies", "contoso/policies"),
-        ("https://user:secret@example.com/p.yml?sig=secret", "https://example.com/p.yml"),
+        ("https://example.com/p.yml", "https://example.com/p.yml"),
+        ("https://user:secret@example.com/p.yml", UNPRINTED_POLICY_SOURCE),
+        ("https://example.com/p.yml?profile=secret", UNPRINTED_POLICY_SOURCE),
     ],
-    ids=["repository", "signed-url"],
+    ids=["repository", "url", "url-with-password", "url-with-query"],
 )
-def test_the_requested_policy_is_repeated_without_its_credential(
+def test_the_requested_policy_is_repeated_or_asked_for_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, printed: str
 ) -> None:
+    """A URL without its query could name a weaker policy, so it is never shortened."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CI", "true")
     bundle = _changed_bundle(tmp_path)
@@ -201,6 +216,7 @@ def test_the_requested_policy_is_repeated_without_its_credential(
         declared = declared_bundle_refusal(bundle, warn=False)
         by_path = _path_refusal(bundle, "./demo")
     assert declared is not None
-    assert f"'apm install --policy {printed} --no-frozen'" in declared
-    assert f"'apm install ./demo --policy {printed}'" in by_path
+    policy = shell_words(["--policy", printed])
+    assert f"apm install {policy} --no-frozen" in declared
+    assert f"apm install ./demo {policy}" in by_path
     assert "secret" not in declared + by_path
