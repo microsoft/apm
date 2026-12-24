@@ -726,3 +726,58 @@ def test_a_skill_whose_install_record_predates_its_current_bytes_is_kept(
     for name, result in _legs(world).items():
         assert result.returncode == 0, (name, result.stdout + result.stderr)
     assert law_c.capture(roots) == recorded, "a passing leg changed the project"
+
+
+def test_a_cowork_skill_with_some_lock_rows_missing_and_no_install_record_is_kept(
+    lifecycle_world,
+) -> None:
+    """#7697 review: the same partial rows at user scope, for a skill deployed to a
+    Copilot Cowork skills folder outside HOME, whose lock rows carry ``cowork://``
+    keys. One install keeps every file the skill ships, byte-equal, with no error, and
+    a second install changes nothing."""
+    world = lifecycle_world
+    cowork = world.root / "onedrive-skills"
+    cowork.mkdir()
+    world.env["APM_COPILOT_COWORK_SKILLS_DIR"] = str(cowork)
+    enabled = driver.run(world, ("experimental", "enable", "copilot-cowork"))
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+    package = world.root / "cowork-pk"
+    skill = package / ".apm/skills/s"
+    skill.mkdir(parents=True)
+    body = "---\nname: s\ndescription: s\n---\nSee [ref](ref.md) and [guide](../../../docs/guide.md).\n"
+    (skill / "SKILL.md").write_text(body, encoding="ascii")
+    (skill / "ref.md").write_text("ref\n", encoding="ascii")
+    (package / "docs").mkdir()
+    (package / "docs/guide.md").write_text("guide\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: cowork-pk\nversion: 1.0.0\n", encoding="ascii")
+    argv = ("install", "--target", "copilot-cowork", "--no-frozen")
+    installed = driver.run(world, (*argv, str(package)), scope="user")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    shipped = {p.name: p.read_bytes() for p in sorted((cowork / "s").iterdir()) if p.is_file()}
+    assert set(shipped) == {"SKILL.md", "ref.md"}, shipped
+    assert shipped["SKILL.md"] != body.encode("ascii"), shipped
+    lock_path = world.apm_home / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (dependency,) = lock["dependencies"]
+    dropped = ["cowork://skills/s", "cowork://skills/s/ref.md"]
+    assert set(dropped) < set(dependency["deployed_files"]), dependency
+    dependency["deployed_files"] = [r for r in dependency["deployed_files"] if r not in dropped]
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    for records in _records(world):
+        shutil.rmtree(records, ignore_errors=True)
+
+    kept = driver.run(world, argv, scope="user")
+
+    said = " ".join((kept.stdout + kept.stderr).split())
+    assert kept.returncode == 0, said
+    assert (kept.stdout + kept.stderr).isascii(), said
+    assert "stale" not in said, said
+    for name, data in shipped.items():
+        assert (cowork / "s" / name).read_bytes() == data, (name, said)
+    roots = law_c.world_roots(world)
+    settled = law_c.capture(roots)
+    again = driver.run(world, argv, scope="user")
+    assert again.returncode == 0, again.stdout + again.stderr
+    for name, data in shipped.items():
+        assert (cowork / "s" / name).read_bytes() == data, name
+    assert law_c.capture(roots) == settled, "a second install changed the user scope"

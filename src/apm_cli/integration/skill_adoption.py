@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.invocation_memo import memoized_per_invocation
 from apm_cli.deps.carried_license import is_license_file_name
+from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.content_hash import compute_file_hash
 
@@ -310,10 +311,17 @@ def trusted_output(
     if session is None or rows is None:
         return True
     root, wanted = session.root, targets or integrator._skill_targets or ()
-    folder = integrator._skill_path_entry(destination, root)
+
+    def encode(path: Path) -> str:
+        # Preflight runs before the integrator holds its targets; use the caller's.
+        if wanted:
+            return deployed_path_entry(path, root, wanted)
+        return integrator._skill_path_entry(path, root)
+
+    folder = encode(destination)
 
     def claimed(path: Path) -> bool:
-        member = integrator._skill_path_entry(path, root)
+        member = encode(path)
         return member in rows or (path == destination / "SKILL.md" and folder in rows)
 
     adopted = skill_tree_baselines(
