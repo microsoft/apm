@@ -569,6 +569,11 @@ def test_i9_reports_one_violation_per_duplicated_cause(tmp_path: Path) -> None:
             ["identical consecutive line: '[i] abc'"],
             id="coloured-and-plain-copy-is-a-repeat",
         ),
+        pytest.param(
+            "[i] a\n\x1b[?25l\x1b[36m  > x\x1b[0m\r\x1b[2K\n\x1b[?25h[i] a\n",
+            ["identical consecutive line: '[i] a'"],
+            id="cursor-show-after-a-stopped-live-keeps-the-repeat",
+        ),
     ],
 )
 def test_i9_ignores_transient_live_frames_but_not_a_repeated_kept_line(

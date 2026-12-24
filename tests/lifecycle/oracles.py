@@ -1540,16 +1540,16 @@ def _i8_exit_code(
 
 
 _SCREEN_CONTROL = re.compile(r"\r|\n|\x1b\[2K|\x1b\[(\d*)A")
-_SGR = re.compile(r"\x1b\[[0-9;]*m")
+_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def _overwrite_columns(row: str, chunk: str) -> str:
     """Write ``chunk`` at column 0 of ``row``: a terminal overwrites only the
-    columns written, so the old row past the chunk's visible width stays. SGR
-    colour codes take no column on either side."""
-    width, at = len(_SGR.sub("", chunk)), 0
+    columns written, so the old row past the chunk's visible width stays. CSI
+    sequences (colour, cursor show or hide) take no column on either side."""
+    width, at = len(_CSI.sub("", chunk)), 0
     while width and at < len(row):
-        escape = _SGR.match(row, at)
+        escape = _CSI.match(row, at)
         at, width = (escape.end(), width) if escape else (at + 1, width - 1)
     return chunk + row[at:]
 
@@ -1560,7 +1560,8 @@ def _persistent_lines(text: str) -> list[str]:
     columns the new text covers), or erased (``ESC[2K``)
     once the cursor moves back up (``ESC[<n>A``) to redraw. A pty writes
     ``\r\n`` for a newline, so that pair still ends a line. A kept line is the
-    text the terminal shows: SGR colour codes are dropped."""
+    text the terminal shows: every CSI sequence is dropped, so a row that held
+    only control codes is empty."""
     rows, row, overwrite, at = [""], 0, False, 0
     text = text.replace("\r\n", "\n")
     for match in [*_SCREEN_CONTROL.finditer(text), None]:
@@ -1580,7 +1581,7 @@ def _persistent_lines(text: str) -> list[str]:
             rows[row] = ""
         else:
             row = max(0, row - int(match.group(1) or 1))
-    return [line for row_text in rows for line in _SGR.sub("", row_text).splitlines()]
+    return [line for row_text in rows for line in _CSI.sub("", row_text).splitlines()]
 
 
 def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list[Violation] | None:
