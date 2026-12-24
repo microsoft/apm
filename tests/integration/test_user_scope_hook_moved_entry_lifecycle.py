@@ -16,7 +16,9 @@ name nothing, and the next real run names it. A user's
 own identical copy under another event, next to the package entry still in
 place, is not called a moved entry. When one package deploys the same entry
 under two events and the user edits one copy, that copy is named as edited
-whichever event it sits under, and again on the next install. An entry edited
+whichever event it sits under, and again on the next install; when the user
+moves both copies into one third event, each is named in its own line, every
+run. An entry edited
 in place, not moved, is named on every later command once a retire leaves it;
 an uninstall of it refuses and changes nothing, as for any edited entry, and
 its printed remedy, followed as printed, finishes the uninstall. Once the
@@ -388,6 +390,33 @@ def test_an_edited_copy_is_named_under_either_event_of_a_two_event_package(
     assert edited in json.loads(world.config.read_text(encoding="utf-8"))["hooks"][first]
     again = re.findall(r"an edited hook entry in \S+ that matches \S+'s (\w+)/Bash entry", out)
     assert again == [first], out
+
+
+_THIRD = "SessionStart"
+_FROM_EVENT = re.compile(
+    rf"under {_THIRD}/Bash \(command: echo moved-hook\): it matches test/hookpkg's "
+    r"(\w+)/Bash entry"
+)
+
+
+def test_both_copies_of_a_two_event_package_moved_to_one_event_are_named_each_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Identical copies moved from two events into a third: one line each, every run."""
+    world = MovedWorld(tmp_path, apm_binary_path, package=_two_event_package)
+    world.install()
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    settings["hooks"] = {_THIRD: [settings["hooks"].pop(_FROM)[0], settings["hooks"].pop(_TO)[0]]}
+    write(world.config, json.dumps(settings, indent=2) + "\n")
+    world.deny()
+
+    for _run in range(2):
+        rc, out = world.run("install", "-g")
+
+        assert rc == 0, out
+        hooks = json.loads(world.config.read_text(encoding="utf-8"))["hooks"]
+        assert len(hooks[_THIRD]) == 2  # both moved copies are kept
+        assert sorted(_FROM_EVENT.findall(out)) == sorted([_FROM, _TO]), out
 
 
 def test_merge_and_uninstall_name_the_moved_entry_by_the_same_owner(

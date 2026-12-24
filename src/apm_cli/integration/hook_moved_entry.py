@@ -83,6 +83,7 @@ def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
         else:
             free.append((slot, record))
     found: list[tuple[str, dict, dict]] = []
+    claimed: set[int] = set()
     for (recorded, key, _owner), record in free:
         match = next(
             (
@@ -92,12 +93,13 @@ def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
                 for entry in entries
                 if isinstance(entry, dict)
                 and "_apm_source" not in entry
-                and not any(entry is taken for _e, taken, _r in found)
+                and id(entry) not in claimed
                 and _key(entry) == key
             ),
             None,
         )
         if match is not None:
+            claimed.add(id(match[1]))
             found.append((*match, record))
     return found
 
@@ -281,7 +283,8 @@ def _unnamed(json_path, kept: list, hooks: dict, sidecar: dict, markers: set) ->
 def _first_moved_line(json_path, event: str, entry: dict, markers: set) -> bool:
     """Whether no line named *entry* this command for its matched owner.
 
-    A moved line names that owner, so two owners' identical copies are two
+    A moved line names that owner and the event it recorded, so two owners'
+    identical copies, or one owner's copies moved from two events, are two
     lines; a line of another renderer still names the entry once (named_once).
     """
     from os.path import realpath
@@ -295,7 +298,8 @@ def _first_moved_line(json_path, event: str, entry: dict, markers: set) -> bool:
     if named_once(json_path, event, entry, by="leaf") and not ours:
         return False
     owners = named.setdefault(key, set()) if named is not None else set()
-    owner = owner_of(_found(entry, markers)[2])
+    _entry, recorded, source = _found(entry, markers)
+    owner = (owner_of(source), recorded)
     first = owner not in owners
     owners.add(owner)
     return first
