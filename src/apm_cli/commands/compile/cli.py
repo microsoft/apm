@@ -59,7 +59,6 @@ from ...utils.console import (
     _rich_panel,
     _rich_warning,
 )
-from ...utils.exclude import should_exclude, validate_exclude_patterns
 from .._helpers import (
     _check_orphaned_packages,
     _get_console,
@@ -945,14 +944,14 @@ def _run_validation_mode(logger: CommandLogger, verbose: bool, source_root: Path
         sys.exit(1)
 
     validation_errors = compiler.validate_primitives(primitives)
-    # Excluded files are not compiled, so they cannot fail validation.
+    # Only what compile would read can fail: it prunes excluded directories too.
     exclude = CompilationConfig.from_apm_yml(source_root).exclude
-    primitives.parse_failures = {
-        path: error
-        for path, error in primitives.parse_failures.items()
-        if not should_exclude(path, source_root, validate_exclude_patterns(exclude))
-    }
-    unparsed = describe_parse_failures(primitives, source_root)
+    compiled = (
+        discover_primitives(str(source_root), exclude_patterns=exclude, report_failures=False)
+        if exclude
+        else primitives
+    )
+    unparsed = describe_parse_failures(compiled, source_root)
     if validation_errors:
         _display_validation_errors(validation_errors)
     for line in unparsed:

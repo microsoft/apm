@@ -89,3 +89,27 @@ def test_a_valid_project_still_validates(tmp_path: Path, apm_binary_path: Path) 
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 0, text
     assert "All primitives validated successfully!" in text, text
+
+
+def test_validate_ignores_a_file_in_an_excluded_directory(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    project = isolated.work_root / "project"
+    fixtures = project / "a" / "test-fixtures"
+    fixtures.mkdir(parents=True)
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: project\nversion: 1.0.0\ncompilation:\n  exclude: ['**/test-fixtures']\n",
+        encoding="utf-8",
+    )
+    (project / ".apm" / "instructions" / "good.instructions.md").write_text(_GOOD, encoding="utf-8")
+    (fixtures / "bad.instructions.md").write_text(_BAD, encoding="utf-8")
+
+    result = ApmLifecycleRunner((str(apm_binary_path),)).run(
+        ("compile", "--validate"), cwd=project, env=isolated.subprocess_env()
+    )
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "could not be parsed" not in text, text
