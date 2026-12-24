@@ -87,7 +87,12 @@ class TestRenderSummary:
 
         findings_by_file = {"a.md": [_make_finding("critical")]}
         _render_summary(findings_by_file, 1, logger)
-        # No exception raised is the key assertion
+
+        out, err = capsys.readouterr()
+        assert "1 critical finding(s) in 1 file(s) -- hidden characters detected" in err
+        assert "These characters may embed invisible instructions" in out
+        assert "apm audit --strip" in out
+        assert "info-level" not in out
 
     def test_warning_findings(self, logger, capsys):
         from apm_cli.commands.audit import _render_summary
@@ -95,24 +100,42 @@ class TestRenderSummary:
         findings_by_file = {"a.md": [_make_finding("warning")]}
         _render_summary(findings_by_file, 1, logger)
 
-    def test_info_only_findings(self, logger):
+        out, err = capsys.readouterr()
+        assert "1 warning(s) in 1 file(s) -- hidden characters detected" in out
+        assert "apm audit --strip" in out
+        assert "critical" not in out + err
+
+    def test_info_only_findings(self, logger, capsys):
         from apm_cli.commands.audit import _render_summary
 
         findings_by_file = {"a.md": [_make_finding("info")]}
         _render_summary(findings_by_file, 1, logger)
 
-    def test_no_findings(self, logger):
+        out, err = capsys.readouterr()
+        assert "1 info-level finding(s) in 1 file(s) -- unusual characters" in out
+        assert "hidden characters detected" not in out + err
+        assert "apm audit --strip" not in out
+
+    def test_no_findings(self, logger, capsys):
         from apm_cli.commands.audit import _render_summary
 
         _render_summary({}, 5, logger)
 
-    def test_info_plus_critical_shows_extra(self, logger):
+        out, err = capsys.readouterr()
+        assert "5 file(s) scanned -- no issues found" in out
+        assert err == ""
+
+    def test_info_plus_critical_shows_extra(self, logger, capsys):
         from apm_cli.commands.audit import _render_summary
 
         findings_by_file = {
             "a.md": [_make_finding("critical"), _make_finding("info")],
         }
         _render_summary(findings_by_file, 1, logger)
+
+        out, err = capsys.readouterr()
+        assert "1 critical finding(s) in 1 file(s)" in err
+        assert "Plus 1 info-level finding(s) (use --verbose to see)" in out
 
 
 # ---------------------------------------------------------------------------

@@ -398,10 +398,10 @@ def hook_cleanup_root(target, project_root: Path) -> Path | None:
 def _users_link_to(root: Path, configured: Path | None) -> bool:
     """Whether *configured* is a link the ``-g`` policy follows (the user's own, never into a
     package or APM's trees) that still resolves to the stored *root* (#7355)."""
-    from apm_cli.utils.path_security import owned_link_target
+    from apm_cli.utils.path_security import is_user_link, owned_link_target
     from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
 
-    if configured is None or root.is_symlink() or not USER_LINK_ROOTS.get():
+    if configured is None or is_user_link(root) or not USER_LINK_ROOTS.get():
         return False
     target = owned_link_target(Path(os.path.normpath(configured)))
     return target is not None and os.path.realpath(target) == os.path.realpath(root)
@@ -410,13 +410,14 @@ def _users_link_to(root: Path, configured: Path | None) -> bool:
 def _linked_root(root: Path, configured: Path | None) -> bool:
     """Whether the stored or configured relocated root is a link; read once per command."""
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.path_security import is_user_link
 
     memo = invocation_memo("hook-cleanup-root-link")
     key = (root, configured)
     if memo is not None and key in memo:
         return memo[key]
-    linked = root.is_symlink() or bool(
-        configured and Path(os.path.normpath(configured)).is_symlink()
+    linked = is_user_link(root) or bool(
+        configured and is_user_link(Path(os.path.normpath(configured)))
     )
     if memo is not None:
         memo[key] = linked

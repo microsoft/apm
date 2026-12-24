@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlparse
 
 import pytest
 
@@ -285,7 +286,9 @@ class TestShowScopeDeps:
         assert "[!] 1 orphaned package(s) found" in out
         assert "[!]   - owner/orphan" in out
 
-    def test_insecure_only_fallback_text(self, tmp_path: Path) -> None:
+    def test_insecure_only_fallback_text(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """insecure_only=True with no rich renders fallback text."""
         apm_dir = tmp_path
         logger = _make_logger()
@@ -301,7 +304,16 @@ class TestShowScopeDeps:
             _show_scope_deps(
                 "Project", apm_dir, logger, console=None, has_rich=False, insecure_only=True
             )
-        # Should not crash; just need coverage of the branch
+        out = capsys.readouterr().out
+        assert "Insecure APM Dependencies (Project):" in out
+        assert "Origin" in out
+        assert "owner/unsafe" in out
+        # Table truncates origin column to 16 chars; parse row to satisfy CodeQL URL rules
+        row = next(line for line in out.splitlines() if "owner/unsafe" in line)
+        cell = next(tok for tok in row.split() if "://" in tok)
+        parsed = urlparse(cell)
+        assert parsed.scheme == "http"
+        assert parsed.hostname == "bad.examp"
 
     def test_none_installed_returns_early(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

@@ -165,13 +165,9 @@ def _root_holds_only_hook_primitives(root) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
-    """Hash the validated local-copy image without changing installed content.
-
-    Use the same directory copier or selected-file materializer as install
-    before the existing package hash, rather than hashing transformed output.
-    *framed* is the lock row's stream (``content_hash_framed``).
-    """
+def compute_local_package_hash(source: Path, *, framed: bool = True, overlay=None) -> str:
+    """Hash the local-copy image install's own copier makes, never transformed output.
+    *framed* is the lock row's stream; *overlay* {name: bytes} replaces files (#7375)."""
     from apm_cli.config import get_apm_temp_dir
     from apm_cli.utils.content_hash import compute_package_hash
 
@@ -179,6 +175,8 @@ def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
         snapshot = Path(stage) / "package"
         if source.is_dir():
             _copy_tree_dereferencing_validated(source, snapshot, source)
+            for name, data in (overlay or {}).items():
+                (snapshot / name).write_bytes(data)
         else:
             dependency = DependencyReference.parse(source.absolute().as_posix())
             admitted = read_local_package_source(dependency, source.parent)
