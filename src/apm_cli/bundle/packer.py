@@ -33,6 +33,7 @@ class PackResult:
     lockfile_enriched: bool = False
     mapped_count: int = 0
     path_mappings: dict[str, str] = field(default_factory=dict)
+    hook_files: list[str] = field(default_factory=list)
 
 
 def _bundle_file_paths(

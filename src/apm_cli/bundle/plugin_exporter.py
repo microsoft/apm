@@ -1464,6 +1464,7 @@ def export_plugin_bundle(
         output_files.append(PLUGIN_ECOSYSTEM_PATHS["claude"])
         plugin_json["hooks"] = "./hooks.json"
     output_files.extend(hook_resources.generated)
+    hook_files = sorted(set(hook_resources.required) | set(hook_resources.generated))
     if merged_mcp:
         output_files.append(".mcp.json")
     if merged_lsp:
@@ -1481,7 +1482,7 @@ def export_plugin_bundle(
             if archive
             else bundle_dir
         )
-        return PackResult(bundle_path=bundle_path, files=output_files)
+        return PackResult(bundle_path=bundle_path, files=output_files, hook_files=hook_files)
 
     # 10. Security scan (warn-only, never blocks)
     _scan_bundle_sources(file_map, logger)
@@ -1558,7 +1559,7 @@ def export_plugin_bundle(
     )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 
-    result = PackResult(bundle_path=bundle_dir, files=output_files)
+    result = PackResult(bundle_path=bundle_dir, files=output_files, hook_files=hook_files)
 
     # 15. Archive if requested
     if archive:

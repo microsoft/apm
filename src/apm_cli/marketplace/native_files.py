@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from ..bundle.plugin_exporter import export_plugin_bundle, plugin_staging_inputs
+from ..bundle.plugin_layout import PLUGIN_ROOT_DIRS
 from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
 from ..core.scope import manifest_file
 from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from ..core.command_logger import CommandLogger
 
 
+_RESOURCE_PREFIXES = tuple(f"{folder}/" for folder in PLUGIN_ROOT_DIRS)
 _RECORD = "marketplace-native.json"
 _FILES = ("plugin.json", ".mcp.json", "hooks.json", PLUGIN_ECOSYSTEM_PATHS["claude"])
 
@@ -40,7 +42,7 @@ def _regular(path: Path) -> bytes | None:
 
 def _native_name(name: str) -> bool:
     return name in _FILES or (
-        name.startswith("hooks/")
+        name.startswith(_RESOURCE_PREFIXES)
         and not any(c in name for c in ("\\", ":", "\0"))
         and all(part not in ("", ".", "..") for part in name.split("/"))
     )
@@ -118,19 +120,27 @@ def _render(root: Path, owned: dict[str, str]) -> dict[str, tuple[bytes, int]]:
             return excluded
 
         shutil.copytree(root, source, ignore=ignore, symlinks=True)
-        bundle = export_plugin_bundle(source, Path(temp) / "out").bundle_path
+        result = export_plugin_bundle(source, Path(temp) / "out")
+        bundle = result.bundle_path
         files = [bundle / name for name in _FILES if (bundle / name).is_file()]
         # Include the exported script tree, including sibling resources and
         # package.json files generated for JavaScript module resolution.
         if (bundle / "hooks.json").is_file():
             files.extend(sorted(p for p in (bundle / "hooks").rglob("*") if p.is_file()))
+            # Only publish resources selected by the exporter, not unrelated skills.
+            # Root scripts outside the deployed layouts already run in place.
+            files.extend(
+                bundle / name
+                for name in result.hook_files
+                if name.startswith(_RESOURCE_PREFIXES) and not name.startswith("hooks/")
+            )
         generated = {}
         for path in files:
             name = path.relative_to(bundle).as_posix()
             if not _native_name(name):
                 raise ValueError(f"Invalid exported hook path {name}")
             data = path.read_bytes()
-            if name.startswith("hooks/") and _regular(source / name) == data:
+            if name not in _FILES and _regular(source / name) == data:
                 # A native hook can already live at its final path.
                 continue
             generated[name] = (data, path.stat().st_mode & 0o777)
@@ -172,7 +182,7 @@ class NativePlan:
             expected = lstat_identity(path)
             old = _regular(path)
             changed = old != data or (
-                name.startswith("hooks/") and (path.stat().st_mode & 0o111) != (mode & 0o111)
+                name not in _FILES and (path.stat().st_mode & 0o111) != (mode & 0o111)
             )
             if check:
                 if old is None:

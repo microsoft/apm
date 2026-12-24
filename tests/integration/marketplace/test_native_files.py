@@ -439,3 +439,52 @@ def test_catalog_alias_for_native_output_is_rejected_before_writes(plugin, tmp_p
     )
     assert "Multiple writers" in output
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_relocated_skill_hook(plugin, tmp_path, collision):
+    root = plugin / ".apm/skills/demo"
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Example\n---\nDemo\n")
+    source = scripts / "run.js"
+    source.write_text("throw new Error('not executed');\n")
+    source.chmod(0o755)
+    (scripts / "data.txt").write_text("fixture")
+    (plugin / ".apm/hooks/demo.json").write_text(
+        '{"hooks":{"Stop":[{"command":"node ${CLAUDE_PLUGIN_ROOT}/.apm/skills/demo/scripts/run.js"}]}}'
+    )
+    target = plugin / "skills/demo/scripts"
+    if collision:
+        target.mkdir(parents=True)
+        (target / "run.js").write_text("authored")
+        assert "run.js" in pack("--marketplace", "all", code=1)
+        assert (target / "run.js").read_text() == "authored"
+        assert not (plugin / "hooks.json").exists()
+        return
+    pack("--marketplace", "all")
+    assert (target / "run.js").read_bytes() == source.read_bytes()
+    assert (target / "data.txt").read_text() == "fixture"
+    assert json.loads((target / "package.json").read_text())["type"] in {"module", "commonjs"}
+    assert not (target.parent / "SKILL.md").exists()
+    state = json.loads((tmp_path / ".apm/marketplace-native.json").read_text())
+    owned = state["apm-native-v1"]["./plugins/demo"]
+    for name in ("run.js", "data.txt", "package.json"):
+        assert (
+            owned["skills/demo/scripts/" + name]
+            == hashlib.sha256((target / name).read_bytes()).hexdigest()
+        )
+    first = snapshot(plugin)
+    pack("--marketplace", "all")
+    assert snapshot(plugin) == first
+
+
+def test_keep_root_hook_in_place(plugin):
+    script = plugin / "run.js"
+    script.write_text("throw new Error('not executed');\n")
+    (plugin / ".apm/hooks/demo.json").write_text(
+        '{"hooks":{"Stop":[{"command":"node ${CLAUDE_PLUGIN_ROOT}/run.js"}]}}'
+    )
+    pack("--marketplace", "all")
+    assert script.read_text() == "throw new Error('not executed');\n"
+    assert not (plugin / "package.json").exists()
