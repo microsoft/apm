@@ -315,7 +315,9 @@ def test_only_an_absent_copy_starts_codex_repair(tmp_path, monkeypatch, state):
             "plugins": {f"{record.name}@{marketplace}": {"enabled": False}},
         },
     )
-    monkeypatch.setattr(CodexNativeClient, "for_scope", Mock(return_value=client))
+    client_type = Mock(spec=CodexNativeClient)
+    client_type.for_scope.return_value = client
+    monkeypatch.setattr(registrar, "CodexNativeClient", client_type)
     repair = Mock(wraps=registrar.repair_generation)
     monkeypatch.setattr(registrar, "repair_generation", repair)
 
