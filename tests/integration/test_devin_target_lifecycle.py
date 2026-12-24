@@ -429,6 +429,7 @@ def test_windsurf_with_devin_hooks_v1_json_only_stays_byte_equal_to_windsurf_onl
         if with_hooks_v1:
             (proj / ".devin").mkdir()
             (proj / ".devin" / "hooks.v1.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+            (proj / ".devin" / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
         (proj / "apm.yml").write_text(
             yaml.safe_dump(
                 {

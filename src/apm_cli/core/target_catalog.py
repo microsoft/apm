@@ -30,6 +30,9 @@ class TargetDetection:
     """Entries inside ``detect_root`` that do not by themselves identify this target."""
 
 
+_OS_METADATA_ENTRIES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
+
+
 def dir_matches_detection(directory: Path, detection: TargetDetection) -> bool:
     """Return whether *directory* identifies *detection*'s target."""
     if not directory.is_dir():
@@ -37,7 +40,7 @@ def dir_matches_detection(directory: Path, detection: TargetDetection) -> bool:
     if not detection.non_exclusive_entries:
         return True
     try:
-        entries = {entry.name for entry in directory.iterdir()}
+        entries = {entry.name for entry in directory.iterdir()} - _OS_METADATA_ENTRIES
     except OSError:
         return True
     return not entries or not entries.issubset(detection.non_exclusive_entries)

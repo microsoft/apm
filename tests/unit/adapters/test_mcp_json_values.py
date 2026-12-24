@@ -104,6 +104,38 @@ def test_declared_values_the_harness_can_hold_pass() -> None:
     assert declared_refusal(SPEC, SHELL, "ok_name-1", stdio, info) is None
 
 
+def test_env_prefixed_placeholder_is_limited_to_targets_declaring_it() -> None:
+    """Pi keeps ``${VAR}`` only; targets declaring ``${env:VAR}`` match that spelling too."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.mcp_env_reference import env_reference
+
+    # Pi control: ${env:NAME} is not a Pi placeholder, so $ is escaped and args are not refused
+    # by _refusal's ${VAR} check.
+    pi_spec = KNOWN_TARGETS["pi"].mcp_json
+    pi_row = env_reference("pi", False)
+    encoded, why = encode_mcp_server(
+        pi_spec, pi_row, "ok", {"command": "c", "env": {"K": "${env:TOK}"}}
+    )
+    assert why is None
+    assert encoded["env"]["K"] == "$${env:TOK}"
+    assert (
+        declared_refusal(pi_spec, pi_row, "ok", {"command": "c", "args": ["${env:P}"]}, {}) is None
+    )
+
+    # Devin declares ${env:NAME}: unexpanded fields refuse it, expanded fields keep it.
+    devin_spec = KNOWN_TARGETS["devin"].mcp_json
+    devin_row = env_reference("devin", False)
+    reason = declared_refusal(
+        devin_spec, devin_row, "ok", {"command": "c", "args": ["${env:P}"]}, {}
+    )
+    assert reason and "${env:P}" in reason
+    devin_encoded, devin_why = encode_mcp_server(
+        devin_spec, devin_row, "ok", {"command": "c", "env": {"K": "${env:TOK}"}}
+    )
+    assert devin_why is None
+    assert devin_encoded["env"]["K"] == "${env:TOK}"
+
+
 @pytest.mark.parametrize(
     ("name", "existing", "other"),
     [
