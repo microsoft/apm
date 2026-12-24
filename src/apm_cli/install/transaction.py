@@ -81,14 +81,19 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
             journal.mark_commit(committed)
         journal.discard()
 
+    record = journals.BundleRecord()
     write_seam.listen(seam, journal.after_write)
     try:
-        with journals.local_bundle_deploy_journal(journal, workspace, seam):
+        with journals.local_bundle_deploy_journal(journal, record, seam):
             yield
     except BaseException as error:
         write_seam.stop_listening(seam)
-        # A failure before the lockfile is staged records nothing: put it back (#7290).
-        unrecorded = not journals.deploy_recorded(workspace)
+        # A failure before the bundle's lockfile record is staged records nothing:
+        # put every write back and commit nothing it staged, a scope re-check's
+        # retirement of another bundle's hooks included (#7290, #7294).
+        unrecorded = not record.staged
+        if unrecorded:
+            authority.discard_staged_lockfile_writes()
         commits = authority.commits_on_failure(error)
         journals.bind_bundle_journal(
             journal, settle, abandoned=unrecorded or not commits, announce=unrecorded and commits

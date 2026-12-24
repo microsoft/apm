@@ -29,12 +29,12 @@
     "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_user_bundle_hooks_install_and_uninstall_under_a_copilot_home_outside_home",
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_put_back_only_in_part_keeps_its_pre_command_copies",
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_that_fails_before_its_lockfile_is_staged_is_put_back",
-    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_that_staged_its_lockfile_removal_keeps_its_writes",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_deploy_keeps_its_writes_only_once_its_own_record_is_staged",
     "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_failure_after_its_deploy_puts_the_deployed_files_back",
     "tests/unit/install/test_deploy_snapshot.py::test_a_rollback_restores_only_inside_the_resolved_root",
     "tests/unit/integration/test_hook_containment_root.py::test_a_relocated_root_contains_its_files_however_the_root_is_spelled",
     "tests/unit/integration/test_hook_containment_root.py::test_containment_root_is_an_absolute_claude_root_outside_home_only"
   ],
   "why_missed": "The relocated-root cells (#4772) covered CLAUDE_CONFIG_DIR only: no cell ran a Copilot user-scope bundle install with COPILOT_HOME outside HOME, and no refused bundle install compared every root, folders and links included, before and after (law: a failed command preserves state). The Copilot hook copy never passed its target to the containment owner, so the owner's Claude-only answer went unnoticed.",
-  "negative_control": "With src at edcf0b0b the four trigger cells fail: install -g exits 1 naming the allowed base directory HOME; the default-root and COPILOT_HOME refusals leave home/.agents/skills/hs/SKILL.md; the same layout under COPILOT_HOME exits 1 where ~/.copilot exits 0. The relative COPILOT_HOME cell passes on main and on the fix (control). Dropping 'copilot' from _RELOCATED_HOOK_ROOTS turns the install cells red again, and removing the restore_unrecorded_deploy call turns the refusal cells red again. Treating a staged lockfile removal as unrecorded, or letting the later settle discard copies a partial restore kept, turns the matching component cell red."
+  "negative_control": "With src at edcf0b0b the four trigger cells fail: install -g exits 1 naming the allowed base directory HOME; the default-root and COPILOT_HOME refusals leave home/.agents/skills/hs/SKILL.md; the same layout under COPILOT_HOME exits 1 where ~/.copilot exits 0. The relative COPILOT_HOME cell passes on main and on the fix (control). Dropping 'copilot' from _RELOCATED_HOOK_ROOTS turns the install cells red again, and removing the restore_unrecorded_deploy call turns the refusal cells red again. Treating another owner's staged lockfile as this bundle's record (#7294), or letting the later settle discard copies a partial restore kept, turns the matching component cell red."
 }

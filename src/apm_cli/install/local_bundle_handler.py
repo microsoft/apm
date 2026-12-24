@@ -37,6 +37,7 @@ from .local_bundle_paths import list_dry_run, refused_preview
 from .phases.targets import deploy_with_selected_roots
 from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
+from .transaction_journal import note_bundle_recorded
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -432,6 +433,7 @@ def install_local_bundle(  # noqa: PLR0913
             if not global_:
                 _bootstrap_project_manifest(logger)
             lockfile.write(lockfile_path)
+            note_bundle_recorded()  # a later failure keeps what this lockfile records
             # The lockfile write commits this install; the pending record joins it.
             if bundle_record is not None:
                 bundle_record.commit()

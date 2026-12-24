@@ -10,7 +10,8 @@ CELL: OP=install SRC=local-bundle PRIM={hook, skill, mcp} SCOPE={user, project}
       TGT=every MCP-capable KNOWN_TARGETS value
       FAULT={MCP config path is a folder, MCP stage fails, org-policy refusal
       after the hook write, interrupt before the MCP stage, MCP stage fails
-      on an upgrade over a locked earlier version}
+      on an upgrade over a locked earlier version, MCP stage fails after the
+      scope re-check retired a denied bundle's hooks (#7294)}
 OWNER: install/transaction.py ``_local_bundle_journal`` (the local-bundle deploy
 journal), settled through install/transaction_journal.py ``bind_bundle_journal``.
 
@@ -24,10 +25,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from apm_cli.factory import ClientFactory
 from apm_cli.integration.targets import KNOWN_TARGETS
@@ -48,6 +51,8 @@ _NAME = "nb-hooked"
 _MCP_STAGE = "apm_cli.install.local_bundle_handler:_wire_legacy_bundle_mcp_servers"
 _RESTORED = "Deployed files restored to their previous state."
 _NOT_PUT_BACK = "Could not put"
+_OTHER = "nb-other"
+_AFTER_LOCK_STAGE = "apm_cli.install.local_bundle_handler:report_skill_read_overlap"
 
 
 def _mcp_targets() -> list[str]:
@@ -367,3 +372,121 @@ def test_a_clean_bundle_install_and_its_dry_run_are_unchanged(
     again = world.run()
     assert again.returncode == 0, _evidence(again)
     assert world.state() == after, _evidence(again)
+
+
+def _pack_other(world: _World) -> Path:
+    """Author and pack a second bundle, ``nb-other`` (one skill, one MCP server)."""
+    src = world.isolated.work_root / "src-other"
+    _write(src / ".apm/skills/o/SKILL.md", "---\nname: o\ndescription: other\n---\nO.\n")
+    server = {"name": f"{_OTHER}-mcp", "registry": False, "transport": "stdio"}
+    server |= {"command": "node", "args": ["o.js"]}
+    _write(
+        src / "apm.yml",
+        f"name: {_OTHER}\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        f"dependencies:\n  apm: []\n  mcp:\n    - {json.dumps(server)}\n",
+    )
+    packed = world.runner.run(
+        ("pack", "--format", "claude-plugin", "-o", str(src / "dist")),
+        cwd=src,
+        env=world.env,
+        scenario_id="pack-other",
+    )
+    assert packed.returncode == 0, _evidence(packed)
+    (bundle,) = sorted((src / "dist").iterdir())
+    return bundle
+
+
+def _install_admitted_hooks(world: _World, *, deny: bool) -> Path:
+    """Gate hooks in the manifest, admit ``nb-hooked``'s hooks, then deny them when
+    *deny*; returns the scope's lockfile, which still records the hooks."""
+    manifest = world.home / ".apm/apm.yml" if world.user else world.cwd / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="ascii"))
+    data["executables"] = {"allow": {}}
+    manifest.write_text(yaml.safe_dump(data), encoding="ascii")
+    gated = world.run()
+    found = re.search(r'"(nb-hooked#[^"]+@sha256:[0-9a-f]+)"', gated.stdout + gated.stderr)
+    assert found, _evidence(gated)
+    data["executables"]["allow"][found.group(1)] = {"hooks": True}
+    manifest.write_text(yaml.safe_dump(data), encoding="ascii")
+    admitted = world.run()
+    assert admitted.returncode == 0, _evidence(admitted)
+    if deny:
+        scope = ("-g",) if world.user else ()
+        denied = world.runner.run(
+            ("deny", *scope, found.group(1)), cwd=world.cwd, env=world.env, scenario_id="deny"
+        )
+        assert denied.returncode == 0, _evidence(denied)
+    lock = (world.home / ".apm" if world.user else world.cwd) / "apm.lock.yaml"
+    assert "start.sh" in lock.read_text(encoding="utf-8"), lock.read_text(encoding="utf-8")
+    return lock
+
+
+def _admit(world: _World, manifest_key: str, grant: str) -> None:
+    """Add the exact key the gate printed for *grant* to the scope manifest."""
+    manifest = world.home / ".apm/apm.yml" if world.user else world.cwd / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="ascii"))
+    data["executables"].setdefault("allow", {})[manifest_key] = {grant: True}
+    manifest.write_text(yaml.safe_dump(data), encoding="ascii")
+
+
+def _approve_other_mcp(world: _World) -> None:
+    """Point at ``nb-other`` and admit its MCP server, read from a dry run."""
+    world.use(_pack_other(world))
+    planned = world.run("--dry-run")
+    found = re.search(r'"(nb-other#[^"]+@sha256:[0-9a-f]+)"', planned.stdout + planned.stderr)
+    assert planned.returncode == 0 and found, _evidence(planned)
+    _admit(world, found.group(1), "mcp")
+
+
+# Where ``nb-other``'s install fails, and whether its own lockfile record was staged
+# by then (#7294): only that record commits what the install wrote.
+_STOPS = {
+    "mcp-stage-fails": ({"APM_TEST_FAIL_PHASE": _MCP_STAGE}, False),
+    "lsp-fails-after-mcp": (
+        {"APM_TEST_FAIL_PHASE": "apm_cli.install.local_bundle_handler:_wire_bundle_lsp_servers"},
+        False,
+    ),
+    "mcp-owner-staged-then-raised": (
+        {"APM_TEST_RAISE_PHASE": "apm_cli.install.mcp.integration:run_owned_mcp_integration"},
+        False,
+    ),
+    "after-its-lock-record": ({"APM_TEST_FAIL_PHASE": _AFTER_LOCK_STAGE}, True),
+}
+
+
+@pytest.mark.parametrize("stop", sorted(_STOPS))
+@pytest.mark.parametrize("deny", [True, False], ids=["retired", "control-not-denied"])
+@pytest.mark.parametrize("user", [True, False], ids=["user", "project"])
+def test_a_failed_bundle_install_keeps_only_what_its_own_lock_record_commits(
+    tmp_path: Path, apm_binary_path: Path, user: bool, deny: bool, stop: str
+) -> None:
+    """#7294: ``nb-hooked``'s hooks were admitted (then denied, so installing another
+    bundle re-checks the scope and retires them); ``nb-other``, MCP admitted, fails.
+    Before its own lockfile record is staged nothing is recorded: the retirement,
+    the MCP writes and the services the MCP owner staged go back, and the scope's
+    files, lock and receipts are byte-same. After it, the install commits."""
+    seams, recorded = _STOPS[stop]
+    world = _World(tmp_path, apm_binary_path, "copilot", user=user)
+    lock = _install_admitted_hooks(world, deny=deny)
+    _approve_other_mcp(world)
+    locked = lock.read_bytes()
+    before = world.state()
+
+    stopped = world.faulted(**seams)
+
+    said = stopped.stdout + stopped.stderr
+    assert stopped.returncode == 1, _evidence(stopped)
+    assert "injected failure" in stopped.stderr, _evidence(stopped)
+    assert "Traceback" not in said, _evidence(stopped)
+    assert _NOT_PUT_BACK not in said, _evidence(stopped)
+    if not recorded:
+        assert _RESTORED in said, _evidence(stopped)
+        assert lock.read_bytes() == locked, _evidence(stopped)
+        assert world.state() == before, _evidence(stopped)
+        return
+    assert _RESTORED not in said, _evidence(stopped)
+    record = lock.read_text(encoding="utf-8")
+    assert "skills/o/SKILL.md" in record and f"{_OTHER}-mcp" in record, record
+    assert ("start.sh" in record) is not deny, record
+    claimed = _claimed_files(world.home)
+    assert all(path.exists() for path in claimed), claimed
