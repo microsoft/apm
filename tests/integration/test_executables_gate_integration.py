@@ -953,6 +953,59 @@ class TestApproveDenyCommandsIntegration:
         assert ("apm.lock.yaml is missing" in result.output) is unread, result.output
         assert ("All packages with executables are approved" in result.output) is not unread
 
+    @pytest.mark.parametrize(
+        ("folder", "files", "listed"),
+        [
+            ("acme/hooky", _HOOKS_ONLY, "acme/hooky: 1 hook(s)"),
+            ("acme/mono/sub", _HOOKS_ONLY, "acme/mono/sub: 1 hook(s)"),
+            ("org/project/hooky", _HOOKS_ONLY, "org/project/hooky: 1 hook(s)"),
+            ("org/project/mono/a/b/c/d", _HOOKS_ONLY, "org/project/mono/a/b/c/d: 1 hook(s)"),
+            ("acme/hooky/skills/s", _SKILL_WITH_HOOKS, "acme/hooky/skills/s: 1 hook(s)"),
+            ("_local/hooky", _HOOKS_ONLY, "hooky: 1 hook(s)"),
+            ("_local/hooky/skills/s", _SKILL_WITH_HOOKS, "hooky: 1 hook(s)"),
+            ("_local/0123456789ab/hooky", _HOOKS_ONLY, "_local/0123456789ab/hooky: 1 hook(s)"),
+        ],
+        ids=[
+            "owner-repo",
+            "owner-repo-sub",
+            "azure-devops",
+            "azure-devops-deep-sub",
+            "nested-skill",
+            "local",
+            "local-nested-skill",
+            "local-declared-by-local",
+        ],
+    )
+    @pytest.mark.parametrize("neighbour", [None, "acme/.apm"], ids=["alone", "dot-apm-repo"])
+    def test_pending_without_lockfile_lists_each_install_layout(
+        self,
+        tmp_path: Path,
+        monkeypatch,
+        folder: str,
+        files: dict[str, str],
+        listed: str,
+        neighbour: str | None,
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd
+
+        (tmp_path / "apm.yml").write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        tree = {f"{folder}/{name}": text for name, text in files.items()}
+        if neighbour:
+            tree[f"{neighbour}/apm.yml"] = "name: plain\nversion: 1.0.0\n"
+        for name, text in tree.items():
+            path = tmp_path / "apm_modules" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        monkeypatch.chdir(tmp_path)
+
+        result = CliRunner().invoke(approve_cmd, ["--pending"])
+
+        assert result.exit_code == 0, result.output
+        assert f"  {listed}" in result.output.splitlines(), result.output
+        assert "All packages with executables are approved" not in result.output
+
     @pytest.mark.parametrize("args", [["approve", "--all"], ["approve", "acme"], ["deny", "acme"]])
     def test_no_grant_for_an_owner_folder_without_lockfile(
         self, tmp_path: Path, monkeypatch, args: list[str]

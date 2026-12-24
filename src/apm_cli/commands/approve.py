@@ -43,7 +43,7 @@ from ..models.manifest_io import InvalidManifestError
 from ..policy.outcome_routing import resolve_trust_policy
 from ..policy.schema import ApmPolicy
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
-from .approve_unlocked import is_namespace, unlocked_packages_remedy
+from .approve_unlocked import is_namespace, unlocked_packages_remedy, unread_packages
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -730,10 +730,10 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
     effective = _effective_trust_context(manifest, logger=logger)
     ctx = replace(effective, gate_enabled=True)
     bundles = _pending_bundles(manifest, ctx)
-    if remedy := unlocked_packages_remedy(
-        manifest, _install_command(manifest), _unlocked_declaration
-    ):
-        _rich_warning(remedy)
+    if unread := unread_packages(manifest, _unlocked_declaration):
+        _rich_warning(unlocked_packages_remedy(_install_command(manifest)))
+        for line in unread:
+            _rich_echo(f"  {line}", soft_wrap=True)
     elif not pending and not bundles:
         _rich_success("All packages with executables are approved.")
         return
@@ -833,10 +833,8 @@ def _approve_all_pending(
     logger: CommandLogger,
 ) -> None:
     """Approve all installed packages with unapproved or changed executables."""
-    if remedy := unlocked_packages_remedy(
-        manifest, _install_command(manifest), _unlocked_declaration
-    ):
-        _rich_error(remedy)
+    if unread_packages(manifest, _unlocked_declaration):
+        _rich_error(unlocked_packages_remedy(_install_command(manifest)))
         sys.exit(1)
     pending = _pending_declarations(manifest, logger=logger)
     if not pending:
@@ -1233,10 +1231,8 @@ def _report_not_found(
             symbol="error",
         )
         return
-    if remedy := unlocked_packages_remedy(
-        manifest, _install_command(manifest), _unlocked_declaration
-    ):
-        _rich_error(f"{pkg}: {remedy}")
+    if unread_packages(manifest, _unlocked_declaration):
+        _rich_error(f"{pkg}: {unlocked_packages_remedy(_install_command(manifest))}")
         return
     review = approve_command("--pending", user_scope=user_scope)
     _rich_error(f"{_not_found_message(declarations, pkg, user_scope=user_scope)}. Review: {review}")
