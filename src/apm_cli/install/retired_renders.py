@@ -441,7 +441,7 @@ def _earlier_links(
                 with contextlib.suppress(ValueError):
                     written.add(os.path.relpath(source, folder).replace("\\", "/"))
         if parenthesised_only or old not in written:
-            if not _unrewritten_parenthesised(old, _source_texts(named, live, prefixes)):
+            if not _unrewritten_parenthesised(old, _source_texts(named, live)):
                 return None
             parenthesised = True
         if links.setdefault(new, old) != old:
@@ -482,14 +482,18 @@ def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
     return [(root / ".apm" / "skills" / live.parent.name, False)]
 
 
-def _source_texts(named: str, live: Path, prefixes: list[tuple[str, str]]) -> set[str]:
-    """The exact link texts *live*'s source file could have written for *named*.
+def _source_texts(named: str, live: Path) -> set[str]:
+    """The link targets *live*'s actual source file contains, verbatim.
 
     The source folder is rebuilt from the package root inside *named* --
     below ``apm_modules/<owner>/<package>``, or above its last ``.apm`` --
     and from the scope root above *live* (a local primitive), in each case
-    at the layout :func:`_source_folders` derives from *live*. Each spelling
-    of the two ends gives one exact text; nothing is normalized.
+    at the layout :func:`_source_folders` derives from *live*. The source
+    file is that folder's member at *live*'s own name -- for an agent, the
+    ``.agent.md`` source of a deployed ``.md``. Only targets that file
+    actually wrote are returned: a bare-name link resolved through the
+    context registry is claimed as written, and a computed relative path
+    the source never contained is not.
     """
     parts = Path(named).parts
     roots = []
@@ -516,14 +520,14 @@ def _source_texts(named: str, live: Path, prefixes: list[tuple[str, str]]) -> se
     # nothing: a rare false drift is fine; a false claim is not.
     if len(set(real)) != 1:
         return set()
-    texts = set()
-    for folder in real:
-        sources = _spellings(named, prefixes) | _spellings(os.path.realpath(named), prefixes)
-        for source in sources:
-            for spelled in _spellings(str(folder), prefixes):
-                with contextlib.suppress(ValueError):
-                    texts.add(os.path.relpath(source, spelled).replace("\\", "/"))
-    return texts
+    name = live.name
+    if "agents" in live.parts and name.endswith(".md") and not name.endswith(".agent.md"):
+        name = f"{name[:-3]}.agent.md"
+    try:
+        text = (real[0] / name).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return set(_link_target().split(text)[1::2])
 
 
 def _unrewritten_parenthesised(old: str, source_texts: set[str]) -> bool:
@@ -532,11 +536,11 @@ def _unrewritten_parenthesised(old: str, source_texts: set[str]) -> bool:
     Its pattern stopped at the first ``)``, so the truncated path resolved to
     nothing and the source text deployed unchanged. Accept only that exact
     text: balanced parentheses in *old*, and *old* itself among
-    *source_texts*, the texts the source skill could have written for the
-    file today's target names -- the same exact-text rule the HOME-spelling
-    check above applies with ``old in written``, so an extra ``../``
-    pointing at a different file never passes. The locked hash is proved
-    by the caller where it keeps the file.
+    *source_texts*, the link targets the actual source file contains --
+    the same exact-text rule the HOME-spelling check above applies with
+    ``old in written``, so a computed spelling the source never wrote
+    never passes. The locked hash is proved by the caller where it keeps
+    the file.
     """
     return "(" in old and old.count("(") == old.count(")") and old in source_texts
 

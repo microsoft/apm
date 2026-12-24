@@ -376,32 +376,31 @@ def _parenthesised_world(tmp_path, layout: str):
     manual.parent.mkdir(parents=True)
     manual.write_text("# Manual\n", encoding="ascii")
     layouts = {
-        # layout: (source folder, deployed file, link text the source wrote)
+        # layout: (source file, deployed file, link text the source wrote)
         "skill": (
-            package / ".apm" / "skills" / "p-linked",
+            package / ".apm" / "skills" / "p-linked" / "SKILL.md",
             tmp_path / ".agents" / "skills" / "p-linked" / "SKILL.md",
             "../../context/manual(v2).context.md",
         ),
         "agent": (
-            package / ".apm" / "agents",
+            package / ".apm" / "agents" / "p-agent.agent.md",
             tmp_path / ".claude" / "agents" / "p-agent.md",
             "../context/manual(v2).context.md",
         ),
         "nested-skill": (
-            package / ".apm" / "skills" / "p-linked" / "docs",
+            package / ".apm" / "skills" / "p-linked" / "docs" / "guide.md",
             tmp_path / ".agents" / "skills" / "p-linked" / "docs" / "guide.md",
             "../../../context/manual(v2).context.md",
         ),
         "root-skill": (
-            package,
+            package / "SKILL.md",
             tmp_path / ".agents" / "skills" / "p-linked" / "SKILL.md",
             ".apm/context/manual(v2).context.md",
         ),
     }
     source, live, old = layouts[layout]
-    source.mkdir(parents=True, exist_ok=True)
-    if layout == "root-skill":
-        (package / "SKILL.md").write_text("# Root\n", encoding="ascii")
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(f"Read [the manual]({old}).\n", encoding="ascii")
     live.parent.mkdir(parents=True)
     live.write_text("deployed\n", encoding="ascii")
     new = os.path.relpath(manual, live.parent).replace("\\", "/")
@@ -445,6 +444,35 @@ def test_a_resembling_parenthesised_link_is_not_claimed(tmp_path, deployed, mixe
 
     assert not retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "claimed"),
+    [
+        # The source links the manual by bare name, resolved through the
+        # context registry: that exact text is the earlier render.
+        ("manual(v2).context.md", True),
+        # The computed relative path the source never wrote is not claimed,
+        # even though it names the same file.
+        ("../../context/manual(v2).context.md", False),
+    ],
+    ids=["bare-name-claimed", "computed-not-claimed"],
+)
+def test_a_parenthesised_link_is_claimed_only_as_the_source_wrote_it(
+    tmp_path, old, claimed
+) -> None:
+    """#7707 final review: the proof reads the actual source file and claims
+    only a link target verbatim in it, never a computed spelling."""
+    live, rendered, _old = _parenthesised_world(tmp_path, "skill")
+    package = tmp_path / "apm_modules" / "org" / "p-linked"
+    source = package / ".apm" / "skills" / "p-linked" / "SKILL.md"
+    source.write_text("Read [the manual](manual(v2).context.md).\n", encoding="ascii")
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
+
+    assert (
+        retired_renders.trusts_earlier_spelling(rendered, deployed, live, parenthesised_only=True)
+        is claimed
     )
 
 
