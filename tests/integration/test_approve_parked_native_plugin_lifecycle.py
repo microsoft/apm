@@ -300,6 +300,69 @@ def test_codex_bundle_parks_until_the_printed_command_approves_it(
     _assert_codex_stayed_offline(world)
 
 
+def _gate_off(world: _World) -> None:
+    """No ``executables:`` block, no user deny, no org executables policy: the default."""
+    manifest = yaml.safe_load(world.manifest.read_text("utf-8"))
+    manifest.pop("executables")
+    world.manifest.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+
+def _codex_config(world: _World) -> str:
+    config = world.home / ".codex" / "config.toml"
+    return config.read_text("utf-8") if config.is_file() else ""
+
+
+def test_codex_bundle_registers_disabled_without_approval_when_the_gate_is_off(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7600 (docs truth, v1.0.0 behaviour): with the executables gate off (the default),
+    the documented ``install -g <package> --target codex`` registers the bundle with
+    Codex, disabled, with no approval; the gate-on twin above parks it until approved."""
+    world, plugin = _codex_world(tmp_path, apm_binary_path)
+    _gate_off(world)
+
+    installed = world.apm("install", "-g", str(plugin), "--target", "codex")
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert "Parked" not in installed.stdout + installed.stderr, _evidence(installed)
+    config = _codex_config(world)
+    assert 'plugins."p-native-codex@' in config, config
+    assert "enabled = false" in config, config  # registered disabled: the user enables it
+    ledger = json.loads((world.apm_home / ".codex-native" / "ownership.json").read_text("utf-8"))
+    assert str(plugin) in ledger["plugins"], ledger
+    replay = world.apm("install", "-g", "--frozen")
+    assert replay.returncode == 0, _evidence(replay)
+    _assert_codex_stayed_offline(world)
+
+
+def test_a_codex_bundle_with_bin_registers_with_trust_bin_when_the_gate_is_off(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7600: with the gate off, a bundle that ships ``bin/`` is parked by a
+    non-interactive install without ``--trust-bin`` (bin/ is never trusted silently),
+    and the same install with ``--trust-bin`` registers it, disabled, with no approval."""
+    world, plugin = _codex_world(tmp_path, apm_binary_path)
+    _gate_off(world)
+    tool = plugin / "bin" / "p-codex-tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    tool.chmod(0o755)
+
+    parked = world.apm("install", "-g", str(plugin), "--target", "codex")
+
+    assert parked.returncode == 0, _evidence(parked)
+    assert "Parked" in parked.stdout + parked.stderr, _evidence(parked)
+    assert 'plugins."p-native-codex@' not in _codex_config(world), _evidence(parked)
+
+    trusted = world.apm("install", "-g", "--target", "codex", "--trust-bin")
+
+    assert trusted.returncode == 0, _evidence(trusted)
+    assert "Parked" not in trusted.stdout + trusted.stderr, _evidence(trusted)
+    config = _codex_config(world)
+    assert 'plugins."p-native-codex@' in config and "enabled = false" in config, config
+    _assert_codex_stayed_offline(world)
+
+
 def test_parked_codex_bundle_record_survives_and_uninstall_clears_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

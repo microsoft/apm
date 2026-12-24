@@ -579,8 +579,8 @@ class ResolutionStagingSession:
         leftover slot and hash stream, only when leftover backups exist (no
         ``apm_modules`` walk).
         """
-        from apm_cli.deps.carried_license import carried_license_paths
         from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+        from apm_cli.install.nested_packages import locked_hash_exclusions, matches_locked_hash
         from apm_cli.utils.content_hash import compute_package_hash
 
         try:
@@ -592,7 +592,7 @@ class ResolutionStagingSession:
         rows = [dep for dep in lock.dependencies.values() if dep.content_hash]
 
         def digest(dep, folder: Path) -> str:
-            exclude = carried_license_paths(getattr(dep, "carried_licenses", None) or ())
+            exclude = locked_hash_exclusions(dep, lock)
             framed = getattr(dep, "content_hash_framed", True)
             return compute_package_hash(folder, exclude=exclude, framed=framed)
 
@@ -600,22 +600,22 @@ class ResolutionStagingSession:
             if not dep.content_hash or destination.is_symlink() or not destination.is_dir():
                 return False
             try:
-                return digest(dep, destination) == dep.content_hash
+                return matches_locked_hash(destination, dep, lock)
             except Exception:
                 return False  # unreadable: never proven redeployed
 
         def held(slot: Path) -> bool:
             seen: dict[tuple, str] = {}
             for dep in rows:
-                exclude = carried_license_paths(getattr(dep, "carried_licenses", None) or ())
+                exclude = locked_hash_exclusions(dep, lock)
                 stream = (getattr(dep, "content_hash_framed", True), tuple(sorted(exclude)))
                 try:
                     if stream not in seen:
                         seen[stream] = digest(dep, slot)
+                    if matches_locked_hash(slot, dep, lock, digest=seen[stream]):
+                        return True
                 except Exception:
                     return True  # unreadable: never proven obsolete
-                if seen[stream] == dep.content_hash:
-                    return True
             return False
 
         modules = ensure_path_within(self._modules_dir, self._modules_dir)

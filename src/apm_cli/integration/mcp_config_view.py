@@ -1274,12 +1274,20 @@ def _collect_locked_dependencies(
             if not isinstance(manifest, dict):
                 raise ValueError("package manifest must be a mapping")
             # Collecting declarations only reads: never create user config.
-            package = APMPackage.from_mapping(
-                manifest,
-                package_path=manifest_path.parent,
-                source_path=manifest_path.parent,
-                manifest_path=manifest_path,
-                create_config=False,
+            from apm_cli.models.validation import agent_plugin_package
+
+            package = (
+                agent_plugin_package(manifest_path.parent)
+                if dependency.package_type == PackageType.AGENT_PLUGIN.value
+                else None
+            ) or (
+                APMPackage.from_mapping(
+                    manifest,
+                    package_path=manifest_path.parent,
+                    source_path=manifest_path.parent,
+                    manifest_path=manifest_path,
+                    create_config=False,
+                )
             )
             authored_declarations = _authored_mcp_declarations(manifest)
             if (legacy := dependency.legacy_identity_view()) is not None:

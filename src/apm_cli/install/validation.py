@@ -34,13 +34,12 @@ from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog, attemp
 from ..core.auth_outcome import AuthAttemptFailed
 from ..core.tls_trust import tls_failure_guidance
 from ..deps.github_rate_limit import GitHubThrottleError, raise_for_github_throttle
-from ..deps.transport_selection import ado_downloader_options
 from ..models.dependency.host_virtual import (
     dependency_repository_owner,
     repository_owner,
     repository_path_segments,
 )
-from ..utils.console import _rich_echo, _rich_info, _rich_warning
+from ..utils.console import _rich_echo, _rich_info
 from ..utils.git_env import (
     GitUrlRewriteError,
     GitUrlRewriteProbeError,
@@ -164,7 +163,7 @@ def _local_path_failure_reason(dep_ref):
     if not (dep_ref.is_local and dep_ref.local_path):
         return None
     try:
-        read_local_package_source(dep_ref, Path.cwd())
+        read_local_package_source(dep_ref, Path.cwd(), judge_bundle=False)
     except LocalPackageError as exc:
         return str(exc)
     return None
@@ -256,7 +255,7 @@ def _local_path_no_markers_hint(local_dir, logger=None):
 def _validate_local_package(dep_ref, logger) -> bool:
     """Validate local files and directories through the copy path's admission owner."""
     try:
-        read_local_package_source(dep_ref, Path.cwd())
+        read_local_package_source(dep_ref, Path.cwd(), judge_bundle=False)
     except LocalPackageError:
         local = Path(dep_ref.local_path).expanduser()
         if local.is_dir():
@@ -265,114 +264,31 @@ def _validate_local_package(dep_ref, logger) -> bool:
     return True
 
 
-def _validate_virtual_package(
-    dep_ref,
-    auth_resolver,
-    verbose: bool,
-    verbose_log,
-    package: str,
-    logger,
-    transport: dict | None = None,
-) -> bool:
-    """Validate a virtual package using ``GitHubPackageDownloader``.
+def _ls_remote_probe(probe_url: str, probe_env: dict[str, str], *, ssh_plan: bool = False):
+    """List *probe_url*'s branches, else its tags.
 
-    Returns True when ``PROXY_REGISTRY_ONLY=1`` (proxy handles the 404 case),
-    or delegates to the downloader's ``validate_virtual_package_exists`` and
-    surfaces a verbose auth context on failure.
+    A repository may advertise only tags (``acme/tools#release``); ``--exit-code``
+    returns 2 when no branch matched, and only then are tags listed. Under an
+    SSH plan (*ssh_plan*: an SSH preference or an explicit ``ssh://``) a timeout
+    or OS error is a failed probe, so the REST API never decides (#7486); any
+    other plan re-raises it, as before.
     """
-    from apm_cli.deps.github_downloader import GitHubPackageDownloader
-    from apm_cli.deps.host_backends import https_api_reference
+    import subprocess
 
-    from ..deps.egress_route import EgressSurface, is_refused
+    from ..utils.git_env import git_remote_refs
 
-    if is_refused(EgressSurface.SOURCE_PROBE):
-        # PROXY_REGISTRY_ONLY=1: skip virtual package validation probe.
-        # The download step will surface a proxy 404 if the package is absent.
-        if logger:
-            logger.info(
-                "Skipping virtual package validation for"
-                f" {dep_ref.host or 'remote'}: proxy-only mode is active"
+    try:
+        result = git_remote_refs(
+            probe_url, timeout=30, env=probe_env, options=("--heads", "--exit-code")
+        )
+        if result.returncode == 2:
+            result = git_remote_refs(
+                probe_url, timeout=30, env=probe_env, options=("--tags", "--exit-code")
             )
-        return True
-
-    host = dep_ref.host or default_host()
-    org = dependency_repository_owner(dep_ref)
-    if verbose_log:
-        if (
-            auth_resolver.uses_public_github_anonymous_first(
-                host,
-                port=dep_ref.https_port,
-                host_type=dep_ref.host_type,
-            )
-            is True
-        ):
-            verbose_log(
-                f"Auth deferred: host={host}, org={org} -- "
-                "anonymous probe before credential resolution"
-            )
-        else:
-            ctx = auth_resolver.resolve_for_dep(https_api_reference(dep_ref))
-            verbose_log(
-                f"Auth resolved: host={host}, org={org}, source={ctx.source}, type={ctx.token_type}"
-            )
-    virtual_downloader = GitHubPackageDownloader(auth_resolver=auth_resolver, **(transport or {}))
-
-    def _warn(msg: str) -> None:
-        # Round-4 panel fix (cli-logging + devx-ux converge):
-        #   * Yellow warnings MUST reach the user in BOTH
-        #     verbose and non-verbose modes -- the git-fallback
-        #     signal is security-relevant (a scoped PAT may
-        #     have correctly rejected the package on the API
-        #     surface and the broader git-credential chain
-        #     accepted it). Operators must see this in default
-        #     CI logs.
-        #   * Strip the "Run with --verbose for details."
-        #     suffix only when --verbose is already set; the
-        #     suffix is meaningful only when it tells the user
-        #     a follow-up is available.
-        #   * Fall back to ``_rich_warning`` when ``logger`` is
-        #     None so production callers without a
-        #     CommandLogger still emit the yellow signal --
-        #     comments are not enforcement.
-        display = msg
-        verbose_suffix = " Run with --verbose for details."
-        if verbose and msg.endswith(verbose_suffix):
-            display = msg[: -len(verbose_suffix)]
-        if logger:
-            logger.warning(display)
-        else:
-            _rich_warning(display)
-
-    result = virtual_downloader.validate_virtual_package_exists(
-        dep_ref,
-        verbose_callback=verbose_log,
-        warn_callback=_warn,
-    )
-    public_github = auth_resolver.uses_public_github_anonymous_first(
-        host,
-        port=dep_ref.https_port,
-        host_type=dep_ref.host_type,
-    )
-    auth_was_resolved = auth_resolver.has_cached_resolution(
-        host,
-        org,
-        port=dep_ref.https_port,
-        host_type=dep_ref.host_type,
-        path=dep_ref.repo_url,
-    )
-    if not result and verbose_log and (public_github is not True or auth_was_resolved):
-        try:
-            err_ctx = auth_resolver.build_error_context(
-                host,
-                f"accessing {package}",
-                org=org,
-                port=dep_ref.https_port,
-                dep_url=dep_ref.repo_url,
-            )
-            for line in err_ctx.splitlines():
-                verbose_log(line)
-        except Exception:
-            pass
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        if not ssh_plan:
+            raise
+        return subprocess.CompletedProcess(["git", "ls-remote"], 128, "", f"git ls-remote: {exc}")
     return result
 
 
@@ -406,6 +322,7 @@ def _validate_ado_git_package(
         initial_transport_scheme,
         is_fallback_allowed,
         protocol_pref_from_env,
+        ssh_only_plan,
     )
     from apm_cli.utils.github_host import is_azure_devops_hostname, is_github_hostname
 
@@ -454,7 +371,17 @@ def _validate_ado_git_package(
         use_ssh=candidate_uses_ssh,
         dep_ref=dep_ref,
     )
-    dep_ctx = None if is_generic else auth_resolver.resolve_for_dep(dep_ref)
+    # A strict SSH plan has no HTTPS attempt: on a GitHub-family host it resolves no
+    # credential, so no credential helper runs before the SSH probe (as the clone).
+    anonymous_plan = ado_downloader._transport_selector.select(
+        dep_ref=dep_ref,
+        cli_pref=resolved_pref,
+        allow_fallback=resolved_fallback,
+        has_token=False,
+        candidate_url=candidate_url,
+    )
+    ssh_only = not is_generic and ssh_only_plan(dep_ref, anonymous_plan)
+    dep_ctx = None if is_generic or ssh_only else auth_resolver.resolve_for_dep(dep_ref)
     transport_plan = ado_downloader._transport_selector.select(
         dep_ref=dep_ref,
         cli_pref=resolved_pref,
@@ -488,6 +415,13 @@ def _validate_ado_git_package(
                 port=dep_ref.port,
                 host_type=dep_ref.host_type,
             )
+        if attempt_ctx is None and ssh_only:
+            from ..utils.git_env import clear_git_platform_token_env
+
+            probe_env = ado_downloader._build_noninteractive_git_env()
+            clear_git_platform_token_env(probe_env, remove=True)
+            attempts.append((attempt, probe_url, probe_env))
+            continue
         if attempt_ctx is None:
             raise RuntimeError("Git validation could not resolve host authentication policy")
         probe_env = attempt_git_env(auth_resolver, attempt, attempt_ctx, policy_url)
@@ -533,14 +467,7 @@ def _validate_ado_git_package(
         final_url = None
         final_env = None
         for attempt, probe_url, probe_env in probe_attempts:
-            from ..utils.git_env import git_remote_refs
-
-            run_result = git_remote_refs(
-                probe_url,
-                timeout=30,
-                env=probe_env,
-                options=("--heads", "--exit-code"),
-            )
+            run_result = _ls_remote_probe(probe_url, probe_env, ssh_plan=candidate_uses_ssh)
             final_attempt = attempt
             final_url = probe_url
             final_env = probe_env
@@ -881,9 +808,10 @@ def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
     A virtual subdirectory on a non-GitHub, non-ADO host validates its clone
     root with git rather than the virtual downloader, so SSH/credential-helper
     flows are preserved. The same applies on a GitHub host when the initial
-    transport is SSH (e.g. an SSH-registered marketplace, #3164), and on Azure
-    DevOps Services when SSH is selected (#7307): the downloader probes are
-    HTTPS-only, while the download step uses SSH.
+    transport is SSH (an SSH-registered marketplace, #3164, or an SSH
+    preference: ``--ssh``, ``APM_GIT_PROTOCOL=ssh`` or ``prefer-ssh``, #7469),
+    and on Azure DevOps Services when SSH is selected (#7307): the downloader
+    probes are HTTPS-only, while the download step uses SSH.
     """
     from apm_cli.deps.transport_selection import ado_services_ssh, initial_transport_scheme
     from apm_cli.utils.github_host import is_github_hostname
@@ -896,11 +824,26 @@ def _uses_clone_root_probe(dep_ref, protocol_pref=None) -> bool:
             or (
                 (
                     not is_github_hostname(dep_ref.host or default_host())
-                    or initial_transport_scheme(dep_ref) == "ssh"
+                    or initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
                 )
                 and not dep_ref.is_azure_devops()
             )
         )
+    )
+
+
+def _github_repository_over_ssh(dep_ref, protocol_pref=None) -> bool:
+    """A github.com repository validated with ``git ls-remote`` over SSH (#7486).
+
+    The REST API cannot see a private repository through an SSH key, so its
+    answer never decides whether the repository exists.
+    """
+    from apm_cli.deps.transport_selection import initial_transport_scheme
+
+    return (
+        not dep_ref.is_virtual
+        and (dep_ref.host or default_host()) == "github.com"
+        and initial_transport_scheme(dep_ref, protocol_pref) == "ssh"
     )
 
 
@@ -955,17 +898,28 @@ def _validate_package_exists(
         # to SSH. Those validate the clone root with git, preserving
         # SSH/credential-helper flows.
         if dep_ref.is_virtual and not virtual_subdir_repo_probe:
-            transport = ado_downloader_options(dep_ref, protocol_pref, allow_protocol_fallback)
+            # Imported on use: install's import budget (test_cli_lazy_dispatch).
+            from .virtual_validation import _validate_virtual_package
+
             return _validate_virtual_package(
-                dep_ref, auth_resolver, verbose, verbose_log, package, logger, transport
+                dep_ref,
+                auth_resolver,
+                verbose,
+                verbose_log,
+                package,
+                logger,
+                protocol_pref=protocol_pref,
+                allow_fallback=allow_protocol_fallback,
             )
 
-        # For Azure DevOps or GitHub Enterprise (non-github.com hosts),
-        # use git ls-remote which handles authentication properly.
+        # For Azure DevOps or GitHub Enterprise (non-github.com hosts), and a
+        # github.com repository reached over SSH, use git ls-remote, which
+        # handles authentication properly.
         if (
             virtual_subdir_repo_probe
             or dep_ref.is_azure_devops()
             or (dep_ref.host and dep_ref.host != "github.com")
+            or _github_repository_over_ssh(dep_ref, protocol_pref)
         ):
             return _validate_ado_git_package(
                 dep_ref,

@@ -21,6 +21,8 @@ from apm_cli.core.remediation import (
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ...core.target_detection import CompileTargetType
     from ...integration.targets import TargetProfile
 
@@ -708,7 +710,7 @@ def _pre_compile_then_validate(
     """
     if run and source_root is not None:
         _fire_pre_compile(logger, verbose, source_root)
-        _validate_project(logger, False, source_root, allow_empty=clean)
+        _validate_project(logger, source_root, allow_empty=clean)
     _enforce_dependency_policy(logger, [source_root or Path.cwd(), Path.cwd()])
     from .target_policy import recheck_target_policy
 
@@ -716,20 +718,35 @@ def _pre_compile_then_validate(
         sys.exit(1)  # compilation.target, judged again right before this render (#7468)
 
 
+def _pre_compile_would_run(logger: CommandLogger, verbose: bool, source_root: Path) -> bool:
+    """Whether the real compile would run a pre-compile script here: one the trust
+    owner admits (trusted, not policy-suppressed); a dry run fires none (#7428)."""
+    from ...core.lifecycle_scripts import build_runner_from_context
+
+    if not manifest_file(source_root).exists():
+        return False
+    runner = build_runner_from_context(
+        logger=logger, verbose=verbose, project_root=str(source_root), events=("pre-compile",)
+    )
+    return bool(runner.scripts_for_event("pre-compile"))
+
+
 def _validate_project(
     logger: CommandLogger,
-    dry_run: bool,
     source_root: Path,
     *,
     allow_empty: bool = False,
+    previewed_scripts: Callable[[], bool] | None = None,
 ) -> None:
     """Check APM project exists and has content.
 
-    Calls ``sys.exit(1)`` on fatal errors.  In dry-run mode the function
-    emits diagnostic messages but does *not* exit so callers can test the
-    full compile path even without real content.  ``allow_empty`` lets
+    Calls ``sys.exit(1)`` on fatal errors, under ``--dry-run`` too: a preview
+    exits as the real compile would.  ``allow_empty`` lets
     ``compile --clean`` reach the compiler's APM-owned orphan cleanup;
     callers must keep validation and watch modes on the content-required path.
+    *previewed_scripts* (a dry run of a compile that would fire pre-compile) says
+    whether a trusted script would run first: then the content may come from it,
+    so the preview prints that once and does not fail where the compile succeeds.
     """
     from ...compilation.constitution import find_constitution
     from ...core.scope import InstallScope, get_modules_dir
@@ -756,6 +773,12 @@ def _validate_project(
     if not apm_modules_exists and not local_apm_has_content and not constitution_exists:
         if allow_empty:
             return
+        if previewed_scripts is not None and previewed_scripts():
+            logger.info(
+                "No APM content yet: a trusted pre-compile script may generate it when "
+                "compile runs (a dry run runs no scripts)."
+            )
+            return
 
         # Check if .apm directories exist but are empty
         has_empty_apm = (
@@ -781,8 +804,7 @@ def _validate_project(
             )
             logger.progress(" To find local packages you can declare: apm init --discover")
 
-        if not dry_run:  # Don't exit on dry-run to allow testing
-            sys.exit(1)
+        sys.exit(1)
 
 
 def _rendered_dependencies(root: Path, *, user_scope: bool) -> list[tuple[str, Any]]:
@@ -1123,15 +1145,18 @@ def _manifest_target(root: Path):
     )
 
 
-def _split_before_scripts(target, source_root: Path | None) -> tuple[str, ...] | None:
-    """The personal harnesses apm.yml selects before the pre-compile scripts run, or
-    ``None`` without a manifest yet (#7520)."""
+def _split_before_scripts(target, source_root: Path | None, logger) -> tuple[str, ...] | None:
+    """The personal harnesses apm.yml selects before the pre-compile scripts run, less
+    those the command's entry policy check withheld, or ``None`` without a manifest yet
+    (#7520): a later recheck that no longer sees one as personal never clears it."""
     from ...compilation.personal_instructions import personal_harnesses
+    from .target_policy import withheld_personal
 
     root = (source_root or Path(".")).resolve()
     if not manifest_file(root).exists():
         return None
-    return personal_harnesses(root, target)
+    withheld = withheld_personal(logger)
+    return tuple(name for name in personal_harnesses(root, target) if name not in withheld)
 
 
 def _team_compile_target(target, root: Path) -> tuple[object, bool]:
@@ -1162,12 +1187,12 @@ def _compile_personal_instructions(
     with_constitution: bool = True,
     prepare=None,
     logger: CommandLogger | None = None,
-    frozen: tuple[str, ...] | None = None,
+    personal_before_scripts: tuple[str, ...] | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
 
     *prepare* runs first under the same lock: the pre-compile scripts and project
-    check, when no team compile ran them (a personal-only ``--target``). *frozen* is the
+    check, when no team compile ran them (a personal-only ``--target``). *personal_before_scripts* is the
     personal harnesses taken before those scripts ran: a script that edits ``targets:``
     does not change them, as on main (#7520); the policy still judges the edited apm.yml
     before this render.
@@ -1196,7 +1221,7 @@ def _compile_personal_instructions(
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
         withheld=withheld_personal(logger),
-        harnesses=frozen,
+        harnesses=personal_before_scripts,
     )
 
 
@@ -1805,6 +1830,9 @@ def compile(  # noqa: PLR0913 -- Click handler
       by matching user rules is removed; edited roots are retained.
     """
     logger = CommandLogger("compile", verbose=verbose, dry_run=dry_run)
+    from ...install.checkout_listing import share_checkout_listing
+
+    share_checkout_listing()  # each git ls-files question asked once per compile (#7446)
 
     if check:
         from .check import refused_with_check, run_check
@@ -1917,9 +1945,14 @@ def compile(  # noqa: PLR0913 -- Click handler
         if not run_scripts:
             _validate_project(
                 logger,
-                dry_run,
                 source_root,
                 allow_empty=clean and not validate and not watch,
+                # The compile this previews fires pre-compile first (#7428).
+                previewed_scripts=(
+                    (lambda: _pre_compile_would_run(logger, verbose, source_root))
+                    if dry_run and not validate and not watch and not root
+                    else None
+                ),
             )
 
         if validate:
@@ -1956,7 +1989,7 @@ def compile(  # noqa: PLR0913 -- Click handler
         # re-enter it), so a concurrent `targets` change cannot land between them.
         with nullcontext() if dry_run else lifecycle_operation():
             team_target, personal_only = _team_compile_target(target, source_root)
-            frozen = _split_before_scripts(target, source_root)
+            personal_before_scripts = _split_before_scripts(target, source_root, logger)
             if not personal_only:
                 _run_compilation(
                     logger,
@@ -1994,7 +2027,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                 with_constitution=with_constitution,
                 prepare=prepare,
                 logger=logger,
-                frozen=frozen,
+                personal_before_scripts=personal_before_scripts,
             )
 
     except ImportError as e:
