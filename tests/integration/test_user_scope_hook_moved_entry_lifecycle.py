@@ -32,7 +32,9 @@ Dropping the package names its moved entry even when a kept copy of another
 of its hooks is named too. Two moved entries whose commands print alike are
 counted in one line. A package update keeps the moved entry's record, so a
 later denied install and uninstall still name it; so does an approved install
-that redeploys the package's original entry.
+that redeploys the package's original entry. A copy moved back after a denied
+install retired that redeploy is named and kept, and the uninstall finishes;
+an edited copy there still refuses, and restoring it as printed finishes it.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -990,3 +992,80 @@ def test_an_edited_entry_stays_named_once_after_an_approved_install_redeploys_it
     assert denied.count("PreToolUse/Bash entry") == 1, denied
     assert "it differs from what APM deployed" in denied, denied
     assert "under PostToolUse" not in denied, denied
+
+
+_MOVED_BACK = (
+    "Kept a hook entry in .claude/settings.json in test/hookpkg's former PreToolUse/Bash "
+    "slot (command: echo moved-hook): APM has no record of writing this entry (it may be "
+    "yours), and it can still run. If you do not want it to run, remove it from that file."
+)
+
+
+def _redeployed_then_denied(world: MovedWorld) -> None:
+    """An approved install redeploys the package entry; a denied one then retires it."""
+    rc, out = world.run("install", "-g")
+    assert rc == 0, out
+    assert _COMMAND in json.dumps(world.hooks()[_FROM])  # positive control: redeployed
+    world.deny()
+    rc, out = world.run("install", "-g")
+    assert rc == 0, out
+
+
+def test_a_copy_moved_back_after_a_denied_install_is_named_and_the_uninstall_finishes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The kept record never proves and never blocks: the copy moved back is named, exit 0.
+
+    Its only record is the kept one left after the retire, so APM cannot prove it
+    wrote this copy: the uninstall keeps it, names it once and removes the package.
+    """
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    _redeployed_then_denied(moved)
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    settings["hooks"][_FROM] = [settings["hooks"].pop(_TO)[0]]  # moved back unchanged
+    write(moved.config, json.dumps(settings, indent=2) + "\n")
+
+    rc, out = moved.run("uninstall", "-g", moved.dep)
+
+    assert rc == 0, out
+    assert out.count(_MOVED_BACK) == 1, out
+    assert "Cannot remove" not in out, out
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    assert settings["hooks"] == {_FROM: [entry]}
+    assert settings["theme"] == "dark"
+    assert moved.dep not in moved.declared()
+    assert not moved.sidecar.exists() or "hookpkg" not in moved.sidecar.read_text(encoding="utf-8")
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert not [text for text in _NAMED if text in out], out
+
+
+def test_an_edited_copy_whose_only_record_is_kept_refuses_until_restored_as_printed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: an edited copy still refuses; restored as printed, the uninstall finishes."""
+    world = MovedWorld(tmp_path, apm_binary_path)
+    deployed = world.install()
+    world.edit_in_place()
+    _redeployed_then_denied(world)
+    before = world.config.read_bytes()
+    rc, out = world.run("uninstall", "-g", world.dep)
+    assert rc == 1, out
+    assert world.config.read_bytes() == before
+    assert _REFUSED in out, out
+    printed = _REMEDY.search(out)
+    assert printed, out
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    settings["hooks"][_FROM] = [deployed]  # restored
+    write(world.config, json.dumps(settings, indent=2) + "\n")
+    argv = shlex.split(printed.group(2))
+    assert argv[0] == "apm", argv
+
+    rc, out = world.run(*argv[1:])
+
+    assert rc == 0, out
+    assert "Cannot remove" not in out, out
+    assert world.dep not in world.declared()
+    assert json.loads(world.config.read_text(encoding="utf-8"))["hooks"] == {_FROM: [deployed]}

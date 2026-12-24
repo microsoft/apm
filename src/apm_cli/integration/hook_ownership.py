@@ -1857,13 +1857,16 @@ def _user_entry_notice(entries: list, owner: str, shown: str, removed=()) -> lis
 
 
 def _has_provenance(event: str, entry: dict, sidecar: dict, owner: str) -> bool:
-    """Whether *entry* is an edited copy of one of *owner*'s records in its slot (S27)."""
+    """Whether *entry* is an edited copy of an *owner* record in its slot (S27, not a kept twin)."""
+    from apm_cli.integration.hook_moved_entry import _key, is_kept
     from apm_cli.integration.hook_shared_scope import edited_copy_of
 
     return any(
         edited_copy_of(event, entry, record)
         for record in sidecar.get(event) or ()
-        if _owned_entry(record) and record["_apm_source"] == owner
+        if _owned_entry(record)
+        and record["_apm_source"] == owner
+        and not (is_kept(record) and _key(entry) == _key(record))
     )
 
 
