@@ -305,14 +305,15 @@ def _rich_echo(
     if style is not None:
         color = style
 
+    # A hard-wrapped URL or command no longer opens or runs when copied (#3994, #7519).
+    # Checked before the symbol is added: an indent marks a command only at the line start.
+    soft_wrap = soft_wrap or "://" in message or bool(_COMMAND.search(message))
     if symbol and symbol in STATUS_SYMBOLS:
         symbol_char = STATUS_SYMBOLS[symbol]
         message = f"{symbol_char} {message}"
     message = _mask_resolved(message)
 
     err = err or color == "red" or symbol == "error"
-    # A hard-wrapped URL or command no longer opens or runs when copied (#3994, #7519).
-    soft_wrap = soft_wrap or "://" in message or bool(_COMMAND.search(message))
     console = _get_stderr_console() if err else _get_console()
     if console:
         # Piped or captured output is never hard-wrapped: a wrapped command or
@@ -366,10 +367,16 @@ def _rich_success(message: str, symbol: str = None):  # noqa: RUF013
 EMITTED: list[str] = []
 
 
-def _rich_error(message: str, symbol: str = None, *, err: bool = True):  # noqa: RUF013
+def _rich_error(
+    message: str,
+    symbol: str = None,  # noqa: RUF013
+    *,
+    err: bool = True,
+    soft_wrap: bool = False,
+):
     """Display an error message in red on stderr."""
     EMITTED.append(message)
-    _rich_echo(message, color="red", symbol=symbol, err=err)
+    _rich_echo(message, color="red", symbol=symbol, err=err, soft_wrap=soft_wrap)
 
 
 def _rich_warning(message: str, symbol: str = None, *, err: bool = False):  # noqa: RUF013

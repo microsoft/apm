@@ -94,7 +94,11 @@ class NullCommandLogger:
         self._warned_once.add(message)
         _rich_warning(message, symbol=symbol)
 
-    def error(self, message: str, symbol: str = "error"):
+    def error(self, message: str, symbol: str = "error", *, soft_wrap: bool = False):
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_error(message, symbol=symbol, soft_wrap=True)
+            return
         _rich_error(message, symbol=symbol)
 
     def refusal(self, message: str) -> None:

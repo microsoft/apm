@@ -646,33 +646,48 @@ def test_info_never_splits_a_url(monkeypatch, capsys):
     assert url in out
 
 
-def _render_on_narrow_terminal(helper: str, message: str) -> str:
-    import io
-
-    import apm_cli.utils.console as mod
-
-    buffer = io.StringIO()
-    console = mod.new_console(file=buffer, width=40, force_terminal=True, color_system=None)
-    with (
-        patch.object(mod, "_get_console", return_value=console),
-        patch.object(mod, "_get_stderr_console", return_value=console),
-    ):
-        getattr(mod, helper)(message)
-    return buffer.getvalue()
+@pytest.fixture
+def narrow_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rich treats captured output as a terminal too narrow for the commands below."""
+    monkeypatch.setenv("TTY_COMPATIBLE", "1")
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "40")
 
 
+@pytest.mark.usefixtures("narrow_terminal")
 @pytest.mark.parametrize("helper", ["_rich_error", "_rich_warning", "_rich_info"])
 @pytest.mark.parametrize("program", ["apm approve", "rm -r"])
-def test_narrow_terminal_never_splits_a_printed_command(helper: str, program: str) -> None:
+def test_narrow_terminal_never_splits_a_printed_command(
+    capsys: pytest.CaptureFixture[str], helper: str, program: str
+) -> None:
     """A command with a long path stays on one line, so its copy runs (#7519)."""
+    import apm_cli.utils.console as mod
+
     command = f"{program} /home/dev/projects/acme-platform/packages/review-hooks"
-    out = _render_on_narrow_terminal(helper, f"Not deployed yet: run '{command}' first.")
-    assert command in out
+    getattr(mod, helper)(f"Not deployed yet: run '{command}' first.")
+    assert command in "".join(capsys.readouterr())
 
 
-def test_narrow_terminal_still_wraps_text_that_only_names_a_tool() -> None:
+@pytest.mark.usefixtures("narrow_terminal")
+def test_narrow_terminal_never_splits_an_indented_command(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from apm_cli.utils.console import _rich_info
+
+    command = "git add -- /home/dev/projects/acme-platform/packages/marketplace.json"
+    _rich_info(f"      {command}", symbol="info")
+    assert command in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("narrow_terminal")
+def test_narrow_terminal_still_wraps_text_that_only_names_a_tool(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from apm_cli.utils.console import _rich_info
+
     message = "The .apm folder is tracked, so git shows each file that APM writes there."
-    out = _render_on_narrow_terminal("_rich_info", message)
+    _rich_info(message)
+    out = capsys.readouterr().out
     assert "\n" in out.strip()
     assert " ".join(out.split()) == message
 

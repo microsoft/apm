@@ -208,8 +208,12 @@ class CommandLogger:
         """Keep a warning off stdout when the command writes a structured report."""
         _rich_warning(message, symbol="warning", err=True)
 
-    def error(self, message: str, symbol: str = "error"):
+    def error(self, message: str, symbol: str = "error", *, soft_wrap: bool = False):
         """Log an error."""
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_error(message, symbol=symbol, soft_wrap=True)
+            return
         _rich_error(message, symbol=symbol)
 
     def refusal(self, message: str) -> None:
