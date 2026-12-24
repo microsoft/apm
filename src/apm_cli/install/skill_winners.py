@@ -826,9 +826,9 @@ def kept_folder(integrator, source: Path, destination: Path, ignore, owned) -> N
     from apm_cli.integration.skill_adoption import _rendered_members
 
     integrator._skill_can_complete = False
-    root, walk = integrator._materialization_session.root, integrator.walk_source_tree
+    sess, walk = integrator._materialization_session, integrator.walk_source_tree
     for member in _rendered_members(source, destination, walk_source=walk, ignore=ignore):
-        if member.is_file() and integrator._skill_path_entry(member, root) in owned:
+        if sess and member.is_file() and integrator._skill_path_entry(member, sess.root) in owned:
             integrator._skill_member_skipped(member)
 
 

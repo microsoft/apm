@@ -990,9 +990,8 @@ class SkillIntegrator(BaseIntegrator):
             rewriter = link_rewriter or SkillIntegrator()
             rel_path = rewriter._skill_path_entry(target, materialization_root)
             target_existed = skill_dir_has_content(target)
-            unchanged = target_existed and SkillIntegrator.is_skill_dir_identical_to_source(
-                sub_skill_path, target
-            )
+            ignore = _build_deployable_copy_ignore(skip_bin=skip_bin, source_plan=source_plan)
+            unchanged = target_existed and is_skill_dir_identical_to_source(sub_skill_path, target)
             is_self_overwrite = False
             is_managed = False
             if target_existed:
@@ -1010,6 +1009,8 @@ class SkillIntegrator(BaseIntegrator):
                     and not is_managed
                     and not is_self_overwrite
                     and not unchanged
+                    # A folder holding this install's rendered output is not the user's (#7697).
+                    and not tree_equals_install_output(rewriter, sub_skill_path, target, ignore)
                 ):
                     # A personal writer never overwrites a tracked file, --force or not (F-E).
                     if force and BaseIntegrator.check_collision(
@@ -1017,9 +1018,10 @@ class SkillIntegrator(BaseIntegrator):
                     ):
                         rewriter._skill_can_complete = False
                         continue
-                    # User-authored skill: respect force flag
                     if not force:
-                        rewriter._skill_can_complete = False
+                        _winners.kept_folder(
+                            rewriter, sub_skill_path, target, ignore, managed_files
+                        )
                         if diagnostics is not None:
                             diagnostics.skip(rel_path, package=parent_name)
                         elif logger:
@@ -1043,10 +1045,7 @@ class SkillIntegrator(BaseIntegrator):
                 sub_skill_path,
                 target,
                 materialization_root,
-                ignore=_build_deployable_copy_ignore(
-                    skip_bin=skip_bin,
-                    source_plan=source_plan,
-                ),
+                ignore=ignore,
                 managed_files=managed_files,
                 force=force,
                 diagnostics=diagnostics,
