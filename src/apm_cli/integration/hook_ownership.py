@@ -16,7 +16,7 @@ from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
-from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
+from apm_cli.integration.hook_config_io import named_link, regular_bytes, shown_config_path
 from apm_cli.integration.hook_config_ownership import (
     read_config_past_its_sidecar,
     read_hook_sidecar,
@@ -170,19 +170,6 @@ def foreign_link_refusal(json_path: Path) -> PathTraversalError:
         "The link, its target and the target's directory must be yours; "
         "replace the link with a file you own, then retry."
     )
-
-
-def named_link(path: Path, shown: str) -> str:
-    """*shown*, followed by `` -> <target>`` when *path* is a link (printable ASCII).
-
-    A link refusal names both the link and where it points (#5587, #5578).
-    """
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    try:
-        return printable_ascii_text(f"{shown} -> {os.readlink(path)}")
-    except OSError:
-        return printable_ascii_text(shown)
 
 
 def linked_config_refusal(root: Path, json_path: Path) -> PathTraversalError:
