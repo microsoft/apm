@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -18,7 +19,10 @@ from apm_cli.install.bundle_admission import (
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.utils.yaml_io import dump_yaml
 
-pytestmark = pytest.mark.unit
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-remediation-advice", "P-LAW-outcome.printed_remedy_converges"),
+]
 
 _FRESH_COPY = "Delete this copy and get the bundle again from where you got it"
 
@@ -108,6 +112,21 @@ def test_the_author_is_still_told_to_repack(
     assert "run 'apm pack' to rebuild the bundle from its source" in message
 
 
+@pytest.mark.parametrize("field", ["version", "description"])
+def test_a_consumer_sharing_the_bundle_name_is_not_told_to_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """A project that only shares the bundle's name cannot rebuild it."""
+    stated = {"name": "demo", "version": "1.0.0", "description": "The demo bundle"}
+    bundle = _changed_bundle(tmp_path)
+    (bundle / "plugin.json").write_text(json.dumps(stated), encoding="ascii")
+    _project(tmp_path / "project", "demo", monkeypatch)
+    dump_yaml(stated, Path("apm.yml"))
+    assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
+    dump_yaml({**stated, field: "2.0.0"}, Path("apm.yml"))
+    assert "apm pack" not in _path_refusal(bundle, "../demo")
+
+
 def test_a_declared_bundle_reruns_the_manifest_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -117,3 +136,21 @@ def test_a_declared_bundle_reruns_the_manifest_install(
     assert refusal is not None
     assert f"{_FRESH_COPY}, then run 'apm install' to install" in refusal
     assert "apm pack" not in refusal
+
+
+@pytest.mark.parametrize(
+    ("target", "flag"), [("claude", "claude"), (["claude", "copilot"], "claude,copilot")]
+)
+def test_a_declared_bundle_keeps_the_requested_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str | list[str], flag: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    bundle = _changed_bundle(tmp_path)
+    use_run_policy(lambda: None, target=target)
+    refusal = declared_bundle_refusal(bundle, warn=False)
+    assert refusal is not None
+    assert f"then run 'apm install --target {flag}' to install" in refusal
+    use_run_policy(lambda: None)
+    later_run = declared_bundle_refusal(bundle, warn=False)
+    assert later_run is not None
+    assert "--target" not in later_run

@@ -431,8 +431,13 @@ def _prefetch_policy_refusal(ctx: InstallContext):
     )
 
     state: dict = {}
+    decision = getattr(ctx, "target_decision", None)
     # A declared local bundle meets the path route's integrity decision under this policy.
-    use_run_policy(lambda: enforced_entry_policy(_policy_root(ctx), no_policy=ctx.no_policy))
+    use_run_policy(
+        lambda: enforced_entry_policy(_policy_root(ctx), no_policy=ctx.no_policy),
+        # Only a typed --target: the manifest's or a configured one applies again by itself.
+        target=decision.value if decision is not None and decision.from_flag else None,
+    )
 
     from apm_cli.marketplace.catalog_policy import locked_catalog_denied
 

@@ -502,6 +502,27 @@ def test_approve_grants_the_printed_local_bundle_key(tmp_path: Path, apm_binary_
     assert _run_hook(world, consumer, "Bash") == "v2\n"
 
 
+def _enforce_org_policy(world: MarketplacePackWorld, cwd: Path, *, user: bool = False) -> None:
+    """Govern the scope by a blocking policy that requires hashes, and show it does.
+
+    ``-g`` commands ignore ``APM_POLICY_SOURCE`` and read ``policy-source`` instead.
+    """
+    policy = world.isolated.work_root / "org-policy.yml"
+    write(
+        policy,
+        "name: org-policy\nversion: 1.0.0\nenforcement: block\n"
+        "security:\n  integrity:\n    require_hashes: true\n"
+        "dependencies:\n  deny: ['blocked-org/**']\n",
+    )
+    if user:
+        world.apm(cwd, "config", "set", "policy-source", str(policy))
+    else:
+        world.env = {**world.env, "APM_POLICY_SOURCE": str(policy)}
+    scope = ("-g",) if user else ()
+    denied = world.apm(cwd, "install", *scope, "blocked-org/tool", expect=1)
+    assert "blocked-org/**" in denied.stdout + denied.stderr, denied.stderr
+
+
 def test_tampered_bundle_refusal_names_the_reason_and_remedy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -519,6 +540,7 @@ def test_tampered_bundle_refusal_names_the_reason_and_remedy(
     shutil.copytree(bundle, tampered)
     (tampered / "skills" / "hs" / "SKILL.md").write_text("# altered\n", encoding="utf-8")
     consumer = world.consumer("tamper-consumer", targets=("claude",))
+    _enforce_org_policy(world, consumer)
     before = tree_bytes(consumer)
 
     result = world.apm(consumer, "install", argument, expect=1)
@@ -559,6 +581,7 @@ def test_a_tampered_bundle_at_user_scope_converges_by_the_printed_steps(
     write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
     cwd = world.isolated.work_root
     deployed = home / ".claude" / "skills" / "hs" / "SKILL.md"
+    _enforce_org_policy(world, cwd, user=True)
 
     refused = world.apm(cwd, "install", "-g", tampered.as_posix(), expect=1)
     stderr = " ".join(refused.stderr.split())
@@ -573,6 +596,36 @@ def test_a_tampered_bundle_at_user_scope_converges_by_the_printed_steps(
     world.apm(cwd, *shlex.split(printed.group(1))[1:])
     assert deployed.read_bytes() == (bundle / "skills" / "hs" / "SKILL.md").read_bytes()
     world.apm(apm_home, "audit", "--ci")
+
+
+def test_a_tampered_declared_bundle_keeps_the_requested_target(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: the printed command repeats ``--target``, so it adds no other harness."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _skill_bundle(world, tmp_path)
+    consumer = world.consumer("declared-consumer", targets=("claude", "copilot"))
+    declared = consumer / "received"
+    shutil.copytree(bundle, declared)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"] = {"apm": ["./received"]}
+    dump_yaml(manifest, consumer / "apm.yml")
+    skill = next(bundle.glob("skills/*/SKILL.md")).relative_to(bundle)
+    packed = (bundle / skill).read_bytes()
+    step = "then run 'apm install --target claude'"
+    _enforce_org_policy(world, consumer)
+
+    (declared / skill).write_text("# altered\n", encoding="utf-8")
+    refused = world.apm(consumer, "install", "--target", "claude", expect=1)
+    assert step in " ".join((refused.stdout + refused.stderr).split()), refused.stderr
+    (declared / skill).write_bytes(packed)
+    world.apm(consumer, "install", "--target", "claude")
+    assert (consumer / ".claude" / skill).read_bytes() == packed
+    assert not (consumer / ".agents" / skill).exists()
+
+    (declared / skill).write_text("# altered\n", encoding="utf-8")
+    frozen = world.apm(consumer, "install", "--frozen", "--target", "claude", expect=1)
+    assert step in " ".join((frozen.stdout + frozen.stderr).split()), frozen.stderr
 
 
 # -- the bundle's hook sidecar is in the config file records (#5039) -------------------

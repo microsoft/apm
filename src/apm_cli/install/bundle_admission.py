@@ -554,20 +554,26 @@ def _changed_bundle_step(
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
 
-    if bundle_arg is None:
-        return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
-    if _is_bundle_source(Path.cwd(), bundle_info.package_id):
-        return BUNDLE_INTEGRITY_FAILED.sentence()
-    # Forward slashes work on every platform and need no quoting of their own.
-    words = shlex.quote(bundle_arg.replace(os.sep, "/"))
+    words: list[str] = []
+    if bundle_arg is not None:
+        if _is_bundle_source(Path.cwd(), bundle_info):
+            return BUNDLE_INTEGRITY_FAILED.sentence()
+        # Forward slashes work on every platform and need no quoting of their own.
+        words.append(shlex.quote(bundle_arg.replace(os.sep, "/")))
     if target:
         names = target if isinstance(target, str) else ",".join(target)
-        words += f" --target {shlex.quote(names)}"
-    return BUNDLE_COPY_CHANGED.bind(bundle=words).sentence()
+        words += ["--target", shlex.quote(names)]
+    if not words:
+        return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
+    return BUNDLE_COPY_CHANGED.bind(bundle=" ".join(words)).sentence()
 
 
-def _is_bundle_source(directory: Path, package_id: str) -> bool:
-    """Whether *directory* is the project a bundle named *package_id* is packed from."""
+def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
+    """Whether *directory* is the project the bundle is packed from.
+
+    A consumer's project can share the bundle's name, so the version and description
+    the bundle states must be the project's too.
+    """
     from ..core.scope import manifest_file
     from ..utils.yaml_io import load_yaml
 
@@ -575,7 +581,14 @@ def _is_bundle_source(directory: Path, package_id: str) -> bool:
         manifest = load_yaml(manifest_file(directory))
     except (OSError, ValueError, yaml.YAMLError):
         return False
-    return isinstance(manifest, dict) and manifest.get("name") == package_id
+    if not isinstance(manifest, dict) or manifest.get("name") != bundle_info.package_id:
+        return False
+    stated = bundle_info.plugin_json
+    return all(
+        str(manifest.get(field)) == str(stated[field])
+        for field in ("version", "description")
+        if stated.get(field)
+    )
 
 
 def bundle_integrity_outcome(
@@ -586,8 +599,8 @@ def bundle_integrity_outcome(
     target: str | Sequence[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """``(refusal, warning)`` of a plugin bundle's integrity check: one decision for
-    every route a bundle is installed by (path argument or manifest). *bundle_arg* and
-    *target* are the path route's, and only pick the command the refusal names."""
+    every route a bundle is installed by (path argument or manifest). *bundle_arg* (the
+    path route's) and *target* only pick the command the refusal names."""
     if bundle_info.lockfile is None and require_hashes:
         return (
             "Bundle has no apm.lock.yaml, but org policy requires integrity hashes. "
@@ -617,6 +630,8 @@ def bundle_integrity_outcome(
 
 # The install run's org policy reader, published when resolve starts; none elsewhere.
 _RUN_POLICY: list = []
+# The install run's own ``--target``, for the command a declared bundle's refusal names.
+_RUN_TARGET: list[str | Sequence[str] | None] = [None]
 # One integrity outcome per local bundle directory per run, whichever route judged it.
 _OUTCOMES: dict[str, tuple[str | None, str | None]] = {}
 _WARNED: set[str] = set()
@@ -629,9 +644,10 @@ def mute_bundle_warnings() -> None:
     _MUTED[:] = [True]
 
 
-def use_run_policy(read: Callable[[], Any]) -> None:
-    """Start an install run: publish its org policy reader to the manifest route (read
-    once, lazily) and forget every earlier run's bundle outcome and warning."""
+def use_run_policy(read: Callable[[], Any], *, target: str | Sequence[str] | None = None) -> None:
+    """Start an install run: publish its org policy reader (read once, lazily) and its
+    ``--target`` to the manifest route, and forget every earlier run's bundle outcome
+    and warning."""
     _OUTCOMES.clear()
     _WARNED.clear()
     _MUTED.clear()
@@ -643,6 +659,7 @@ def use_run_policy(read: Callable[[], Any]) -> None:
         return cache[0]
 
     _RUN_POLICY[:] = [once]
+    _RUN_TARGET[:] = [target]
 
 
 def _run_requires_hashes() -> bool:
@@ -656,12 +673,15 @@ def _bundle_key(source: Path) -> str:
     return os.path.abspath(source)
 
 
-def declared_bundle_refusal(source: Path, *, warn: bool = True) -> str | None:
+def declared_bundle_refusal(
+    source: Path, *, warn: bool = True, target: str | Sequence[str] | None = None
+) -> str | None:
     """The refusal of a local bundle a manifest declares, as the path argument gets it.
 
     The directory is classified by :func:`detect_local_bundle`, the path route's
     rule, and judged by :func:`bundle_integrity_outcome` under the run's policy,
     once per directory per run. A warning is printed once per bundle when *warn*.
+    *target* is the ``--target`` of a check that runs before the install run starts.
     """
     key = _bundle_key(source)
     if key not in _OUTCOMES:
@@ -669,7 +689,9 @@ def declared_bundle_refusal(source: Path, *, warn: bool = True) -> str | None:
         _OUTCOMES[key] = (
             (refusal, None)
             if info is None
-            else bundle_integrity_outcome(info, _run_requires_hashes())
+            else bundle_integrity_outcome(
+                info, _run_requires_hashes(), target=target or _RUN_TARGET[0]
+            )
         )
     refusal, warning = _OUTCOMES[key]
     if warning and warn and not _MUTED and key not in _WARNED:

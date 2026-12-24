@@ -109,12 +109,15 @@ def local_content_reasons(
     lockfile: LockFile,
     manifest_deps: list[DependencyReference],
     modules_dir: Path | None = None,
+    *,
+    target: str | list[str] | None = None,
 ) -> list[str]:
     """Name selected local dependencies whose content differs from the lock.
 
     The one local-content verdict that ``install --frozen`` and the ``apm
     audit --ci`` replay apply (#4447). *modules_dir* is the installed image
     (``install --root DIR`` keeps sources in $PWD and the image under DIR).
+    *target* is the install's ``--target``.
     """
     from collections import deque
     from dataclasses import replace
@@ -188,7 +191,7 @@ def local_content_reasons(
                 from apm_cli.install.bundle_admission import declared_bundle_refusal
 
                 # A bundle that fails its own packed manifest is named as install names it.
-                if refusal := declared_bundle_refusal(selected_source, warn=False):
+                if refusal := declared_bundle_refusal(selected_source, warn=False, target=target):
                     first, *rest = refusal.splitlines()
                     reasons.extend((f"  - {first}", *(f"    {line}" for line in rest)))
                     continue

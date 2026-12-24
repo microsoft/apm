@@ -17,7 +17,8 @@
     "tests/integration/test_local_bundle_hooks_lifecycle.py::test_a_tampered_bundle_at_user_scope_converges_by_the_printed_steps",
     "tests/unit/install/test_bundle_integrity_remedy.py::test_a_consumer_is_told_to_get_a_fresh_copy",
     "tests/unit/install/test_bundle_integrity_remedy.py::test_a_declared_bundle_reruns_the_manifest_install",
-    "tests/unit/install/test_bundle_integrity_remedy.py::test_the_author_is_still_told_to_repack"
+    "tests/unit/install/test_bundle_integrity_remedy.py::test_the_author_is_still_told_to_repack",
+    "tests/integration/test_local_bundle_hooks_lifecycle.py::test_a_tampered_declared_bundle_keeps_the_requested_target"
   ],
   "negative_control": "On main 007144dd src the user-scope installed-CLI test fails because the refusal prints 'apm pack' to rebuild the bundle from its source; the project-scope one fails because the catalog has no bundle-copy-changed entry. The refusal itself (exit 1, nothing written) is the same on both, and so is the author's text."
 }
