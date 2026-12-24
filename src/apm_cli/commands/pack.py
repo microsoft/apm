@@ -930,9 +930,10 @@ def _render_bundle_result(
         # project.  Print a copy-pasteable share line so packing creates
         # the social hand-off naturally.
         if pack_result.bundle_path:
-            # A bare 'build/x' would parse as owner/repo; spell it as a path.
+            import shlex
+
             share = Path(pack_result.bundle_path)
-            share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
+            share_arg = shlex.quote(str(share.resolve()))
             # Only the Claude plugin layout installs imperatively (#3994).
             if fmt == BundleFormat.CLAUDE_PLUGIN:
                 logger.info(f"Share with: apm install {share_arg}")

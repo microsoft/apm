@@ -1,3 +1,4 @@
+import shlex
 """`apm pack` bundles carry coherent versions and install as bundles (#3408, #3604, #3649).
 
 Chain: stale authored plugin.json (root + .claude-plugin) -> pack every bundle
@@ -306,12 +307,13 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     producer = _producer(world)
     world.apm(producer, "install", "--no-policy")
     packed = output(world.apm(producer, "pack", "--format", "claude-plugin"))
-    share = re.search(r"Share with: apm install (\S+)$", packed, re.MULTILINE)
+    share = re.search(r"Share with: apm install (.+)$", packed, re.MULTILINE)
     assert share, packed
 
     consumer = world.isolated.work_root / "bare-consumer"
     (consumer / ".claude").mkdir(parents=True)
-    bundle = str(producer / share.group(1))
+    bundle_parts = shlex.split(share.group(1).strip())
+    bundle = bundle_parts[0]
     installed = world.apm(consumer, "install", bundle, "--no-policy")
     assert "Created apm.yml" in output(installed), output(installed)
     assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file()

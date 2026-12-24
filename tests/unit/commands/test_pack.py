@@ -8,6 +8,7 @@ file lists and JSON error emission.
 from __future__ import annotations
 
 import json as _json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -503,8 +504,8 @@ class TestRenderBundleResult:
         logger = _RecordingLogger()
         result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994).
-        assert "Share with: apm install ./build/my-bundle" in logger.infos
+        expected = f"Share with: apm install {shlex.quote(str(Path('build/my-bundle').resolve()))}"
+        assert expected in logger.infos
 
     def test_live_count_names_the_embedded_lockfile(self) -> None:
         """Counts say the bundle also embeds apm.lock.yaml (#3994)."""
@@ -519,7 +520,8 @@ class TestRenderBundleResult:
         result = _pack_result(files=["file.md"], bundle_path="build/my-bundle.zip")
         _render_bundle_result(logger, result, BundleFormat.APM, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
-        assert share.startswith("Share with: apm unpack ./build/my-bundle.zip (deprecated")
+        expected_prefix = f"Share with: apm unpack {shlex.quote(str(Path('build/my-bundle.zip').resolve()))} (deprecated"
+        assert share.startswith(expected_prefix)
         assert not share.startswith("Share with: apm install")
 
     def test_live_agent_plugin_shares_by_declaration(self) -> None:
