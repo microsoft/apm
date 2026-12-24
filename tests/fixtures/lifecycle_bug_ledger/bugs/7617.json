@@ -1,0 +1,11 @@
+{
+  "issue": 7617,
+  "pr": 7706,
+  "fixed_in": "Unreleased",
+  "summary": "With an empty inferred team, apm compile --single-agents could create or replace personal Claude instructions.",
+  "failure_modes": ["routing"],
+  "properties": ["routing.authorized_targets_only"],
+  "regression_tests": ["tests/integration/test_compile_check_e2e.py::test_single_agents_personal_instructions"],
+  "why_missed": "The default AGENTS.md output already prevents a personal Claude write. The empty-team checks did not exercise single-file output elsewhere with an untracked .claude/.",
+  "negative_control": "The team case tracks a .cursor/ marker and checks that CLAUDE.local.md still receives the rule."
+}

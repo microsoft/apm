@@ -138,7 +138,8 @@ class GitAuthEnvBuilder:
         credentials through user helpers on HTTPS/SSH fallbacks; removing
         step 2 would leak them over plaintext HTTP.
         """
-        from ..utils.git_env import git_subprocess_env
+        from ..utils.git_env import clear_git_auth_env, git_subprocess_env
+        from ..utils.git_env_support import drop_git_helper_fence_intent
 
         env = git_subprocess_env(base_git_env)
         env["GIT_TERMINAL_PROMPT"] = "0"
@@ -160,9 +161,8 @@ class GitAuthEnvBuilder:
         if suppress_credential_helpers:
             GitAuthEnvBuilder._apply_credential_suppression_fence(env)
         else:
-            env.pop("GIT_CONFIG_COUNT", None)
-            env.pop("GIT_CONFIG_KEY_0", None)
-            env.pop("GIT_CONFIG_VALUE_0", None)
+            clear_git_auth_env(env, remove_helpers=True, keep_url_rewrites=True)
+            drop_git_helper_fence_intent(env)
 
         return env
 

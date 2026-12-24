@@ -55,7 +55,8 @@ def test_persistent_cache_remote_honors_ssh_pref_for_ado(
 def test_ado_build_validation_attempts_respects_ssh_and_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("ADO_APM_PAT", raising=False)
+    # A synthetic PAT: the resolver never reaches the machine's Azure CLI.
+    monkeypatch.setenv("ADO_APM_PAT", "LifecycleAdoSshUnitPat".ljust(52, "0"))
     monkeypatch.delenv("AZURE_DEVOPS_EXT_PAT", raising=False)
     dep_ref = DependencyReference.parse("dev.azure.com/acmeorg/proj/_git/tools")
 
@@ -260,12 +261,15 @@ def test_ado_server_shorthand_with_ssh_flag_keeps_mains_https_validation(
     assert "git ls-remote over SSH failed" not in reason
 
 
-def test_ado_services_https_port_shorthand_under_ssh_uses_the_default_ssh_port() -> None:
+def test_ado_services_https_port_shorthand_under_ssh_uses_the_default_ssh_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A Services shorthand naming an HTTPS port (``dev.azure.com:8443/...``) under --ssh
     reaches SSH on its default port, as #7304 rules for other hosts; only the HTTPS
     attempt keeps 8443."""
     from apm_cli.deps.cache_remote import cache_remote
 
+    monkeypatch.setenv("ADO_APM_PAT", "LifecycleAdoSshUnitPat".ljust(52, "0"))
     dep_ref = DependencyReference.parse("dev.azure.com:8443/acmeorg/proj/_git/tools")
     assert dep_ref.port == 8443
     dl = GitHubPackageDownloader(
@@ -310,7 +314,7 @@ def test_strict_ssh_failure_names_its_cause_and_no_https() -> None:
     with pytest.raises(AuthenticationError) as raised:
         _ssh_failure(_REFUSED, strict=True)
     assert str(raised.value) == "SSH connection for dev.azure.com failed: connection refused"
-    assert "No HTTPS request was made" in raised.value.diagnostic_context
+    assert "This SSH probe made no HTTPS request." in raised.value.diagnostic_context
 
 
 def test_fallback_plan_ssh_failure_keeps_mains_path() -> None:
@@ -321,3 +325,77 @@ def test_fallback_plan_ssh_failure_keeps_mains_path() -> None:
 def test_strict_ssh_repository_not_found_keeps_the_not_found_path() -> None:
     """TF401019 over SSH is a missing repository, not an SSH connection failure."""
     _ssh_failure(_TF401019, strict=True)
+
+
+@pytest.mark.parametrize(
+    ("spec", "port"),
+    [
+        ("dev.azure.com:8443/acmeorg/proj/_git/tools", None),
+        ("github.com:8443/acme/tools", None),
+        ("gitlab.com/acme/tools", None),
+        ("ssh://git@gitlab.com:2222/acme/tools.git", 2222),
+        ("ssh://git@bitbucket.example.com:7999/project/repo.git", 7999),
+    ],
+)
+def test_ssh_attempt_port_is_the_port_the_ssh_url_builder_uses(spec: str, port: int | None) -> None:
+    """The host-key step scans the port the SSH clone connects to (#7448): Azure DevOps
+    Services uses ssh.dev.azure.com's default port and --ssh drops a shorthand's
+    HTTPS port (#7304); a declared ssh:// port is kept."""
+    from apm_cli.deps.host_backends import ssh_attempt_port
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    assert ssh_attempt_port(DependencyReference.parse(spec)) == port
+
+
+def test_ssh_attempt_port_follows_the_failed_attempt_url_then_the_builder() -> None:
+    """The keyscan port is the one the SSH attempt used: a same-host insteadOf rewrite
+    to another port wins; an scp-like or port-22 URL is the default; Azure DevOps
+    Services never takes a declared port, which its URL builder drops (#7448)."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from apm_cli.deps.host_backends import ssh_attempt_port
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    gitlab = DependencyReference.parse("gitlab.com/acme/tools")
+    rewritten = SimpleNamespace(effective_url="ssh://git@gitlab.com:2222/acme/tools.git")
+    assert ssh_attempt_port(gitlab, rewritten) == 2222
+    assert ssh_attempt_port(gitlab, SimpleNamespace(effective_url="git@gitlab.com:a/t.git")) is None
+    assert ssh_attempt_port(gitlab, SimpleNamespace(requested_url="ssh://git@x:22/a/t")) is None
+    services = DependencyReference.parse("dev.azure.com/acmeorg/proj/_git/tools")
+    assert ssh_attempt_port(replace(services, host="ssh.dev.azure.com", port=2222)) is None
+
+
+def test_a_changed_host_key_names_replacing_the_old_entry_after_verifying() -> None:
+    """A changed key is verified first, then its old entry replaced; on a nondefault
+    port both steps name the [host]:port entry (#7448)."""
+    from apm_cli.utils.github_host import ssh_failure_cause
+
+    changed = (
+        "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed."
+    )
+    cause = ssh_failure_cause(changed, "gitlab.com", 2222)
+    assert cause.startswith("the host key for gitlab.com changed; verify the new key"), cause
+    assert "'ssh-keygen -R \"[gitlab.com]:2222\"', then 'ssh-keyscan -p 2222 gitlab.com'" in cause
+    assert "not trusted" in ssh_failure_cause("Host key verification failed.", "gitlab.com")
+
+
+@pytest.mark.parametrize(
+    ("host", "host_type", "named"),
+    [
+        ("github.com", None, True),
+        ("gitlab.com", None, True),
+        ("dev.azure.com", None, True),
+        ("git.corp.example", "gitlab", True),
+        ("git.corp.example", None, False),
+        ("bitbucket.example.com", None, False),
+        ("", None, False),
+    ],
+)
+def test_the_cause_headline_follows_the_provider_registry(
+    host: str, host_type: str | None, named: bool
+) -> None:
+    """A dependency's type: gitlab names the cause on a self-managed host (#7448)."""
+    from apm_cli.utils.github_host import ssh_failure_names_cause
+
+    assert ssh_failure_names_cause(host, host_type) is named

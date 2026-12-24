@@ -135,6 +135,21 @@ def url_authority(hostname: str, port: int | None = None) -> str:
     return f"{host}:{port}" if port else host
 
 
+def known_hosts_entry(hostname: str, port: int | None = None) -> str:
+    """The name OpenSSH keys an SSH endpoint by in ``~/.ssh/known_hosts``.
+
+    ``host`` on the default port 22 (an IPv6 host unbracketed), ``[host]:port``
+    otherwise. Not a URL authority: ``ssh-keygen -R`` and ``ssh-keyscan`` output
+    use this form.
+    """
+    if not port or port == 22:
+        return url_authority(hostname).strip("[]")
+    # The owner forms host:port; known_hosts brackets the host part.
+    authority = url_authority(hostname, port)
+    name, _, number = authority.rpartition(":")
+    return f"[{name.strip('[]')}]:{number}"
+
+
 GITHUB_URL_HINT = "GITHUB_URL takes an http(s) URL such as https://github.example.com"
 
 

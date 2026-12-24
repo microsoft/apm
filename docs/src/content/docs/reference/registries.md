@@ -252,6 +252,8 @@ dependencies:
 | `alias` | no | Local alias (controls install directory name). |
 | `skills` | no | Names of the skills to install from the package. Omit to install all of them. |
 
+With `path:`, APM downloads the published package and installs only the file or directory you name. The directory must itself be a skill or a package; a folder of loose files such as `.apm/instructions` is refused, and so is a path the package does not hold. A lockfile written by APM 1.0.1 or earlier recorded the whole package, so it keeps installing the whole package until you run `apm update`.
+
 ### Version selectors
 
 Registry-routed entries must include a version selector. Semver selectors
@@ -279,7 +281,7 @@ Registry-routed deps are byte-for-byte reproducible via `resolved_hash`; Git-rou
 | `- git:` object form | Git (always -- explicit override) |
 | `- path:` object form | Local filesystem (unchanged) |
 
-A shorthand entry without any ref (`acme/foo`) is rejected at `apm install` time and at parse time -- a version selector is always required for registry-routed dependencies.
+A shorthand entry without any ref (`acme/foo`) is rejected at `apm install` time and at parse time -- a version selector is always required for registry-routed dependencies. On the command line you can leave it out for a package `apm.yml` already declares: `apm install acme/foo` and `apm install acme/foo --skill NAME` use the declared version and source.
 
 :::caution[Behavior change -- not a warning at install time]
 There is no one-time migration prompt. Existing Git shorthand deps begin routing to the registry as soon as a default is configured. Plan the audit before enabling the default; see [Pitfalls -- default registry rerouting](#default-registry-silently-reroutes-git-shorthand) and [Migration paths](../../getting-started/coming-from/).

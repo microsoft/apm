@@ -86,7 +86,12 @@ def _warn_once(logger: CommandLogger, message: str) -> None:
 
 
 def compile_target_policy_allows(
-    logger: CommandLogger, target: str | list[str] | None, root: Path, *, rebuild: bool = False
+    logger: CommandLogger,
+    target: str | list[str] | None,
+    root: Path,
+    *,
+    rebuild: bool = False,
+    single_agents: bool = False,
 ) -> bool:
     """Whether org policy lets this compile write for its targets.
 
@@ -99,7 +104,7 @@ def compile_target_policy_allows(
     violation line alone, and the watcher keeps running.
     """
     if _TARGET_ARGS not in vars(logger):
-        setattr(logger, _TARGET_ARGS, (target,))
+        setattr(logger, _TARGET_ARGS, (target, single_agents))
     setattr(logger, _WITHHELD, ())
     reported = isinstance(getattr(logger, "_apm_compile_policy", None), tuple)
     resolved = compile_policy(logger, root, strict=False)
@@ -136,7 +141,11 @@ def compile_target_policy_allows(
                 "Compile blocked by org policy (compilation target) -- nothing was written."
             )
         return False
-    setattr(logger, _WITHHELD, _withhold_personal(logger, policy, source, selection, root, target))
+    setattr(
+        logger,
+        _WITHHELD,
+        _withhold_personal(logger, policy, source, selection, root, target, single_agents),
+    )
     return True
 
 
@@ -145,7 +154,8 @@ def recheck_target_policy(logger: CommandLogger, root: Path) -> bool:
     render (#7468): pre-compile scripts or a concurrent command may have changed the
     targets since the check at command entry. Prints nothing it already printed."""
     args = getattr(logger, _TARGET_ARGS, None)
-    return compile_target_policy_allows(logger, args[0] if isinstance(args, tuple) else None, root)
+    target, single_agents = args if isinstance(args, tuple) else (None, False)
+    return compile_target_policy_allows(logger, target, root, single_agents=single_agents)
 
 
 def withheld_personal(logger: CommandLogger | None) -> tuple[str, ...]:
@@ -155,7 +165,13 @@ def withheld_personal(logger: CommandLogger | None) -> tuple[str, ...]:
 
 
 def _withhold_personal(
-    logger: CommandLogger, policy: Any, source: str | None, selection: Any, root: Path, target: Any
+    logger: CommandLogger,
+    policy: Any,
+    source: str | None,
+    selection: Any,
+    root: Path,
+    target: Any,
+    single_agents: bool,
 ) -> tuple[str, ...]:
     """The personal harnesses whose personal instruction file the target rule refuses
     beside what this compile renders: ``enforce`` reads the team, ``allow`` the rendered
@@ -168,7 +184,7 @@ def _withhold_personal(
 
     if selection is None or not personal_compile_applies(root):
         return ()
-    names = personal_harnesses(root, target)
+    names = personal_harnesses(root, target, single_agents)
     if not names:
         return ()
     from ...install.overlay_policy import refused_personal, target_rule

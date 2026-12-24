@@ -2,7 +2,7 @@
   "issue": 7356,
   "pr": 7364,
   "fixed_in": "Unreleased",
-  "summary": "apm install <local bundle> whose MCP servers carry the ***REDACTED*** placeholder apm pack 1.0.0 wrote, with a later runtime's MCP write failing (rc 1), left the earlier runtime's config holding the placeholder without the warning that names it: the warning ran only after every write succeeded. It now runs in a finally in install/local_bundle_handler._wire_legacy_bundle_mcp_servers over the servers the write journal recorded, so a partially written install names each written placeholder server exactly once; the success path and #7335 (unwritten or unchanged servers are not named) are unchanged.",
+  "summary": "apm install <local bundle> whose MCP servers carry the ***REDACTED*** placeholder apm pack 1.0.0 wrote, with a later runtime's MCP write failing (rc 1), left the earlier runtime's config holding the placeholder without the warning that names it: the warning ran only after every write succeeded. It now runs in a finally in install/local_bundle_handler._wire_legacy_bundle_mcp_servers over the servers the write journal recorded, so a partially written install names each written placeholder server exactly once; the success path and #7335 (unwritten or unchanged servers are not named) are unchanged. Since #7294 (#7290) the failed install puts that write back, so the failed leg asserts .mcp.json absent and a warning that names the placeholder and what a rerun deploys, not a deploy that stayed.",
   "failure_modes": [
     "outcome"
   ],

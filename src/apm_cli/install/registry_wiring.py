@@ -8,6 +8,7 @@ orchestration only, kept out of ``sources.py`` so that file stays strategy-shape
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -188,3 +189,67 @@ def registry_resolution_for_cached_registry_dep(
             version=dep_locked_chk.version or (dep_ref.reference or ""),
         )
     return None
+
+
+def _holds_locked_content(package_info: Any, locked: Any, lockfile: Any) -> bool:
+    """Whether the files of *package_info* are the ones *locked* records (#7330)."""
+    from apm_cli.deps.carried_license import carried_license_paths
+    from apm_cli.install.nested_packages import matches_locked_hash
+
+    carried = carried_license_paths(package_info.carried_licenses)
+    return matches_locked_hash(package_info.install_path, locked, lockfile, exclude=carried)
+
+
+def replay_locked_package(
+    resolver: Any, dep_ref: Any, target_path: Any, locked: Any, lockfile: Any
+) -> Any:
+    """Fetch the registry version *locked* records, verified against its hashes."""
+    matches = partial(_holds_locked_content, locked=locked, lockfile=lockfile)
+    return resolver.download_from_lockfile(
+        dep_ref,
+        target_path,
+        resolved_url=locked.resolved_url,
+        resolved_hash=locked.resolved_hash,
+        version=locked.version,
+        matches_lock=matches if locked.content_hash else None,
+    )
+
+
+def record_registry_selection(
+    ctx: Any, dep_ref: Any, package_info: Any, *, locked: Any | None = None
+) -> None:
+    """Record what a downloaded ``path:`` selection adds to the install context.
+
+    The inherited licence is not package content, so it is recorded apart from
+    the content hash. *locked* is the row an update re-resolved: when it holds
+    the same version but other content (APM 1.0.1 locked the whole package),
+    the new hash is recorded so the update plan reports a change.
+    """
+    if not dep_ref.is_virtual:
+        return
+    from apm_cli.deps.carried_license import carried_license_paths
+    from apm_cli.install.source_helpers import (
+        locked_version_unchanged,
+        package_digests,
+        record_package_digests,
+    )
+
+    key = dep_ref.get_unique_key()
+    ctx.package_carried_licenses[key] = package_info.carried_licenses
+    version = getattr(package_info.resolved_reference, "ref_name", None)
+    if not locked_version_unchanged(locked, version) or not locked.content_hash:
+        return
+    if not _holds_locked_content(package_info, locked, ctx.existing_lockfile):
+        excluded = carried_license_paths(package_info.carried_licenses)
+        digests = package_digests(ctx, package_info.install_path, excluded)
+        record_package_digests(ctx, key, digests)
+
+
+def replay_registry_selection(
+    ctx: Any, resolver: Any, dep_ref: Any, target_path: Any, locked: Any
+) -> None:
+    """Replay *locked* during resolution and record its ``path:`` selection."""
+    package_info = replay_locked_package(
+        resolver, dep_ref, target_path, locked, ctx.existing_lockfile
+    )
+    record_registry_selection(ctx, dep_ref, package_info)

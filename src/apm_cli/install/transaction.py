@@ -36,8 +36,9 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
     """Journal a local-bundle install's deploy writes like a package install's (#5046).
 
     The journal follows the bundle's lockfile: it names the lockfile once it
-    is on disk and settles; an abandoned command (an interrupt, a refusal, an
-    uncommitted lockfile) puts every journaled path back in process (#7262). Only a
+    is on disk and settles; an abandoned command (an interrupt, a refusal, a
+    failure before its lockfile is staged, an uncommitted lockfile) puts every
+    journaled path back in process (#7262, #7290). Only a
     process killed mid-deploy leaves it for the next install, which replays
     it under the #4863 rules. Wrap the install inside its lockfile writer,
     under the lifecycle lock; a dry run writes nothing and is not journaled.
@@ -80,17 +81,30 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
             journal.mark_commit(committed)
         journal.discard()
 
+    record = journals.BundleRecord()
     write_seam.listen(seam, journal.after_write)
     try:
-        with journals.local_bundle_deploy_journal(journal, workspace, seam):
+        with journals.local_bundle_deploy_journal(journal, record, seam):
             yield
     except BaseException as error:
         write_seam.stop_listening(seam)
-        abandoned = not authority.commits_on_failure(error)
-        journals.bind_bundle_journal(journal, settle, abandoned=abandoned)
+        # A failure before the bundle's lockfile record is staged records nothing:
+        # put every write back and commit nothing it staged, a scope re-check's
+        # retirement of another bundle's hooks included (#7290, #7294).
+        unrecorded = not record.staged
+        if unrecorded:
+            authority.discard_staged_lockfile_writes()
+        commits = authority.commits_on_failure(error)
+        journals.bind_bundle_journal(
+            journal,
+            settle,
+            abandoned=unrecorded or not commits,
+            announce=unrecorded and commits,
+            outcome=record.settle_notes,
+        )
         raise
     write_seam.stop_listening(seam)
-    journals.bind_bundle_journal(journal, settle)
+    journals.bind_bundle_journal(journal, settle, outcome=record.settle_notes)
 
 
 def _committed_lockfile(apm_dir: Path) -> str | None:
@@ -583,6 +597,15 @@ class InstallTransaction:
         journal = self._deploy_journal
         if journal is not None:
             journal.record(path, contents=contents, expected=expected, size=size)
+
+    def wrote(self, path: Path) -> bool | None:
+        """Whether this attempt wrote *path* (``None`` when no deploy journal is open)."""
+        journal = self._deploy_journal
+        if journal is None:
+            return None
+        # The journal's own first-touch index (no file system call): the path, or a folder
+        # holding it, was recorded before this attempt wrote it.
+        return journal._unit_of(Path(os.path.abspath(path))) is not None
 
     def _seal_deploy_write(self, path: Path) -> None:
         """Seal what this attempt just wrote at *path* (#4863)."""
