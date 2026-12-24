@@ -22,6 +22,7 @@ This module owns two decisions:
 from __future__ import annotations
 
 import contextlib
+import os
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -113,6 +114,22 @@ def active_explicit_policy_source() -> str | None:
     """Return the explicit policy source bound to this invocation, if any."""
     with _LOCK:
         return _active_source
+
+
+def printable_explicit_policy_source() -> str | None:
+    """The active ``--policy`` source for a printed command, without its credentials.
+
+    A URL that needs the credential then fails to load, and a named source that fails
+    blocks: the printed command never installs without the policy.
+    """
+    from .discovery_support import _redact_policy_ref
+
+    source = active_explicit_policy_source()
+    if source is None:
+        return None
+    if os.path.isabs(source):  # a local file, made absolute when it was bound
+        return source.replace(os.sep, "/")
+    return _redact_policy_ref(source)
 
 
 @contextlib.contextmanager

@@ -502,6 +502,13 @@ def test_approve_grants_the_printed_local_bundle_key(tmp_path: Path, apm_binary_
     assert _run_hook(world, consumer, "Bash") == "v2\n"
 
 
+def _printed_install(text: str) -> list[str]:
+    """The arguments of the printed install, whichever quote delimits the command."""
+    printed = re.search(r"then run (['\"])apm (install .+?)\1 to install", text)
+    assert printed, text
+    return shlex.split(printed.group(2))
+
+
 def _enforce_org_policy(world: MarketplacePackWorld, cwd: Path, *, user: bool = False) -> None:
     """Govern the scope by a blocking policy that requires hashes, and show it does.
 
@@ -532,6 +539,7 @@ def test_tampered_bundle_refusal_names_the_reason_and_remedy(
     the printed command then installs it.
     """
     from apm_cli.core.remediation import BUNDLE_COPY_CHANGED
+    from apm_cli.install.manifest_journal import shell_words
 
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _, bundle, _ = _packed_bundle(world, tmp_path)
@@ -549,7 +557,7 @@ def test_tampered_bundle_refusal_names_the_reason_and_remedy(
     refusal = (
         "Bundle integrity check failed:",
         "Hash mismatch for skills/hs/SKILL.md",
-        BUNDLE_COPY_CHANGED.bind(bundle=shlex.quote(argument)).sentence(),
+        BUNDLE_COPY_CHANGED.bind(bundle=shell_words([argument])).sentence(),
     )
     for part in refusal:
         assert part in stderr, result.stderr
@@ -561,9 +569,7 @@ def test_tampered_bundle_refusal_names_the_reason_and_remedy(
     # Take the printed steps: a fresh copy in place of this one, then the command as shown.
     shutil.rmtree(tampered)
     shutil.copytree(bundle, tampered)
-    printed = re.search(r"then run '(apm install [^']+)'", stderr)
-    assert printed, result.stderr
-    world.apm(consumer, *shlex.split(printed.group(1))[1:])
+    world.apm(consumer, *_printed_install(stderr))
     assert (consumer / ".claude" / "skills" / "hs" / "SKILL.md").is_file()
     world.apm(consumer, "audit", "--ci")
 
@@ -591,9 +597,9 @@ def test_a_tampered_bundle_at_user_scope_converges_by_the_printed_steps(
 
     shutil.rmtree(tampered)
     shutil.copytree(bundle, tampered)
-    printed = re.search(r"then run '(apm install -g [^']+)'", stderr)
-    assert printed, refused.stderr
-    world.apm(cwd, *shlex.split(printed.group(1))[1:])
+    printed = _printed_install(stderr)
+    assert printed[:2] == ["install", "-g"], refused.stderr
+    world.apm(cwd, *printed)
     assert deployed.read_bytes() == (bundle / "skills" / "hs" / "SKILL.md").read_bytes()
     world.apm(apm_home, "audit", "--ci")
 
@@ -626,6 +632,30 @@ def test_a_tampered_declared_bundle_keeps_the_requested_target(
     (declared / skill).write_text("# altered\n", encoding="utf-8")
     frozen = world.apm(consumer, "install", "--frozen", "--target", "claude", expect=1)
     assert step in " ".join((frozen.stdout + frozen.stderr).split()), frozen.stderr
+
+
+def test_a_tampered_bundle_step_keeps_the_requested_policy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: ``--policy`` lasts one command, so the printed step names it again."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _skill_bundle(world, tmp_path)
+    consumer = world.consumer("policy-consumer", targets=("claude",))
+    received = consumer / "received"
+    shutil.copytree(bundle, received)
+    skill = next(bundle.glob("skills/*/SKILL.md")).relative_to(bundle)
+    (received / skill).write_text("# altered\n", encoding="utf-8")
+    write(consumer / "strict policy.yml", "name: strict\nversion: 1.0.0\nenforcement: block\n")
+
+    refused = world.apm(
+        consumer, "install", "./received", "--policy", "./strict policy.yml", expect=1
+    )
+    printed = _printed_install(" ".join(refused.stderr.split()))
+    assert printed[:3] == ["install", "./received", "--policy"], refused.stderr
+    (received / skill).write_bytes((bundle / skill).read_bytes())
+    installed = world.apm(consumer, *printed)
+    assert "strict policy.yml" in installed.stdout + installed.stderr, installed.stdout
+    assert (consumer / ".claude" / skill).is_file()
 
 
 # -- the bundle's hook sidecar is in the config file records (#5039) -------------------

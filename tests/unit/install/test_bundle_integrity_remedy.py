@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -17,6 +18,8 @@ from apm_cli.install.bundle_admission import (
     use_run_policy,
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
+from apm_cli.install.manifest_journal import shell_words
+from apm_cli.policy.explicit_source import explicit_policy_scope
 from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = [
@@ -25,6 +28,13 @@ pytestmark = [
 ]
 
 _FRESH_COPY = "Delete this copy and get the bundle again from where you got it"
+
+
+def _quoted(argument: str) -> str:
+    """The printed install of *argument* in the quotes this platform's shells read."""
+    if os.name == "nt":
+        return f"'apm install \"{argument}\"'"
+    return f"\"apm install '{argument}'\""
 
 
 @pytest.fixture(autouse=True)
@@ -66,8 +76,8 @@ def _project(root: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     [
         ("./demo", None, "'apm install ./demo'"),
         ("./demo", "claude", "'apm install ./demo --target claude'"),
-        ("./my demo", None, "\"apm install './my demo'\""),
-        ("./{demo}", None, "\"apm install './{demo}'\""),
+        ("./my demo", None, _quoted("./my demo")),
+        ("./{demo}", None, _quoted("./{demo}")),
         ("-demo.zip", None, "'apm install ./-demo.zip'"),
     ],
     ids=["path", "target", "space", "brace", "dash"],
@@ -154,7 +164,8 @@ def test_a_declared_bundle_reruns_the_manifest_install(
 
 
 @pytest.mark.parametrize(
-    ("target", "flag"), [("claude", "claude"), (["claude", "copilot"], "claude,copilot")]
+    ("target", "flag"),
+    [("claude", "claude"), (["claude", "copilot"], shell_words(["claude,copilot"]))],
 )
 def test_a_declared_bundle_keeps_the_requested_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str | list[str], flag: str
@@ -169,3 +180,27 @@ def test_a_declared_bundle_keeps_the_requested_target(
     later_run = declared_bundle_refusal(bundle, warn=False)
     assert later_run is not None
     assert "--target" not in later_run
+
+
+@pytest.mark.parametrize(
+    ("source", "printed"),
+    [
+        ("contoso/policies", "contoso/policies"),
+        ("https://user:secret@example.com/p.yml?sig=secret", "https://example.com/p.yml"),
+    ],
+    ids=["repository", "signed-url"],
+)
+def test_the_requested_policy_is_repeated_without_its_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, printed: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CI", "true")
+    bundle = _changed_bundle(tmp_path)
+    use_run_policy(lambda: None)
+    with explicit_policy_scope(source):
+        declared = declared_bundle_refusal(bundle, warn=False)
+        by_path = _path_refusal(bundle, "./demo")
+    assert declared is not None
+    assert f"'apm install --policy {printed} --no-frozen'" in declared
+    assert f"'apm install ./demo --policy {printed}'" in by_path
+    assert "secret" not in declared + by_path

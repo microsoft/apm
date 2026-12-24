@@ -123,7 +123,7 @@ def _root_command(command: str) -> str:
 
 # ``apm install`` options that take a value: the word after one is not a package.
 _INSTALL_VALUE_OPTIONS = frozenset(
-    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as"}
+    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as", "--policy"}
     | {"--parallel-downloads", "--mcp-version", "--registry"}
 )
 # An install that resolves, or names its frozen mode, is never frozen by CI.

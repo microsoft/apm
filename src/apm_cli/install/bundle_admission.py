@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -551,9 +550,11 @@ def _changed_bundle_step(
     Only the bundle's author can rebuild it, so 'apm pack' is named only when the
     bundle is installed by path from the project it was packed from. Anyone else needs
     a fresh copy, then the same install: of *bundle_arg*, or of the manifest that
-    declares the bundle when it is ``None``.
+    declares the bundle when it is ``None``, under the same ``--target`` and ``--policy``.
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
+    from ..policy.explicit_source import printable_explicit_policy_source
+    from .manifest_journal import shell_words
 
     words: list[str] = []
     if bundle_arg is not None:
@@ -562,13 +563,14 @@ def _changed_bundle_step(
         # Forward slashes work on every platform and need no quoting of their own.
         path = bundle_arg.replace(os.sep, "/")
         # A leading dash would read as an option in the printed command.
-        words.append(shlex.quote(f"./{path}" if path.startswith("-") else path))
+        words.append(f"./{path}" if path.startswith("-") else path)
     if target:
-        names = target if isinstance(target, str) else ",".join(target)
-        words += ["--target", shlex.quote(names)]
+        words += ["--target", target if isinstance(target, str) else ",".join(target)]
+    if policy := printable_explicit_policy_source():
+        words += ["--policy", policy]
     if not words:
         return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
-    return BUNDLE_COPY_CHANGED.bind(bundle=" ".join(words)).sentence()
+    return BUNDLE_COPY_CHANGED.bind(bundle=shell_words(words)).sentence()
 
 
 def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
