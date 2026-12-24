@@ -1145,7 +1145,9 @@ def _manifest_target(root: Path):
     )
 
 
-def _split_before_scripts(target, source_root: Path | None, logger) -> tuple[str, ...] | None:
+def _split_before_scripts(
+    target, source_root: Path | None, logger, single_agents: bool = False
+) -> tuple[str, ...] | None:
     """The personal harnesses apm.yml selects before the pre-compile scripts run, less
     those the command's entry policy check withheld, or ``None`` without a manifest yet
     (#7520): a later recheck that no longer sees one as personal never clears it."""
@@ -1156,7 +1158,8 @@ def _split_before_scripts(target, source_root: Path | None, logger) -> tuple[str
     if not manifest_file(root).exists():
         return None
     withheld = withheld_personal(logger)
-    return tuple(name for name in personal_harnesses(root, target) if name not in withheld)
+    names = personal_harnesses(root, target, single_agents)
+    return tuple(name for name in names if name not in withheld)
 
 
 def _team_compile_target(target, root: Path) -> tuple[object, bool]:
@@ -1187,6 +1190,7 @@ def _compile_personal_instructions(
     with_constitution: bool = True,
     prepare=None,
     logger: CommandLogger | None = None,
+    single_agents: bool = False,
     personal_before_scripts: tuple[str, ...] | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
@@ -1197,7 +1201,10 @@ def _compile_personal_instructions(
     does not change them, as on main (#7520); the policy still judges the edited apm.yml
     before this render.
     """
-    from ...compilation.personal_instructions import compile_personal_instructions
+    from ...compilation.personal_instructions import (
+        compile_personal_instructions,
+        personal_harnesses,
+    )
 
     if prepare is not None:
         prepare()
@@ -1209,6 +1216,9 @@ def _compile_personal_instructions(
     if logger is not None and not recheck_target_policy(logger, root):
         sys.exit(1)  # compilation.target, judged again right before this render (#7468)
     config = CompilationConfig.from_apm_yml(root)
+    harnesses = personal_before_scripts
+    if harnesses is None:
+        harnesses = personal_harnesses(root, target, single_agents)
     compile_personal_instructions(
         root,
         target,
@@ -1221,7 +1231,7 @@ def _compile_personal_instructions(
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
         withheld=withheld_personal(logger),
-        harnesses=personal_before_scripts,
+        harnesses=harnesses,
     )
 
 
@@ -1963,7 +1973,9 @@ def compile(  # noqa: PLR0913 -- Click handler
         _enforce_dependency_policy(logger, [source_root, Path.cwd()])
         from .target_policy import compile_target_policy_allows
 
-        if not compile_target_policy_allows(logger, target, source_root):
+        if not compile_target_policy_allows(
+            logger, target, source_root, single_agents=single_agents
+        ):
             sys.exit(1)  # compilation.target, judged as install judges it (#7438)
 
         if watch:
@@ -1989,7 +2001,9 @@ def compile(  # noqa: PLR0913 -- Click handler
         # re-enter it), so a concurrent `targets` change cannot land between them.
         with nullcontext() if dry_run else lifecycle_operation():
             team_target, personal_only = _team_compile_target(target, source_root)
-            personal_before_scripts = _split_before_scripts(target, source_root, logger)
+            personal_before_scripts = _split_before_scripts(
+                target, source_root, logger, single_agents
+            )
             if not personal_only:
                 _run_compilation(
                     logger,
@@ -2027,6 +2041,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                 with_constitution=with_constitution,
                 prepare=prepare,
                 logger=logger,
+                single_agents=single_agents,
                 personal_before_scripts=personal_before_scripts,
             )
 
