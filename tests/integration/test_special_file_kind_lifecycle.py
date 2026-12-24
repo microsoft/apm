@@ -3,10 +3,10 @@
 PROMISE: P-LAW-filesystem.regular_files_only -- a named pipe or socket where a deployed
 skill file goes, or at a file inside a package's source, is refused before anything is
 written; the refusal names the real kind of file and no raw system error is shown.
-PROMISE: every printed hint runs as printed to its stated outcome -- the one remedy
-(move it aside, then the printed command, with -g at user scope) ends at rc 0.
-PROMISE: on a first install the printed command is the one the user ran, with its package
-and options, so running it installs the package.
+PROMISE: every printed hint reaches its stated outcome -- the one remedy (move it aside,
+then run the same install again, named with -g at user scope) ends at rc 0.
+PROMISE: the refusal never repeats the packages and options the user gave, whose values can
+hold secrets; on a first install, running that same command again installs the package.
 CELL: OP=install PRIM=skill PLACE={deployed SKILL.md, deployed skill folder, package source}
       FTYPE={fifo,socket} SCOPE={project,user} TGT=claude POLICY=enforcement=block
 """
@@ -14,7 +14,6 @@ CELL: OP=install PRIM=skill PLACE={deployed SKILL.md, deployed skill folder, pac
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import shutil
 import socket
@@ -136,7 +135,7 @@ def _refused_then_converges(installed: _Installed, path: Path, kind: str) -> Non
     assert (
         f"Refusing to install: {installed.shown(path)} is not a regular file "
         f"(it is a {_KINDS[kind]}), so it was not read. "
-        f"Move it aside, then run '{printed}' to finish the install."
+        f"Move it aside, then run the same '{printed}' command again to finish the install."
     ) in said, said
     # One remedy, once: no second "fix the cause and retry" after it.
     assert said.count("Move it aside") == 1 and "fix the cause" not in said, said
@@ -202,8 +201,8 @@ def _skill_package(root: Path, name: str) -> None:
     write(root / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: d\n---\nbody\n")
 
 
-@pytest.mark.parametrize("case", ["local", "local-space", "local-user", "remote"])
-def test_a_first_install_prints_the_command_the_user_ran_and_it_installs(
+@pytest.mark.parametrize("case", ["local", "local-space", "local-user"])
+def test_a_refused_first_install_says_to_run_the_same_command_and_it_installs(
     tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
     """The refused install left no apm.yml entry, so a bare 'apm install' installs nothing."""
@@ -214,18 +213,13 @@ def test_a_first_install_prints_the_command_the_user_ran_and_it_installs(
     base = world.isolated.home if user else world.project
     if user:
         world.apm("config", "set", "policy-source", str(policy), cwd=base)
-    if case == "remote":
-        spec = world.publish("p-skill", _skill_package)
-        special = base / ".claude/skills"
-    else:
-        folder = (world.isolated.package_root if user else base) / (
-            "my pkg" if case == "local-space" else "pkg"
-        )
-        _skill_package(folder, "pkg")
-        spec = str(folder) if user else f"./{folder.name}"
-        special = folder / ".apm/skills/s/data.txt"
+    folder = (world.isolated.package_root if user else base) / (
+        "my pkg" if case == "local-space" else "pkg"
+    )
+    _skill_package(folder, "pkg")
+    spec = str(folder) if user else f"./{folder.name}"
+    special = folder / ".apm/skills/s/data.txt"
     world.env["APM_POLICY_SOURCE"] = str(policy)
-    special.parent.mkdir(parents=True, exist_ok=True)
     os.mkfifo(special)
     command = ("install", spec, "--target", "claude", *(("-g",) if user else ()))
     manifest = (world.isolated.config_root if user else base) / "apm.yml"
@@ -236,16 +230,33 @@ def test_a_first_install_prints_the_command_the_user_ran_and_it_installs(
     assert refused.returncode == 1 and "enforcement=block" in said, said
     assert "(it is a named pipe), so it was not read." in said, said
     assert said.isascii() and said.count("Move it aside") == 1, said
-    printed = re.search(r"Move it aside, then run (['\"])(apm .*?)\1 to finish the install", said)
-    assert printed is not None, said
-    assert shlex.split(printed.group(2)) == ["apm", *command], said
+    named = "apm install -g" if user else "apm install"
+    assert f"then run the same '{named}' command again to finish the install." in said, said
     assert not manifest.exists() or spec not in manifest.read_text(encoding="utf-8")
 
     special.rename(world.isolated.work_root / "aside")  # the printed remedy
-    rerun = world.apm(*shlex.split(printed.group(2))[1:], cwd=base, expect=None)
+    rerun = world.apm(*command, cwd=base, expect=None)
     assert rerun.returncode == 0, _said(rerun)
     assert "body" in (base / _SKILL / "SKILL.md").read_text(encoding="utf-8")
     assert spec in manifest.read_text(encoding="utf-8")
+
+
+def test_an_update_refused_by_a_special_file_names_the_install_to_run(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its user ran no install, so the printed command is whole and runs as printed."""
+    installed = _installed(tmp_path, apm_binary_path, "project")
+    source = installed.package / ".apm/skills/s/data.txt"
+    _plant(source, "fifo", monkeypatch)
+
+    refused = installed.world.apm("update", "--yes", cwd=installed.base, expect=None)
+
+    said = _said(refused)
+    assert refused.returncode == 1, said
+    assert "Move it aside, then run 'apm install' to finish the install." in said, said
+    source.rename(installed.world.isolated.work_root / "aside")  # the printed remedy
+    rerun = installed.install("install")
+    assert rerun.returncode == 0, _said(rerun)
 
 
 def test_a_directory_at_a_deployed_skill_file_keeps_its_wording(

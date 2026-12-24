@@ -1,6 +1,6 @@
 # J39 A named pipe where a deployed skill file goes, nightly (#7554, #6277 lane 3).
 # Schema: test_journeys.py. Install refuses without reading the pipe and names one
-# remedy; the user moves it aside and runs the printed install, and the audit is clean.
+# remedy; the user moves it aside and runs the same install again, and the audit is clean.
 schema: 1
 id: J39
 persona: consumer
@@ -33,13 +33,13 @@ steps:
     files: []
     key_lines:
       - ".claude/skills/team-review/SKILL.md is not a regular file (it is a named pipe), so it was not read."
-      - "Move it aside, then run 'apm install' to finish the install."
+      - "Move it aside, then run the same 'apm install' command again to finish the install."
   # Step 3: the user moves it aside, as step 2 says.
   - n: 3
     run: [mv .claude/skills/team-review/SKILL.md ../moved-aside]
     exit: 0
     files: [.claude/skills/team-review/SKILL.md]
-  # Step 4 runs step 2's install as printed: the skill file is back and the audit passes.
+  # Step 4 runs step 2's install again: the skill file is back and the audit passes.
   - n: 4
     hint:
       from: 2

@@ -35,7 +35,7 @@ pytestmark = [
 ]
 
 _RULE = ".claude/rules/r.md"
-_REMEDY = "Move it aside, then run 'apm install'"
+_REMEDY = "Move it aside, then run the same 'apm install' command again"
 _NOT_REGULAR = "is not a regular file (it is a named pipe), so it was not read."
 # Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
 _POLICY = {

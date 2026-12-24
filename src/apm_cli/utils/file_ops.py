@@ -123,8 +123,8 @@ def special_file_message(path: Path) -> str | None:
 
     One ``stat``, which never opens *path*: any other file, or none, is not refused here.
     The one owner of the kind, the shown path and the remedy for every path install reads
-    or writes; the sentence is compile's (``special_file_refusal``). The remedy repeats the
-    running install, its packages and options included.
+    or writes; the sentence is compile's (``special_file_refusal``). The remedy never
+    repeats the packages and options the user gave: their values can hold secrets.
     """
     try:
         mode = os.stat(path).st_mode
@@ -135,17 +135,12 @@ def special_file_message(path: Path) -> str | None:
     kind = next((name for test, name in _SPECIAL_KINDS if test(mode)), "a special file")
     from apm_cli.compilation.output_writer import special_file_refusal
     from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR
-    from apm_cli.install.typed_command import typed_install_arguments
 
     from .diagnostics import printable_ascii_text
 
     shown = printable_ascii_text(_shown_to_user(Path(os.path.abspath(path))))
     refusal = special_file_refusal(shown, "install", f"it is {kind}")
-    remedy = DEPLOYED_PATH_NOT_REGULAR
-    if arguments := typed_install_arguments():
-        # Bound through a placeholder, so a path that holds braces stays literal.
-        remedy = remedy.with_command(f"{remedy.command} {{arguments}}").bind(arguments=arguments)
-    return f"{refusal} {remedy.sentence()}"
+    return f"{refusal} {DEPLOYED_PATH_NOT_REGULAR.same_command_sentence()}"
 
 
 def _shown_to_user(path: Path) -> str:

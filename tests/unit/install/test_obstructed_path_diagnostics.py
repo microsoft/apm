@@ -210,7 +210,8 @@ def test_a_special_file_is_named_by_its_real_kind(
     special = tmp_path / "special"
     expected = (
         f"Refusing to install: special is not a regular file (it is a {noun}), so it was "
-        "not read. Move it aside, then run 'apm install' to finish the install."
+        "not read. Move it aside, then run the same 'apm install' command again to finish "
+        "the install."
     )
 
     as_file = OSError(errno.EISDIR, "Is a directory", str(special))
