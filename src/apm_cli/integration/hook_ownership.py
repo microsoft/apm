@@ -38,7 +38,7 @@ from apm_cli.integration.hook_event_validation import canonical_hook_order as ca
 from apm_cli.integration.hook_event_validation import (
     require_hook_event_lists as require_hook_event_lists,
 )
-from apm_cli.integration.hook_script_operands import EarlierHomeSpelling, home_form
+from apm_cli.integration.hook_script_operands import EarlierHomeSpelling
 from apm_cli.integration.user_config_reader import reject_duplicate_keys, reject_non_json_constant
 from apm_cli.utils.path_security import (
     NotRegularFileError,
@@ -1155,36 +1155,29 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
     for _ in Path(target.root_dir).parts:
         deploy_root = deploy_root.parent
     home = HookIntegrator._home_reference_for_hook_rewrite(target, True)
-    earlier = home.earlier_spellings(json_path.parent) if home else ()
     render = partial(
         _rendered_keys, HookIntegrator(), SimpleNamespace(install_path=install_path), leaf,
         target, config, deploy_root, True, target.name != "gemini",
     )  # fmt: skip  # an untranslated Gemini matcher is not today's render
+    # APM's own path under home, removed (0.12.0, 0.13.0) or after the absolute home (0.24.1).
+    at_home = deploy_root.resolve() == Path.home().resolve()
+    absolute = {str(deploy_root), str(deploy_root.resolve())} if at_home else set()
+    if target.name not in ("claude", "codex", "gemini"):
+        absolute = set()
+    homes = absolute | ({home.reference} if home and home.reference else set())
+    owns = {json.dumps(f"{h}/{target.root_dir}/hooks/{leaf}/")[1:-1] for h in homes}
     try:
         exact = render()
-        # The earlier APM's own bytes, re-rendered from source: an author literal is unchanged.
-        prior = render(home_reference=EarlierHomeSpelling(home)) if earlier else exact
+        # Earlier APMs' own bytes, re-rendered from source: an author literal is unchanged.
+        # Always rendered: a plain root can still hold a script name #7711 now escapes.
+        prior = render(home_reference=EarlierHomeSpelling(home)) if home else exact
+        homed = {event: set(keys) for event, keys in prior.items()}
+        if absolute and any(o in k for f in prior.values() for k in f for o in owns):
+            for new in ["", *absolute]:  # only when a home form can differ: renders cost I/O
+                for event, keys in render(home_reference=EarlierHomeSpelling(home, new)).items():
+                    homed.setdefault(event, set()).update(keys)
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return package, None, None
-    own = f"{target.root_dir}/hooks/{leaf}/"
-    # Only the prefix the render itself writes before APM's own path under home,
-    # removed (0.12.0, 0.13.0) or as the absolute home folder (0.24.1).
-    absolute = {str(deploy_root), str(deploy_root.resolve())}
-    if deploy_root.resolve() != Path.home().resolve():
-        absolute = set()
-    reference = {home.reference} if home and home.reference else set()
-    homes = sorted(absolute | reference, key=len, reverse=True)
-    # The home forms are rewritten from the unquoted spelling an earlier APM wrote.
-    homed = {
-        event: keys
-        | {
-            home_form(key, homes, own, new)
-            for key in keys
-            for new in ["", *absolute]
-            if target.name in ("claude", "codex", "gemini")
-        }
-        for event, keys in prior.items()
-    }
     return package, _keys_by(exact), _keys_by(homed)
 
 

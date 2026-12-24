@@ -18,7 +18,6 @@ The caller decides whether a script word is outside the package.
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 from collections.abc import Callable
@@ -571,30 +570,27 @@ def outside_script_path(command: str, outside: OutsideCheck) -> str | None:
     return None
 
 
-def home_form(key: str, homes: list[str], own: str, new: str) -> str:
-    """*key* (a JSON render key) with each home prefix before *own* spelled as *new*."""
-    for home in homes:
-        found, put = json.dumps(f"{home}/{own}"), json.dumps(f"{new}/{own}" if new else own)
-        key = key.replace(found[1:-1], put[1:-1])
-    return key
-
-
 @dataclass(frozen=True)
 class EarlierHomeSpelling:
     """*home*'s hook path spelling as an APM before #7711 wrote it: no shell-word escapes,
     home unquoted. A render of the package source through it respells only the paths
     APM rewrites; an author's literal keeps its bytes, even under APM's own path.
+    With *prefix*, every path APM wrote under home is spelled ``<prefix>/<relative>``,
+    or bare relative when *prefix* is empty (the forms 0.12.0, 0.13.0 and 0.24.1 wrote).
     """
 
     home: Any
+    prefix: str | None = None
 
     def for_handler(self, handler: Any) -> EarlierHomeSpelling | None:
-        return self if self.home.for_handler(handler) else None
+        return self if self.prefix is not None or self.home.for_handler(handler) else None
 
     def anchor(self, path: Path, selector: str | None, *, quote: str) -> str:
-        reference = self.home.reference_for(selector or "command", quote=quote)
         try:
             relative = path.relative_to(Path.home().resolve()).as_posix()
         except ValueError:
-            relative = None
-        return str(path) if reference is None or relative is None else f"{reference}/{relative}"
+            return str(path)
+        if self.prefix is not None:
+            return f"{self.prefix}/{relative}" if self.prefix else relative
+        reference = self.home.reference_for(selector or "command", quote=quote)
+        return str(path) if reference is None else f"{reference}/{relative}"

@@ -212,21 +212,6 @@ class UserHookHomeReference:
             reference = _home_word(reference)
         return f"{reference}/{posix_shell_word(relative, quote=quote)}"
 
-    def earlier_spellings(self, root: Path) -> tuple[tuple[str, str], ...]:
-        """(written, earlier) pairs: :meth:`anchor`'s unquoted *root* and home vs pre-#7711."""
-        if not _posix_shell_host():
-            return ()
-        plain = {str(root), str(root.resolve())}
-        pairs = {(posix_shell_word(p), p) for p in plain if not _CONTROL.search(p)}
-        if self.reference:
-            word = _home_word(self.reference)
-            pairs.add((word, self.reference))
-            relative = _home_relative(root.resolve())
-            if relative and not _CONTROL.search(relative) and needs_posix_escape(relative):
-                pairs.add((f"{word}/{posix_shell_word(relative)}", f"{self.reference}/{relative}"))
-        # Longest first: a root inside home is respelled whole before the bare reference.
-        return tuple(sorted((p for p in pairs if p[0] != p[1]), key=lambda p: (-len(p[0]), p)))
-
 
 def posix_shell_words(command: str) -> str | None:
     """*command* as a POSIX shell reads it, the inverse of :func:`posix_shell_word` (#7711):
