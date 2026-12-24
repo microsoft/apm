@@ -336,14 +336,14 @@ def test_a_plain_folder_install_is_byte_equal_to_the_1_0_1_render(
     assert [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
 
 
-def _edit_entry(world: World, root: Path, edit: str = " --verbose") -> str:
-    """Append *edit* to the deployed command naming the script; return the new command."""
+def _edit_entry(world: World, root: Path, edit: str = " --verbose", before: str = "") -> str:
+    """Wrap the deployed command naming the script in *before* and *edit*; return it."""
 
     def walk(node) -> str | None:
         if isinstance(node, dict):
             for key, value in node.items():
                 if key in _SHELL_FIELDS and _SCRIPT in str(value):
-                    node[key] = f"{value}{edit}"
+                    node[key] = f"{before}{value}{edit}"
                     return node[key]
                 if found := walk(value):
                     return found
@@ -433,6 +433,29 @@ def test_an_edited_entry_keeps_its_script_when_the_package_drops_its_hook(
     assert (result.stdout + result.stderr).count("Kept a hook entry") == 1, _said(result)
     if "unbalanced" not in edit:  # the shell cannot read that one; its script still stays
         assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["true&&", "false||", "true;", "true|"],
+    ids=["and", "or", "semicolon", "pipe"],
+)
+def test_an_edited_compound_entry_keeps_its_script_when_the_package_drops_its_hook(
+    lifecycle_world: World, tmp_path: Path, before: str
+) -> None:
+    """An operator glued before the script path (``true&&"$HOME"/...``) is its own shell
+    word: the kept entry still claims the script it runs, so the entry and its script
+    stay together; cleanup never keeps one without the other."""
+    world = spaced_home(lifecycle_world)
+    package, root = _deploy(world, "claude", "SessionStart")
+    edited = _edit_entry(world, root, "", before=before)
+    shutil.rmtree(package / ".apm" / "hooks")
+
+    result = _run(world, "install", str(package))
+
+    assert [command for *_, command in _entries(world, root)] == [edited], _said(result)
+    assert [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents], _said(result)
+    assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
 
 
 def _moved_under_home(world: World, target: str) -> World:

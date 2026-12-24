@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import posixpath
 import re
-import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -232,11 +231,12 @@ class UserHookHomeReference:
 def posix_shell_words(command: str) -> str | None:
     """*command* as a POSIX shell reads it, the inverse of :func:`posix_shell_word` (#7711):
     ``"$HOME"/a`` reads ``$HOME/a``. ``None`` on Windows; ValueError when no reading parses."""
+    from apm_cli.integration.hook_script_operands import shell_words, strip_comments  # lazy
+
     try:
-        return " ".join(shlex.split(command)) if _posix_shell_host() else None
+        return " ".join(shell_words(command)) if _posix_shell_host() else None
     except ValueError:  # a shell comment may hold a lone quote: read the words before it
-        from apm_cli.integration.hook_script_operands import strip_comments  # lazy: install path
-    return " ".join(shlex.split(strip_comments(command)))
+        return " ".join(shell_words(strip_comments(command)))
 
 
 def _home_word(reference: str) -> str:

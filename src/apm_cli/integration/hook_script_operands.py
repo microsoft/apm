@@ -278,6 +278,20 @@ def _segments(command: str) -> list[str]:
     return segments
 
 
+def shell_words(command: str) -> list[str]:
+    """*command*'s POSIX shell words, each unquoted operator its own word.
+
+    ``shlex.split`` glues an operator to the path beside it (``true&&"$HOME"/a``
+    reads ``true&&$HOME/a``), so a kept entry would not claim the script it runs.
+    A quoted or escaped operator stays inside its word; a ``#`` is literal, as in
+    ``shlex.split``. ValueError when no reading parses (the caller keeps every script).
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
 def strip_comments(command: str) -> str:
     """Drop unquoted ``#`` comments (a ``#`` starting a word, to the end of its line)."""
     kept: list[str] = []
