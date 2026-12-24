@@ -17,7 +17,8 @@ own identical copy under another event, next to the package entry still in
 place, is not called a moved entry. When one package deploys the same entry
 under two events and the user edits one copy, that copy is named as edited
 whichever event it sits under. An entry edited in place, not moved, is named
-the same way on every later command once a retire leaves it.
+on every later command once a retire leaves it; an uninstall of it refuses
+and changes nothing, as for any edited entry.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -191,7 +192,11 @@ def test_a_repeated_denied_install_names_the_moved_entry_again(
 def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Not moved, edited in place: each later command names it once and removes nothing."""
+    """Not moved, edited in place: each later command names it once and removes nothing.
+
+    The denied install keeps it (exit 0); the uninstall after it refuses, as
+    an uninstall of any edited entry does (exit 1, nothing changed).
+    """
     world = MovedWorld(tmp_path, apm_binary_path)
     world.install()
     settings = json.loads(world.config.read_text(encoding="utf-8"))
@@ -200,6 +205,7 @@ def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it
     write(world.config, json.dumps(settings, indent=2) + "\n")
     world.deny()
     before = world.config.read_bytes()
+    manifest = (world.world.isolated.config_root / "apm.yml").read_bytes()
 
     rc, out = world.run("install", "-g")
 
@@ -208,11 +214,12 @@ def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it
     assert out.count("PreToolUse/Bash entry") == 1, out
     assert "it differs from what APM deployed" in out, out
     rc, out = world.run("uninstall", "-g", world.dep)
-    assert rc == 0, out
+    assert rc == 1, out
     assert world.config.read_bytes() == before
     assert json.loads(world.config.read_text(encoding="utf-8"))["hooks"] == {_FROM: [edited]}
+    assert (world.world.isolated.config_root / "apm.yml").read_bytes() == manifest
     assert out.count("PreToolUse/Bash entry") == 1, out
-    assert "it differs from what APM deployed" in out, out
+    assert "APM cannot prove it wrote it" in out, out
 
 
 def _two_event_package(root: Path, name: str) -> None:
