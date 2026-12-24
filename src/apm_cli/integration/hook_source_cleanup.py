@@ -203,12 +203,11 @@ def clean_source_entries(
 
 def sidecar_claims_for(sidecar: dict[str, Any], markers: frozenset[str]) -> bool:
     """Whether the shared ownership sidecar holds any claim belonging to *markers*."""
+    from apm_cli.integration.hook_merge_keeps import owned_by
 
     def claims(value: Any) -> bool:
         if isinstance(value, dict):
-            return value.get("_apm_source") in markers or any(
-                claims(item) for item in value.values()
-            )
+            return owned_by(value, markers) or any(claims(item) for item in value.values())
         if isinstance(value, list):
             return any(claims(item) for item in value)
         return False

@@ -5581,6 +5581,10 @@ def test_hook_write_helpers_distinguish_empty_ownership():
     assert sidecar_claims_for(own_claim, markers)
     assert not sidecar_claims_for(sibling_claim, markers)
     assert not sidecar_claims_for({}, markers)
+    # Non-text markers in a malformed shared sidecar are never APM's claims.
+    malformed = {"Stop": [{"_apm_source": []}, {"_apm_source": {"marker": "x"}}]}
+    assert not sidecar_claims_for(malformed, markers)
+    assert empty_hook_write_suppressed(0, empty, malformed, markers)
     log = MagicMock()
     target: dict = {}
     assert inject_defaults(target, "hooks.json", {"version": 1}, log) == ["version"]
