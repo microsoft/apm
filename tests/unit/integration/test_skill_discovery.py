@@ -262,6 +262,27 @@ def test_shadow_notices_follow_the_selection(tmp_path: Path) -> None:
     assert len(found.shadow_messages("owner/repo")) == 1
 
 
+def test_dedup_notices_for_a_selected_skill_are_info_not_warning(tmp_path: Path) -> None:
+    """#7728 review: normal de-duplication is [i]; [!] is only for a selected
+    skill that cannot be installed. Unselected copies stay silent."""
+    _skill(tmp_path, "skills/hammer")
+    _skill(tmp_path, ".claude/skills/hammer")  # identical second copy
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")  # differing
+    found = skill_discovery.package_skills(tmp_path)
+
+    # Identical copy of a selected skill: one [i] line, no warning.
+    (message,) = found.dedup_messages("owner/repo", {"hammer"})
+    assert "'hammer'" in message and "identical" in message
+    assert found.shadow_messages("owner/repo", {"hammer"}) == []
+    # Differing copy of a selected skill: [i] too, since the first installs.
+    (message,) = found.dedup_messages("owner/repo", {"review"})
+    assert "'review'" in message and "differs" in message
+    assert found.shadow_messages("owner/repo", {"review"}) == []
+    # Unselected: silent either way.
+    assert found.dedup_messages("owner/repo", {"lint-whisperer"}) == []
+
+
 def test_identical_copies_across_containers_dedupe_to_the_first(tmp_path: Path) -> None:
     _skill(tmp_path, "skills/review")
     _skill(tmp_path, ".claude/skills/review")

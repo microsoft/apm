@@ -35,7 +35,7 @@ def _skill(root, relative: str) -> bytes:
     folder.mkdir(parents=True)
     name = folder.name
     text = f"---\nname: {name}\ndescription: {name} skill.\n---\n{name}\n"
-    (folder / "SKILL.md").write_text(text, encoding="ascii")
+    (folder / "SKILL.md").write_bytes(text.encode("ascii"))
     return text.encode("ascii")
 
 
@@ -78,6 +78,14 @@ def _conflict_lines(output: str) -> list[str]:
     return [line for line in output.splitlines() if "appears more than once" in line]
 
 
+def _dedup_info_lines(output: str) -> list[str]:
+    return [
+        line
+        for line in output.splitlines()
+        if "[i]" in line and "'hammer'" in line and "identical" in line
+    ]
+
+
 def _assert_installed(world: World, sources: dict[str, bytes]) -> None:
     deployed = sorted(p.name for p in (world.project / _SKILLS).iterdir())
     assert deployed == ["hammer", "lint-whisperer"]
@@ -112,6 +120,9 @@ def test_skill_subset_conflict_notices_follow_the_selection(
     if notices:
         assert "[!]" in lines[0] and "'doc-weaver'" in lines[0], output
         assert "quill" not in output, output
+    # Normal de-duplication of the identical hammer copy is [i], never [!].
+    assert len(_dedup_info_lines(output)) == 1, output
+    assert not any("[!]" in line and "hammer" in line for line in output.splitlines()), output
     _assert_installed(world, sources)
 
 
@@ -131,4 +142,5 @@ def test_shrinking_the_selection_never_adds_a_notice(lifecycle_world: World) -> 
     assert second.returncode == 0, output
     assert len(_conflict_lines(output)) <= before, output
     assert _conflict_lines(output) == [], output
+    assert len(_dedup_info_lines(output)) == 1, output
     _assert_installed(world, sources)

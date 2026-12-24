@@ -376,6 +376,43 @@ class SkillDiscovery:
             )
         return messages
 
+    def dedup_messages(
+        self, install_spec: str | None = None, tokens: Collection[str] | None = None
+    ) -> list[str]:
+        """One ``[i]`` line per extra copy of a selected skill (#7728).
+
+        Normal de-duplication is information, not a warning: an identical
+        second copy installs once, and a differing copy still leaves the
+        first copy installed. ``[!]`` is only for a selected skill that
+        cannot be installed at all. An unselected skill's copies stay
+        silent, and without a selection behaviour is unchanged.
+        """
+        if tokens is None:
+            return []
+        resolved = {skill.subpath for skill in self.resolve(tokens)}
+        grouped: dict[str, list[ShadowedSkill]] = {}
+        for shadow in self.shadowed:
+            grouped.setdefault(shadow.kept.subpath, []).append(shadow)
+        messages = []
+        for kept, shadows in grouped.items():
+            first = shadows[0]
+            if kept not in resolved:
+                continue  # unselected, or the copy itself was selected by path
+            identical = [s.copy.subpath for s in shadows if not s.differs]
+            differing = [s.copy.subpath for s in shadows if s.differs]
+            if identical:
+                messages.append(
+                    f"Skill '{_shown([first.kept.name])}' at {_shown(identical)} is "
+                    f"identical to the one at {_shown([kept])}; installed once."
+                )
+            if differing:
+                hint = self.add_hint(install_spec, tokens, first.copy)
+                messages.append(
+                    f"Skill '{_shown([first.kept.name])}' at {_shown(differing)} differs "
+                    f"from the one at {_shown([kept])}; {_shown([kept])} is installed. {hint}"
+                )
+        return messages
+
     def left_out(self) -> tuple[DiscoveredSkill, ...]:
         """Found skills the default set leaves out, one per name; never an internal one."""
         if self.default is None:
@@ -925,6 +962,8 @@ def report_skill_discovery(
     ):
         diagnostics.warn(message, package=package)
     for message in found.left_out_messages(install_spec) if tokens is None else ():
+        diagnostics.info(message, package=package)
+    for message in found.dedup_messages(install_spec, tokens):
         diagnostics.info(message, package=package)
     refusal = _selection_refusal(found, tokens, install_spec)
     if refusal is not None:
