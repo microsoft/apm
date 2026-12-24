@@ -75,6 +75,17 @@ def native_routes(*parts: Mapping[str, Collection[str]] | None) -> NativeRoutes:
     return MappingProxyType(merged)
 
 
+def planned_native_routes(write_plan: Any) -> dict[str, frozenset[str]]:
+    """Each package a write plan deploys as a native plugin, with the harnesses it routes
+    to (#7465): the routes a projected MCP merge withholds that plugin's servers from."""
+    return {
+        package_info.dependency_ref.get_unique_key(): frozenset(plan.claude_native.harnesses)
+        for package_info, plan, _managed in write_plan
+        if getattr(plan, "claude_native", None) is not None
+        and getattr(package_info, "dependency_ref", None) is not None
+    }
+
+
 def withheld_service_harnesses(routed: Collection[str], targets: Any) -> frozenset[str]:
     """The harnesses a natively routed plugin's MCP and LSP servers stay out of (#7465).
 

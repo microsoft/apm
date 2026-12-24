@@ -702,12 +702,9 @@ def _refuse_native_mcp_collisions(
     decision = service_preflight_decision(ctx)
     if decision is None:
         return
-    native_keys = {
-        package_info.dependency_ref.get_unique_key(): frozenset(plan.claude_native.harnesses)
-        for package_info, plan, _managed in write_plan
-        if getattr(plan, "claude_native", None) is not None
-        and getattr(package_info, "dependency_ref", None) is not None
-    }
+    from apm_cli.native_plugins.scopes import planned_native_routes
+
+    native_keys = planned_native_routes(write_plan)
     dependencies = (
         _prepare_merged_mcp(ctx, prospective, native_keys).dependencies
         if set(native_keys) - set(ctx.claude_native_keys)
