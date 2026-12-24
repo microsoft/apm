@@ -36,6 +36,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     Operation,
+    apm_home_snapshot,
     check_cross_cutting,
     durable_changes,
     partition_expected,
@@ -377,6 +378,7 @@ class GateWorld:
             # it with the lock's lsp claims (#4133).
             services={"lsp": frozenset({_LSP_SERVER}) if "lsp" in deployed else frozenset()},
             surface_paths=self._surface_paths(),
+            apm_home=apm_home_snapshot(self.apm_home),
         )
 
     def _surface_paths(self) -> dict[str, frozenset[str]]:

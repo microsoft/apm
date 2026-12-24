@@ -20,6 +20,7 @@ from ..core.remediation import (
     MARKETPLACE_ORIGIN_REINSTALL,
     either_sentence,
 )
+from ..core.scope import invocation_user_scope as invocation_user_scope  # re-exported
 from .errors import MarketplaceError, MarketplaceOriginConflictError, MarketplaceProvenanceError
 from .registry import get_marketplace_by_name
 from .source_identity import (
@@ -31,23 +32,6 @@ from .source_identity import (
 if TYPE_CHECKING:
     from ..deps.lockfile import LockedDependency, LockFile
     from .models import MarketplaceSource
-
-
-def invocation_user_scope() -> bool:
-    """Whether the running ``apm`` command was invoked at user scope (``-g``).
-
-    Read from the Click invocation, so a refusal raised below a command that
-    does not thread its scope still renders the remedy for that scope. Outside
-    a Click invocation (library use) the scope is the project.
-    """
-    import click
-
-    ctx = click.get_current_context(silent=True)
-    while ctx is not None:
-        if ctx.params.get("global_"):
-            return True
-        ctx = ctx.parent
-    return False
 
 
 def require_locked_catalog_origin(

@@ -232,6 +232,38 @@ class TestADOBackend:
         url = backend.build_clone_ssh_url(self._ado_dep())
         assert url.startswith("git@ssh.dev.azure.com:")
 
+    def test_https_url_for_a_server_keeps_its_host_port_and_path(self):
+        """Control for #7288: an https Azure DevOps Server clone URL is unchanged by the
+        SSH host fix: the declared server, port and collection path."""
+        backend = ADOBackend(host_info=_info("ado.example", "ado", port=8443))
+        dep = self._ado_dep(host="ado.example")
+        dep.port = 8443
+        parsed = urlparse(backend.build_clone_https_url(dep))
+        assert parsed.scheme == "https"
+        assert parsed.hostname == "ado.example"
+        assert parsed.port == 8443
+        assert parsed.path == "/myorg/myproj/_git/myrepo"
+        assert parsed.username is None
+
+    def test_ssh_url_for_a_server_keeps_its_host_and_port(self):
+        """#7288: an Azure DevOps Server SSH clone URL names the declared server and port,
+        never ssh.dev.azure.com."""
+        backend = ADOBackend(host_info=_info("ado.example", "ado"))
+        dep = self._ado_dep(host="ado.example")
+        dep.port = 2222
+        parsed = urlparse(backend.build_clone_ssh_url(dep))
+        assert parsed.scheme == "ssh"
+        assert parsed.hostname == "ado.example"
+        assert parsed.port == 2222
+        assert parsed.path == "/myorg/myproj/_git/myrepo"
+
+    def test_ssh_url_for_a_visualstudio_com_org_uses_the_services_endpoint(self):
+        """A <org>.visualstudio.com dependency over SSH clones from ssh.dev.azure.com, as
+        Azure documents for the same organization's dev.azure.com URL (#7288)."""
+        backend = ADOBackend(host_info=_info("contoso.visualstudio.com", "ado"))
+        url = backend.build_clone_ssh_url(self._ado_dep(host="contoso.visualstudio.com"))
+        assert url == "git@ssh.dev.azure.com:v3/myorg/myproj/myrepo"
+
     def test_http_clone_rejected(self):
         backend = ADOBackend(host_info=_info("dev.azure.com", "ado"))
         with pytest.raises(ValueError, match="Azure DevOps does not support plain HTTP"):

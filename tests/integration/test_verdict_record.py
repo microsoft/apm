@@ -11,10 +11,12 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -107,6 +109,15 @@ def _record(text: str = _OUTPUT, *, verified: bool = True, argv: list[str] | Non
         sys.stdout.write(text)
         if verified:
             verdict_record.note_verified_noop()
+
+
+def _claim_team_notice(project: Path) -> None:
+    """What a real first install in an inferred git clone does before it records (#6616):
+    print the clone's one team line, claiming it, so later runs may replay."""
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.core.team_inputs import inferred_team_notice
+
+    assert inferred_team_notice(project, InferredTeam(frozenset(), INFERRED_FROM_LOCK))
 
 
 def _home(project: Path) -> Path:
@@ -690,6 +701,564 @@ def test_a_subdirectory_row_hits_only_on_its_selected_copy(project: Path, capsys
     assert "up to date in " in capsys.readouterr().out
     shutil.rmtree(owner)
     assert verdict_record.replay(["install"]) is False, "a missing selected copy replayed"
+
+
+def _select_catalog_plugin(project: Path) -> Path:
+    """Turn the fixture's row into a catalog entry's plugin folder: the copy below
+    ``apm_modules/o/p`` holds only ``plugins/x``, as the install places it (a
+    sibling there is an orphan the record keys, verdict_inputs._key_modules)."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    modules = project / "apm_modules"
+    (modules / "o" / "p").rename(modules / "copy")
+    (modules / "o" / "p" / "plugins").mkdir(parents=True)
+    selected = modules / "o" / "p" / "plugins" / "x"
+    (modules / "copy").rename(selected)
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    old = lock.split("content_hash: ", 1)[1].split("\n", 1)[0]
+    lock = lock.replace(old, compute_package_hash(selected, framed=True))
+    (project / "apm.lock.yaml").write_text(
+        lock + "  virtual_path: plugins/x\n  is_virtual: true\n  discovered_via: m\n"
+        "  marketplace_plugin_name: x\n",
+        encoding="utf-8",
+    )
+    (project / "apm.yml").write_text(_MANIFEST.replace("- o/p", "- o/p/plugins/x"), "utf-8")
+    return modules / "o" / "p"
+
+
+def _counted_replay() -> tuple[bool, dict[str, int]]:
+    """One replay, counting filesystem calls at the ``os`` boundary."""
+    counts = dict.fromkeys(("stat", "lstat", "scandir", "open"), 0)
+    with pytest.MonkeyPatch.context() as patch:
+        for name in counts:
+            real = getattr(os, name)
+
+            def counted(*args, _name=name, _real=real, **kwargs):
+                counts[_name] += 1
+                return _real(*args, **kwargs)
+
+            patch.setattr(os, name, counted)
+        hit = verdict_record.replay(["install"])
+    return hit, counts
+
+
+def _grow_cached_catalog(project: Path, plugins: int) -> None:
+    """The catalog where a marketplace install caches it: its document under
+    APM_HOME and its repository checkout in the git cache, *plugins* folders big."""
+    document = _home(project) / "cache" / "marketplace" / "m.json"
+    document.parent.mkdir(parents=True, exist_ok=True)
+    entries = [{"name": f"other-{i}", "source": f"./plugins/other-{i}"} for i in range(plugins)]
+    document.write_text(repr(entries), encoding="utf-8")
+    checkout = project.parent / "cache" / "git" / "checkouts_v1" / "o-p" / _COMMIT
+    for index in range(plugins):
+        skill = checkout / "plugins" / f"other-{index}" / "skills" / "s"
+        skill.mkdir(parents=True, exist_ok=True)
+        (skill / "SKILL.md").write_text("---\nname: s\n---\nOther.\n", encoding="utf-8")
+
+
+def test_a_catalog_plugin_hit_reads_its_own_folder_never_the_catalog(project: Path, capsys) -> None:
+    """#6332 item 5 count trap: a hit verifies the selected plugin folder and its
+    deployed files only, so growing the cached catalog 1 -> 30 plugins leaves every
+    filesystem count unchanged (counted at the ``os`` boundary)."""
+    _select_catalog_plugin(project)
+    _grow_cached_catalog(project, 1)
+    _record()
+    capsys.readouterr()
+    # Uncounted: process-level path caches (git entry walk) warm on the first replay.
+    verdict_record.replay(["install"])
+    capsys.readouterr()
+    first_hit, first = _counted_replay()
+    _grow_cached_catalog(project, 30)
+
+    second_hit, second = _counted_replay()
+
+    out = capsys.readouterr().out
+    assert first_hit is True and second_hit is True, out
+    assert out.count("up to date in ") == 2, out
+    assert second == first, f"catalog growth reached the hit: {first} -> {second}"
+
+
+_POSIX_MODES = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX permission bits: Windows reports one writable mode"
+)
+
+
+@_POSIX_MODES
+def test_a_native_root_mode_change_misses(project: Path, capsys) -> None:
+    """#6332 item 5 (red at main: modes were no verdict input): the full run narrows
+    a native root file wider than owner-only, so a chmod is never replayed."""
+    from apm_cli.native_plugins.record import PLUGINS_RELATIVE
+
+    assert verdict_record._NATIVE_ROOTS == PLUGINS_RELATIVE
+    skill = project / ".agents" / "plugins" / "x" / "skills" / "s" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: s\n---\nNative.\n", encoding="utf-8")
+    skill.chmod(0o600)
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    skill.chmod(0o666)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+@_POSIX_MODES
+def test_a_native_source_exec_bit_change_misses(project: Path, capsys) -> None:
+    """Copilot review on 13c6a5dc (red at main and at 13c6a5dc): the full run compares a
+    native source copy with its deployed root by a digest that includes the exec bit
+    (registrar._replay_root_settled), so a chmod +x on the source only misses."""
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    source = project / "apm_modules" / "o" / "p" / "apm.yml"
+    source.chmod(0o644)
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    source.chmod(0o755)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_an_empty_bin_dir_in_a_native_source_misses(project: Path, capsys) -> None:
+    """Copilot review on 7f6b648b (a regression trap; green there): the full run refuses
+    to replay a native source with a bin/ (registrar.project_replay_refusal: its
+    executables' trust is this invocation's decision). The key's apm_modules listing
+    names every directory, an empty bin/ included, so the hit misses."""
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    source = project / "apm_modules" / "o" / "p"
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    (source / "bin").mkdir()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_linked_claude_registry_misses_for_a_copilot_only_native_row(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot review on 5dda195e (QL FOLD, security; red at 5dda195e): the full run of a
+    Copilot-only native row reaches Claude's registry to unregister it, and refuses a
+    linked known_marketplaces.json there; the replay skipped that location check."""
+    from apm_cli.native_plugins import claude_marketplaces
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    plugins = project.parent / "user" / ".claude" / "plugins"
+    plugins.mkdir(parents=True)
+    registry = plugins / "known_marketplaces.json"
+    registry.write_text("{}", encoding="utf-8")
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    elsewhere = project.parent / "elsewhere.json"
+    registry.rename(elsewhere)
+    registry.symlink_to(elsewhere)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+    with pytest.raises(claude_marketplaces._Skip, match="symbolic link"):
+        claude_marketplaces._refuse_linked(registry, plugins.parent)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_claude_config_dir_reached_back_over_a_link_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot review on 0b3f53a7 (QL FOLD, security; red at 0b3f53a7): with
+    CLAUDE_CONFIG_DIR=$HOME/profiles/alias/../claude, a link swapped in at alias after
+    recording moves the registry the full run reads, and its owner refuses it; the
+    replay's link check ran on the abspath()'d form, which drops alias."""
+    from apm_cli.native_plugins import claude_marketplaces
+
+    home = project.parent / "user"
+    (home / "profiles" / "alias").mkdir(parents=True)
+    plugins = home / "profiles" / "claude" / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "known_marketplaces.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", f"{home}/profiles/alias/../claude")
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    (home / "profiles" / "alias").rmdir()
+    (home / "elsewhere" / "sub").mkdir(parents=True)
+    (home / "profiles" / "alias").symlink_to(home / "elsewhere" / "sub")
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+    with pytest.raises(claude_marketplaces._Skip, match="symbolic link"):
+        claude_marketplaces._registry()
+
+
+_CLAUDE_ROW = (
+    "  native_plugin:\n    name: x\n    root: .agents/plugins/x\n"
+    f"    fingerprint: sha256:{'0' * 64}\n"
+    "    marketplace:\n      name: m\n      path: ./.agents/plugins\n"
+    "  native_declared:\n  - claude\n"
+)
+
+
+def _claude_registered(project: Path) -> Path:
+    """A native row Claude loads, as Claude's registry lists it after a session."""
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW)
+    plugins = project.parent / "user" / ".claude" / "plugins"
+    tree = plugins / "cache" / "m" / "x" / "1.0.0"
+    (tree / "skills" / "s").mkdir(parents=True)
+    (tree / "skills" / "s" / "SKILL.md").write_text("---\nname: s\n---\nX.\n", "utf-8")
+    known = {"m": {"source": {"source": "directory", "path": str(project)}}, "o": {"a": 1}}
+    (plugins / "known_marketplaces.json").write_text(json.dumps(known), "utf-8")
+    install = {"scope": "project", "projectPath": str(project), "installPath": str(tree)}
+    installed = {"version": 2, "plugins": {"x@m": [install], "y@o": [{"scope": "user"}]}}
+    (plugins / "installed_plugins.json").write_text(json.dumps(installed), "utf-8")
+    return plugins
+
+
+def _edit_json(path: Path, change: Callable[[dict], None]) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _set_key(data: dict, path: tuple[str, ...], value: object) -> None:
+    for key in path[:-1]:
+        data = data[key]
+    data[path[-1]] = value
+
+
+_CLAUDE_MISSES: dict[str, Callable[[Path], None]] = {
+    "our marketplace entry edited": lambda p: _edit_json(
+        p / "known_marketplaces.json", lambda d: _set_key(d, ("m", "source", "path"), "/elsewhere")
+    ),
+    "our marketplace entry removed": lambda p: _edit_json(
+        p / "known_marketplaces.json", lambda d: d.pop("m")
+    ),
+    "uninstalled out of band": lambda p: _edit_json(
+        p / "installed_plugins.json", lambda d: d["plugins"].pop("x@m")
+    ),
+    "installed twice for this checkout": lambda p: _edit_json(
+        p / "installed_plugins.json", lambda d: d["plugins"]["x@m"].append(d["plugins"]["x@m"][0])
+    ),
+    "install path outside claude": lambda p: _edit_json(
+        p / "installed_plugins.json",
+        lambda d: _set_key(d["plugins"]["x@m"][0], ("installPath",), str(p.parent.parent)),
+    ),
+    "install tree tampered": lambda p: (
+        p / "cache" / "m" / "x" / "1.0.0" / "skills" / "s" / "SKILL.md"
+    ).write_text("tampered\n", "utf-8"),
+    "install tree mode widened": lambda p: (
+        p / "cache" / "m" / "x" / "1.0.0" / "skills" / "s" / "SKILL.md"
+    ).chmod(0o666),
+    "install tree deleted": lambda p: shutil.rmtree(p / "cache" / "m" / "x"),
+    "registry not json": lambda p: (p / "installed_plugins.json").write_text("{", "utf-8"),
+    "plugins dir unreadable": lambda p: p.chmod(0o000),
+    "plugins dir a link": lambda p: (
+        p.rename(p.with_name("plugins.real")),
+        p.symlink_to(p.with_name("plugins.real")),
+    ),
+    "registry a link": lambda p: (
+        (p / "known.real").write_bytes((p / "known_marketplaces.json").read_bytes()),
+        (p / "known_marketplaces.json").unlink(),
+        (p / "known_marketplaces.json").symlink_to(p / "known.real"),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(name, marks=_POSIX_MODES) if "mode" in name or "unreadable" in name else name
+        for name in sorted(_CLAUDE_MISSES)
+    ],
+)
+def test_a_claude_registry_change_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, change: str
+) -> None:
+    """#6332 item 5 (red at main: Claude's registry was no verdict input): a hit skips
+    the native registration check, so each change to this row's registration misses."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    (plugins / "cache" / "m" / "x" / "1.0.0" / "skills" / "s" / "SKILL.md").chmod(0o600)
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    _CLAUDE_MISSES[change](plugins)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_a_claude_row_records_before_any_claude_session(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Seat J's real layout (#6332 comment 7788205483; red at 862ec42f): APM registered
+    the marketplace but Claude never ran, so there is no install registry. The row
+    records and hits; Claude installing the plugin afterwards misses."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    installed = (plugins / "installed_plugins.json").read_bytes()
+    (plugins / "installed_plugins.json").unlink()
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    (plugins / "installed_plugins.json").write_bytes(installed)
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_revoked_claude_trust_under_claude_config_dir_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Found running the lifecycle cells (red at 862ec42f): with CLAUDE_CONFIG_DIR set,
+    Claude's folder trust lives in $CLAUDE_CONFIG_DIR/.claude.json, which no user
+    surface keyed, so revoking it after a hit replayed a registration check it gates."""
+    config = project.parent / "user" / ".claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    _claude_registered(project)
+    trust = config / ".claude.json"
+    trust.write_text(json.dumps({"projects": {str(project): {"hasTrustDialogAccepted": True}}}))
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    trust.write_text(json.dumps({"projects": {}}), encoding="utf-8")
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "raw", [None, "   ", "/abs/claude-config", "~/cfg", " /abs/padded ", "rel/x"]
+)
+def test_the_claude_root_comes_from_the_one_user_root_owner(
+    project: Path, monkeypatch: pytest.MonkeyPatch, raw: str | None
+) -> None:
+    """QL on #6824: one owner. integration/targets re-exports the leaf owner's very
+    functions, and the record's Claude key resolves through them for every env shape."""
+    from apm_cli.install import verdict_native
+    from apm_cli.integration import targets, user_root_paths
+    from apm_cli.utils.path_security import PathTraversalError
+
+    assert targets.configured_user_root is user_root_paths.configured_user_root
+    assert targets.resolve_user_root is user_root_paths.resolve_user_root
+    if raw is None:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", raw)
+    try:
+        owner = os.path.join(os.path.abspath(targets.resolve_user_root("claude")), "plugins")
+        configured = targets.configured_user_root("claude")
+    except PathTraversalError:
+        with pytest.raises(PathTraversalError):
+            verdict_native._plugins_dir()
+        assert (project / "apm.yml").exists()
+        return
+    assert verdict_native._plugins_dir() == owner
+    assert verdict_native._trust_file() == os.path.join(configured or Path.home(), ".claude.json")
+    assert (project / "apm.yml").exists()
+
+
+def test_the_claude_key_imports_no_target_registry(project: Path) -> None:
+    """QL on #6824 (J: +59 ms per Claude-row hit at 6bddd8e6): the hit's Claude key
+    must not import apm_cli.integration.targets (about 80 ms here)."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "import apm_cli.install.verdict_record\n"
+        "from apm_cli.install import verdict_native\n"
+        "verdict_native._plugins_dir(); verdict_native._trust_file()\n"
+        "verdict_native._claude_rows([])\n"
+        "print('apm_cli.integration.targets' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, cwd=project
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False", result.stdout + result.stderr
+
+
+def test_a_claude_install_path_through_a_linked_dotdot_never_records(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """L1/QL on a35219c1 (red there: replay True): installPath <plugins>/alias/../cache/...
+    with alias a link resolves outside Claude's plugins folder, to other bytes, while a
+    lexical normalization names the folder the record would hash; it never records."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    outside = project.parent / "outside"
+    other = outside / "cache" / "m" / "x" / "1.0.0" / "skills" / "s"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text("---\nname: s\n---\nOther bytes.\n", encoding="utf-8")
+    (outside / "sub").mkdir()
+    (plugins / "alias").symlink_to(outside / "sub")
+    dotdot = str(plugins / "alias" / ".." / "cache" / "m" / "x" / "1.0.0")
+    _edit_json(
+        plugins / "installed_plugins.json",
+        lambda d: _set_key(d["plugins"]["x@m"][0], ("installPath",), dotdot),
+    )
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_a_claude_install_path_over_a_removed_dotdot_dir_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot review on 7f6b648b (red there: replay True): installPath
+    <plugins>/alias/../cache/... names no folder once the ordinary directory alias is
+    removed, while a lexical normalization still names the hashed tree; it misses."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    (plugins / "alias").mkdir()
+    dotdot = str(plugins / "alias" / ".." / "cache" / "m" / "x" / "1.0.0")
+    _edit_json(
+        plugins / "installed_plugins.json",
+        lambda d: _set_key(d["plugins"]["x@m"][0], ("installPath",), dotdot),
+    )
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    (plugins / "alias").rmdir()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_a_claude_config_dir_reached_through_a_linked_ancestor_never_records(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot on a35219c1 (red at 2a3e9f69: replay True): CLAUDE_CONFIG_DIR under a
+    linked ancestor (~/profiles -> a byte-identical copy) is refused by the registry
+    owner (user_config_crosses_link), so the record never stands in for it."""
+    real = project.parent / "user" / "profiles.real" / "claude"
+    _claude_registered(project)
+    shutil.copytree(project.parent / "user" / ".claude", real)
+    (real / "plugins" / "installed_plugins.json").unlink()  # J's layout: no Claude session
+    (project.parent / "user" / "profiles").symlink_to(real.parent)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project.parent / "user" / "profiles" / "claude"))
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_an_escaped_native_plugin_key_is_still_a_native_row(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot on 3600dffe (QL: security; red there): the YAML key "native_\\u0070lugin"
+    parses as native_plugin but escaped a byte search, so the record keyed no Claude
+    registry entry and replayed after it changed. Native rows come from the parsed lock."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    lock = project / "apm.lock.yaml"
+    text = lock.read_text(encoding="utf-8").replace(
+        "  native_plugin:\n", '  "native_\\u0070lugin":\n'
+    )
+    lock.write_text(text, encoding="utf-8")
+    assert "native_plugin" not in text
+    before = lock.read_bytes()
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    _edit_json(plugins / "known_marketplaces.json", lambda d: _set_key(d, ("m", "x"), 1))
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+    # QL: the record reads the lock and writes none of it; apm.lock.yaml is untouched.
+    assert lock.read_bytes() == before
+
+
+def test_claude_rewriting_an_unrelated_entry_keeps_the_hit(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Only this row's entries are keyed, never the whole registry file: an unrelated
+    entry edited, or the same plugin installed in ANOTHER checkout, still hits. Count
+    trap: each registry file is stat'ed at most once and opened (read) once, and
+    each installPath file is opened once."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    _record()
+    capsys.readouterr()
+    _edit_json(plugins / "known_marketplaces.json", lambda d: _set_key(d, ("o", "a"), 2))
+    _edit_json(plugins / "installed_plugins.json", lambda d: d["plugins"].pop("y@o"))
+    elsewhere = {"scope": "project", "projectPath": str(project.parent / "clone")}
+    _edit_json(plugins / "installed_plugins.json", lambda d: d["plugins"]["x@m"].append(elsewhere))
+    calls: dict[str, list[str]] = {"open": [], "stat": [], "lstat": []}
+    with pytest.MonkeyPatch.context() as patch:
+        for name, seen in calls.items():
+            real = getattr(os, name)
+
+            def counted(path, *args, _real=real, _seen=seen, **kwargs):
+                _seen.append(os.fspath(path) if isinstance(path, (str, os.PathLike)) else "")
+                return _real(path, *args, **kwargs)
+
+            patch.setattr(os, name, counted)
+        hit = verdict_record.replay(["install"])
+
+    assert hit is True
+    assert "up to date in " in capsys.readouterr().out
+    tree = str(plugins / "cache" / "m" / "x" / "1.0.0")
+    for name in ("known_marketplaces.json", "installed_plugins.json"):
+        assert sum(path.endswith(name) for path in calls["open"]) == 1, calls["open"]
+        assert sum(p.endswith(name) for p in calls["stat"] + calls["lstat"]) <= 1, calls
+    assert sum(path.startswith(tree) for path in calls["open"]) == 1, calls["open"]
+
+
+_PENDING_NATIVE_WORK = {
+    # codex_plugins/ledger.ledger_path_for: only the full run's Codex client settles it.
+    "codex ownership ledger": ".codex-native/ownership.json",
+    # native_plugins/claude_marketplaces._receipt_path: a release the full run owes (#5258).
+    "claude release receipt": "home:claude-known-marketplaces.json",
+}
+
+
+@pytest.mark.parametrize("work", sorted(_PENDING_NATIVE_WORK))
+def test_pending_native_work_misses(project: Path, capsys, work: str) -> None:
+    """QL proof (1): a hit skips native_replay.refusal, so a marker of pending native
+    work appearing after the record (a Codex ledger, a Claude release receipt) misses."""
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+    rel = _PENDING_NATIVE_WORK[work]
+    path = _home(project) / rel[5:] if rel.startswith("home:") else project / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"pending": true}\n', encoding="utf-8")
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
 
 
 def test_the_run_s_own_environment_changes_are_not_keyed(
@@ -1402,6 +1971,7 @@ def test_a_branch_switch_after_the_record_misses(project: Path, capsys) -> None:
     import subprocess
 
     subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True)
+    _claim_team_notice(project)
     _record()
     capsys.readouterr()
     assert verdict_record.replay(["install"]) is True
@@ -1410,6 +1980,32 @@ def test_a_branch_switch_after_the_record_misses(project: Path, capsys) -> None:
 
     assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("ci", [True, False], ids=["ci", "local"])
+def test_a_pending_team_notice_blocks_a_replay_only_where_it_can_be_shown(
+    project: Path, monkeypatch: pytest.MonkeyPatch, ci: bool
+) -> None:
+    """S111: CI never claims an inferred clone's team notice (a fresh clone, no line), so a
+    pending notice never blocks the replay owner there. Outside CI (the negative control)
+    the first run that has not shown the line yet takes the full run (#6616)."""
+    import subprocess
+
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    if ci:
+        monkeypatch.setenv("CI", "true")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True)
+
+    refusal = personal_replay_refusal(project, None, policy_constrains=False)
+
+    assert refusal == (None if ci else "team notice pending")
+    # Judging never claims the notice: the clone's notices state is not written.
+    assert not (project / ".git" / "apm").exists()
 
 
 def test_a_linked_worktree_is_never_recorded(project: Path) -> None:
@@ -1446,6 +2042,7 @@ def test_a_gitlab_or_ado_run_whose_policy_came_from_the_cache_records_and_hits(
 ) -> None:
     """#5075: discovery fetched nothing, so its result rests only on keyed cache state."""
     _hosted_project(project, host)
+    _claim_team_notice(project)
     _record()
     capsys.readouterr()
 

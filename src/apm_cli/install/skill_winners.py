@@ -497,6 +497,9 @@ def install_skill_winners(
     skill_integrator.skill_member_writers = member_writers(
         winners, listings, deployment_plans, lockfile, skill_pairings
     )
+    skill_integrator.skill_tied_sources = tied_source_names(
+        winners, listings, lockfile, getattr(ctx, "apm_modules_dir", None)
+    )
     # The winner-change notice waits for the committed lock (announce_committed_winners).
     return winners
 
@@ -513,6 +516,23 @@ def _deployed_skill(value: str, prefixes) -> str | None:
     if last and (parent in prefixes or parent.rsplit("/", 1)[-1] == "skills"):
         return last
     return None
+
+
+def shadowed_skill_message(
+    name: str, shallower: tuple[str, ...], losers: list[str]
+) -> tuple[str, str]:
+    """The one line for a skill name a shallower package wins, and its detail (#7075)."""
+    kept = "', '".join(package_label(key) for key in shallower)
+    losers = [package_label(loser) for loser in losers]
+    skipped = ", ".join(f"'{loser}'" for loser in losers)
+    message = (
+        f"Skill '{name}': kept '{kept}' (declared at a shallower depth), "
+        f"skipped {len(losers)}: {skipped}."
+    )
+    detail = "\n".join(
+        f"'{loser}' also ships skill '{name}'; its copy is not deployed." for loser in losers
+    )
+    return message, detail
 
 
 def package_label(key: str) -> str:
@@ -741,15 +761,22 @@ def skills_roots() -> frozenset[str]:
 
 
 def member_write_allowed(
-    integrator, entry: str, owner: str, skill_name: str, folder: str = ""
+    integrator, entry: str, owner: str, skill_name: str, folder: str = "", copy=None
 ) -> bool:
     """Whether *owner* may write the skill member *entry* (one lock value).
 
     A replay writes only what the lock records for *owner*. At equal depth each
     member has one writer, the first tied provider (ruling A rank) that ships it
     (:func:`member_writers`), so the first declared keeps SKILL.md and every file
-    it ships while the others' unique members still deploy (#3288, #6300).
+    it ships while the others' unique members still deploy (#3288, #6300). A frozen
+    user-scope install keeps a member an earlier link spelling wrote (#7410); *copy*
+    is the ``(source, destination)`` folder pair.
     """
+    if copy is not None and entry.endswith(".md") and entry.startswith(f"{folder}/"):
+        from apm_cli.integration.skill_adoption import keeps_earlier_link_spelling
+
+        if keeps_earlier_link_spelling(integrator, *copy, entry[len(folder) + 1 :]):
+            return False
     replay = getattr(integrator, "_replay_owners", None)
     if replay is not None and entry in replay:
         # A replay (frozen, audit) restores what the lock records: its per-file owner
@@ -810,6 +837,91 @@ def announce_committed_winners(ctx, committed) -> None:
     if winners is not None and winners.tied:
         prior, diagnostics = getattr(ctx, "existing_lockfile", None), ctx.diagnostics
         announce_winner_changes(winners, prior, diagnostics, committed=committed)
+        sources = getattr(skill, "skill_tied_sources", None) or {}
+        announce_renamed_ties(winners, sources, prior, committed, diagnostics)
+
+
+def announce_renamed_ties(winners: SkillWinners, sources, prior, committed, diagnostics) -> None:
+    """One warning per tie of skills whose source names differ but deploy under one
+    folder name (``Review`` and ``review``, #7083): one folder cannot hold both.
+
+    A tie of the same source name stays silent (#6300). "Once" comes from the lock
+    transition: the warning is printed only when a tied package is new to the lock or
+    changed since it, so a repeat install has nothing to say.
+    """
+    if diagnostics is None:
+        return
+    for name in sorted(winners.tied):
+        named = sources.get(name) or {}
+        keys = [key for key in winners.tied[name] if key in named]
+        if len(keys) < 2 or len({named[key] for key in keys}) < 2:
+            continue
+        if not any(_row_changed(prior, committed, key) for key in keys):
+            continue
+        from apm_cli.utils.diagnostics import shown_name
+
+        # Folder names come from package content: one escaped line each (no forged [!]).
+        listed = " and ".join(
+            f"'{shown_name(named[key])}' (from '{package_label(key)}')" for key in keys
+        )
+        diagnostics.warn(
+            f"Skills {listed} both deploy as skill '{name}', so one folder cannot hold "
+            "both. Rename one skill to keep both."
+        )
+
+
+def tied_source_names(winners: SkillWinners, listings, lockfile, apm_modules_dir):
+    """Each tied skill name's source folder name per package (``Review`` for ``review``).
+
+    A package this run lists is read from its listing; one the lock retains (a
+    targeted install of another package) from its installed tree, so the install
+    that creates a tie names it whichever package it installs (#7083).
+    """
+    sources: dict[str, dict[str, str]] = {}
+    for name, keys in winners.tied.items():
+        named = sources[name] = {}
+        for key in keys:
+            if key in listings:
+                source = _skill_source(*listings[key], name)
+                found = source.name if source is not None else None
+            else:
+                found = _retained_source_name(lockfile, apm_modules_dir, key, name)
+            if found is not None:
+                named[key] = found
+    return sources
+
+
+def _retained_source_name(lockfile, apm_modules_dir, key: str, name: str) -> str | None:
+    """The folder a lock-retained package ships as skill *name*: its native root or a
+    child of ``.apm/skills/`` or ``skills/`` (``None`` when it cannot be read)."""
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    row = lockfile.get_dependency(key) if lockfile is not None else None
+    if row is None or apm_modules_dir is None:
+        return None
+    try:
+        root = row.to_dependency_ref().get_install_path(Path(apm_modules_dir))
+        if (root / "SKILL.md").is_file() and promoted_skill_name(root.name) == name:
+            return root.name
+        for container in (root / ".apm" / "skills", root / "skills"):
+            for child in sorted(container.iterdir()) if container.is_dir() else ():
+                if promoted_skill_name(child.name) == name and (child / "SKILL.md").is_file():
+                    return child.name
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _row_changed(prior, committed, key: str) -> bool:
+    """Whether *key*'s package is new to the lock or resolved differently since *prior*."""
+    before = prior.get_dependency(key) if prior is not None else None
+    after = committed.get_dependency(key) if committed is not None else None
+    if before is None or after is None:
+        return True
+    return (before.resolved_commit, before.content_hash) != (
+        after.resolved_commit,
+        after.content_hash,
+    )
 
 
 def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
@@ -843,12 +955,13 @@ def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
         if winners.tie_loser(key, name):
             continue  # a same-depth loss is announced once, when the winner changes
         if diagnostics is not None:
-            shallower = "', '".join(winners.shallower_of(name))
-            diagnostics.warn_once(
-                f"Skill '{name}' not deployed: '{shallower}' also ships it, declared at a "
-                "shallower depth, and wins",
-                package=key,
-                key=f"shadowed-skill:{name}",
+            shallower = winners.shallower_of(name)
+            diagnostics.same_name_grouped(
+                f"shadowed-skill:{name}",
+                key,
+                lambda losers, name=name, shallower=shallower: shadowed_skill_message(
+                    name, shallower, losers
+                ),
             )
     if native_lost:
         # Only the root is contested: its uncontested children still deploy.

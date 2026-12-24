@@ -22,6 +22,7 @@ from apm_cli.deps.lockfile_write_authority import (
     remove_lockfile,
     restore_lockfile_bytes,
 )
+from apm_cli.utils.sealed_files import SealedImageChangedError
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -115,7 +116,8 @@ def run(ctx: InstallContext) -> None:
             rejected=frozenset(ctx.native_rejected_names),
             retired_harnesses=retired,
         )
-    except ClaudeNativePluginError:
+    except (ClaudeNativePluginError, SealedImageChangedError):
+        # A sealed-image refusal rolls the lock back too (#6825 review).
         previous = _with_reconciled_services(ctx.existing_lockfile, committed)
         if (
             previous is not None
@@ -132,7 +134,7 @@ def run(ctx: InstallContext) -> None:
         else:
             remove_lockfile(lock_path)
         raise
-    from apm_cli.install.overlay_withhold import name_native_withheld
+    from apm_cli.install.overlay_notes import name_native_withheld
     from apm_cli.install.service import InstallService
 
     name_native_withheld(ctx)

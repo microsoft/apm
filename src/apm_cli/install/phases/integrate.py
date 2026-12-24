@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import builtins
 import copy
-import os
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -194,9 +192,10 @@ def _resolve_download_strategy(
                 and not update_refs
             )
         fetch_commit = getattr(dep_ref, "fetch_commit", None)
-        if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
+        # A package new to the lock has no locked commit to move from (#7384).
+        if locked_dep and isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
             # #5525: its same-repo children were pinned to fetch_commit; reuse only that.
-            copy_check = bool(locked_dep) and locked_dep.resolved_commit == fetch_commit
+            copy_check = locked_dep.resolved_commit == fetch_commit
             if not copy_check:
                 # A moved commit is a changed ref (vetoes cache shortcuts, as branch_ref_drift).
                 ref_changed = True
@@ -207,7 +206,7 @@ def _resolve_download_strategy(
             proof = (
                 LOCKED_COPY_CONTENT_HASH
                 if content_hash_already_verified
-                else locked_copy_proof(locked_dep, install_path)
+                else locked_copy_proof(locked_dep, install_path, lockfile=ctx.existing_lockfile)
             )
             if proof is not None:
                 lockfile_match = True
@@ -300,16 +299,16 @@ def _resolve_download_strategy(
         and _dep_locked_chk.content_hash
         and not content_hash_already_verified
     ):
-        from apm_cli.deps.carried_license import verify_locked_package
+        from apm_cli.install.nested_packages import verify_locked_row
         from apm_cli.install.source_helpers import carried_licenses_for
 
         # The lock's own carried records are the baseline; a pre-#3556 entry
         # has none, so only exclude the copies this run carried (#3556).
-        if not verify_locked_package(
+        if not verify_locked_row(
             install_path,
-            _dep_locked_chk.content_hash,
+            _dep_locked_chk,
+            ctx.existing_lockfile,
             _dep_locked_chk.carried_licenses or carried_licenses_for(ctx, dep_key, _dep_locked_chk),
-            framed=_dep_locked_chk.content_hash_framed,
         ):
             from apm_cli.install.source_helpers import (
                 locked_content_mismatch_line,
@@ -322,7 +321,7 @@ def _resolve_download_strategy(
                     locked_content_mismatch_line(
                         dep_ref.get_unique_key(),
                         _dep_locked_chk.content_hash,
-                        observed_package_hash(_dep_locked_chk, install_path),
+                        observed_package_hash(_dep_locked_chk, install_path, ctx.existing_lockfile),
                     )
                     + " Re-downloading from the locked source."
                 )
@@ -538,7 +537,8 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     runs the interactive approval flow (or hard-errors in CI) and
     persists approved entries to the personal ``~/.apm/config.json``
     ``executables`` block (lowest authority, never committed to source
-    control) so the next install deploys them (#1873).
+    control) so the next install deploys them (#1873). Like the question at
+    the gate, the grant is staged and saved once the install commits.
     """
     if not ctx.blocked_executables:
         return
@@ -549,7 +549,9 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     recommend = tuple(getattr(getattr(policy, "executables", None), "recommend", None) or ())
     user_scope = is_user_scope(getattr(ctx, "scope", None))
-    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI") or not sys.stdin.isatty():
+    from apm_cli.install.trust_question import asks_trust, not_yet_asked
+
+    if not asks_trust(ctx):  # never a prompt in CI, a pipe or a --frozen replay
         first = ctx.blocked_executables[0].package_name
         msg = (
             f"{len(ctx.blocked_executables)} package(s) have executable primitives "
@@ -566,13 +568,8 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
             logger.warning(msg, symbol="warning")
             logger.info(remedy, symbol="info")
         return
-
-    from apm_cli.install.trust_question import not_yet_asked
-    from apm_cli.security.executables import (
-        load_user_executables,
-        prompt_executable_approval,
-        save_user_executables,
-    )
+    from apm_cli.install.trust_question import record_user_trust
+    from apm_cli.security.executables import load_user_executables, prompt_executable_approval
 
     # Seed the prompt with existing personal consent (not project entries,
     # which are read-only from the install pipeline's perspective).
@@ -584,18 +581,19 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
         recommend=recommend,
     )
 
-    # Persist new approvals to the personal config if the user approved
-    # anything new.
+    # New approvals join the map the question at the gate staged, saved once on commit.
     if updated and updated != allow_exec:
-        save_user_executables(updated, deny_exec)
+        staged = record_user_trust(updated, deny_exec, ctx=ctx, baseline=allow_exec)
         if ctx.logger:
             from apm_cli import config
             from apm_cli.core.remediation import EXECUTABLES_APPROVED
 
-            ctx.logger.info(
-                f"Updated {config.CONFIG_FILE}. {EXECUTABLES_APPROVED.sentence()}",
-                symbol="info",
+            done = (
+                f"Approval staged; it is saved to {config.CONFIG_FILE} once this install commits."
+                if staged
+                else f"Updated {config.CONFIG_FILE}."
             )
+            ctx.logger.info(f"{done} {EXECUTABLES_APPROVED.sentence()}", symbol="info")
 
     # Any package the user declined stays parked -- always surface a remedy
     # so the present-but-parked path is actionable on the decline branch too.

@@ -61,6 +61,7 @@ _COMPARED = frozenset(
         "git.remote",
         "http.connects",
         "http.requests",
+        "import.modules",
     }
 )
 

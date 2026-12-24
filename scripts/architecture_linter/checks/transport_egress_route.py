@@ -64,7 +64,8 @@ _ROUTE_CONSUMERS: Mapping[tuple[str, str], int] = MappingProxyType(
         ("src/apm_cli/install/phases/integrate.py", "SOURCE_ARCHIVE"): 1,
         ("src/apm_cli/install/pipeline.py", "SOURCE_ARCHIVE"): 1,
         ("src/apm_cli/install/pipeline.py", "SOURCE_PROBE"): 1,
-        ("src/apm_cli/install/validation.py", "SOURCE_PROBE"): 4,
+        ("src/apm_cli/install/validation.py", "SOURCE_PROBE"): 3,
+        ("src/apm_cli/install/virtual_validation.py", "SOURCE_PROBE"): 1,
         ("src/apm_cli/marketplace/client.py", "MARKETPLACE_FILE"): 3,
         ("src/apm_cli/models/dependency/reference.py", "SOURCE_ARCHIVE"): 1,
         ("src/apm_cli/policy/_policy_http.py", "POLICY_FETCH"): 2,
@@ -95,10 +96,6 @@ _SESSION_EXEMPTIONS: Mapping[tuple[str, str], tuple[int, str]] = MappingProxyTyp
         ("src/apm_cli/deps/artifactory_entry.py", "_NoNetrcSession"): (
             1,
             "registry-proxy session without ambient netrc (artifactory-netrc-isolation)",
-        ),
-        ("src/apm_cli/utils/archive.py", "_archive_session"): (
-            1,
-            "anonymous archive download session, built on first download",
         ),
     }
 )

@@ -30,10 +30,12 @@ import click
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
-from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
+from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
-from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
+from .local_bundle_paths import list_dry_run, refused_preview
+from .phases.targets import deploy_with_selected_roots
+from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
 
 if TYPE_CHECKING:
@@ -41,6 +43,23 @@ if TYPE_CHECKING:
     from apm_cli.policy.models import LocalBundleSubjects
 
     from .local_bundle_pending import BundleRecordStage
+
+
+def _warn_staged_instructions(logger, staged, targets, project_root, global_: bool) -> None:
+    """Issue #1207 D2.b: the compile hint for a bundle's staged instructions, a command
+    that runs (its work is the team's AGENTS.md, so under an empty team it stays plain)."""
+    names = sorted({t.name for t in targets})
+    remedy = (
+        BUNDLE_INSTRUCTIONS_STAGED
+        if global_
+        else runnable_compile(BUNDLE_INSTRUCTIONS_STAGED, Path(project_root), names)
+    )
+    logger.warning(
+        f"Bundle staged {len(staged)} instruction(s) "
+        f"for compile (target: {', '.join(names)}). "
+        f"{remedy.sentence()} "
+        "Reference: https://microsoft.github.io/apm/consumer/choose-harnesses/#compiled-outputs"
+    )
 
 
 def install_local_bundle(  # noqa: PLR0913
@@ -155,8 +174,11 @@ def install_local_bundle(  # noqa: PLR0913
         from .bundle_admission import (
             admit_bundle,
             bundle_policy_subjects,
+            filter_bundle_services,
             plugin_bundle_integrity,
             refuse_unmanaged_bundle_files,
+            warn_all,
+            with_path_subject,
         )
 
         policy_subjects = bundle_policy_subjects(bundle_info)
@@ -182,6 +204,7 @@ def install_local_bundle(  # noqa: PLR0913
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
+                lockfile=bundle_info.lockfile,
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
             else []
@@ -200,23 +223,14 @@ def install_local_bundle(  # noqa: PLR0913
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
+            source=bundle_source(bundle_arg),
         )
-        bundle_mcp_deps = _filter_bundle_executables(
+        bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
-            bundle_info=bundle_info,
-            allow_executables=allow_executables,
-            approval_key=bundle_approval_key,
-            exec_type="mcp",
-            logger=logger,
-            user_scope=global_,
-        )
-        bundle_lsp_deps = _filter_bundle_executables(
             bundle_lsp_deps,
             bundle_info=bundle_info,
             allow_executables=allow_executables,
             approval_key=bundle_approval_key,
-            exec_type="lsp",
-            logger=logger,
             user_scope=global_,
         )
         deployment_decision = EffectiveTargetDecision(
@@ -232,8 +246,9 @@ def install_local_bundle(  # noqa: PLR0913
             logger=logger,
             dry_run=dry_run,
             fetch_result=policy_fetch_result,
-            bundled_deps=policy_subjects,
+            bundled_deps=with_path_subject(policy_subjects, bundle_arg),
         )
+        warn_all(logger, approval_notices)  # only once policy admits the bundle (#7341)
         from .commit_gate import judge_bundle_manifest_scripts
 
         judge_bundle_manifest_scripts(
@@ -257,6 +272,7 @@ def install_local_bundle(  # noqa: PLR0913
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
 
+        _refuse_bundle_owner_conflicts(bundle_info, bundle_mcp_deps, bundle_lsp_deps, global_)
         deploy = functools.partial(
             integrate_local_bundle,
             bundle_info,
@@ -277,8 +293,13 @@ def install_local_bundle(  # noqa: PLR0913
             dry_run=dry_run,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
+        if dry_run and refused_preview(logger):
+            return  # under a block verdict the dry run shows only the refusal (#7426)
         before_deploy()  # validated and admitted: only now may the scope re-check write
-        result = deploy(dry_run=dry_run, logger=logger, create_config=create_config)
+        # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
+        result = deploy_with_selected_roots(
+            deploy, targets, project_root, explicit, dry_run, logger, create_config
+        )
 
         deployed, deployed_hashes = (
             result.get("deployed_files", []),
@@ -292,38 +313,31 @@ def install_local_bundle(  # noqa: PLR0913
             )
         skipped = result.get("skipped", 0)
 
-        # Issue #1207 D2.b: instructions staged into ``apm_modules/<slug>/.apm/instructions/``
-        # for targets without native instructions (opencode, codex, gemini) are compile
-        # input, never deployment claims (#3705); a compile hint says why AGENTS.md /
-        # GEMINI.md do not show them.
+        # #1207 D2.b: instructions staged under apm_modules/<slug>/.apm/instructions/ for
+        # targets without native instructions are compile input, never claims (#3705).
         staged_instructions = result.get("staged_files", [])
-        # Issue #1207 D2.c: legacy Claude bundle MCP metadata goes through
-        # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
-        # A Claude bundle always reconciles its owner, so a reinstall shipping no
-        # approved MCP retires the servers it wired earlier (#3956).
+        # #1207 D2.c: Claude bundle MCP goes through MCPIntegrator.install and always
+        # reconciles its owner, so a reinstall shipping none retires earlier servers (#3956).
         bundle_mcp_present = (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )
 
         if dry_run:
-            logger.dry_run_notice(
-                f"Would deploy {len(deployed) + len(staged_instructions)} file(s) from local bundle"
-            )
-            # IM5: list the files in default mode too, so users see WHICH would deploy.
-            _list_dry_run(
+            return list_dry_run(
                 logger,
                 (*deployed, *staged_instructions, *result.get("hook_config_files", [])),
+                deploys=len(deployed) + len(staged_instructions),
                 home=project_root,
                 rendered=deployed_hashes,
                 user_reach=global_ and not legacy_skill_paths,
+                mcp=(bundle_mcp_deps, targets, global_),
             )
-            return
 
         if bundle_mcp_present and bundle_info.source_dir is not None:
             from apm_cli.install.mcp.write_receipts import journal_mcp_writes
 
             # The bundle's MCP writes are recorded like any install's (#4801).
-            with journal_mcp_writes(project_root, user_scope=global_, logger=logger):
+            with journal_mcp_writes(project_root, user_scope=global_, logger=logger, bundle=True):
                 _wire_legacy_bundle_mcp_servers(
                     bundle_format=bundle_info.format,
                     targets=targets,
@@ -444,13 +458,7 @@ def install_local_bundle(  # noqa: PLR0913
 
         # Issue #1207 D2.b: post-install compile hint for staged instructions.
         if staged_instructions and not dry_run:
-            target_names = ", ".join(sorted({t.name for t in targets}))
-            logger.warning(
-                f"Bundle staged {len(staged_instructions)} instruction(s) "
-                f"for compile (target: {target_names}). "
-                f"{BUNDLE_INSTRUCTIONS_STAGED.sentence()} "
-                "Reference: https://microsoft.github.io/apm/consumer/choose-harnesses/#compiled-outputs"
-            )
+            _warn_staged_instructions(logger, staged_instructions, targets, project_root, global_)
 
         # Issue #1207 D2.c: route bundle ``mcp.json`` / ``.mcp.json`` (Anthropic plugin
         # format) through the MCP integrator, so each resolved target's native MCP config
@@ -460,6 +468,23 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _refuse_bundle_owner_conflicts(bundle_info, mcp_deps, lsp_deps, user_scope: bool) -> None:
+    """Refuse server names another owner holds before the bundle writes anything (#7232)."""
+    if bundle_info.source_dir is None or not (mcp_deps or lsp_deps):
+        return
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.lsp.integration import refuse_bundle_lsp_owner_conflicts
+    from apm_cli.install.mcp.ownership import refuse_mcp_owner_conflicts
+    from apm_cli.integration.mcp_config_view import bundle_mcp_owner_token
+    from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+    lockfile = LockFile.read(get_lockfile_path(_bundle_lock_root(user_scope))) or LockFile()
+    owner = _bundle_owner_key(bundle_info)
+    names = MCPIntegrator.get_server_names(list(mcp_deps))
+    refuse_mcp_owner_conflicts(lockfile, names, bundle_mcp_owner_token(owner))
+    refuse_bundle_lsp_owner_conflicts(lockfile, lsp_deps, owner)
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
@@ -480,10 +505,8 @@ def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
 
 
 def _refuse_unproven_legacy(kept: list[str], logger, *, user_scope: bool) -> None:
-    """Fail on legacy skill files no evidence proves APM deployed (#4360).
-
-    The lockfile keeps their rows; the files stay on disk for the user.
-    """
+    """Fail on legacy skill files no evidence proves APM deployed (#4360): the lockfile
+    keeps their rows and the files stay on disk for the user."""
     from ..integration.base_integrator import kept_edit_message
     from .errors import InstallFailureAlreadyRendered
 
@@ -496,6 +519,7 @@ def _parse_legacy_bundle_mcp_servers(
     bundle_dir: Path,
     *,
     bundle_format: str,
+    lockfile: dict[str, Any] | None = None,
 ) -> list[MCPDependency]:
     """Parse legacy bundle MCP metadata into self-defined dependencies.
 
@@ -507,6 +531,7 @@ def _parse_legacy_bundle_mcp_servers(
     _require_legacy_bundle_mcp_format(bundle_format)
     from urllib.parse import urlparse
 
+    from apm_cli.bundle.local_bundle import packed_mcp_targets
     from apm_cli.models.dependency.mcp import MCPDependency
 
     # Case-insensitive lookup, like the rest of bundle metadata filtering (HFS+/NTFS folding).
@@ -534,11 +559,12 @@ def _parse_legacy_bundle_mcp_servers(
     if not isinstance(servers, dict):
         return []
 
+    limits = packed_mcp_targets(lockfile)  # the author's targets: limits (#7332)
     out: list[MCPDependency] = []
     for name, cfg in servers.items():
         if not isinstance(name, str) or not isinstance(cfg, dict):
             continue
-        spec = dict(cfg)
+        spec = {**cfg, **limits.get(name, {})}
         transport = str(spec.get("type") or spec.get("transport") or "").strip().lower()
         if transport in {"http", "sse", "streamable-http"}:
             url = spec.get("url")
@@ -602,42 +628,6 @@ def effective_bundle_allow_map(
     )
 
 
-def _filter_bundle_executables(
-    dependencies: list[Any],
-    *,
-    bundle_info,
-    allow_executables: dict[str, dict[str, bool]] | None,
-    approval_key: str | None,
-    exec_type: str,
-    logger,
-    user_scope: bool,
-) -> list[Any]:
-    """Apply executable trust to the exact bundle artifact, never its claimed name."""
-    from ..security.executables import (
-        exec_map_authorizes_all,
-        local_bundle_approval_hint,
-        package_type_approved,
-    )
-
-    if not dependencies or exec_map_authorizes_all(allow_executables):
-        return dependencies
-    if approval_key is None:
-        raise ValueError("Local bundle executable approval requires an artifact digest")
-    if package_type_approved(allow_executables, (approval_key,), exec_type):
-        return dependencies
-    noun = "executable" if len(dependencies) == 1 else "executables"
-    lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
-    if bundle_type_denied(allow_executables, approval_key, exec_type):
-        logger.warning(
-            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope)}"
-        )
-    else:
-        logger.warning(
-            f"{lead}. " + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
-        )
-    return []
-
-
 def bundle_type_denied(allow_executables: Any, approval_key: str, exec_type: str) -> bool:
     """Whether a deny of this exact bundle, not a missing approval, withholds *exec_type*."""
     from ..security.trust import package_denies_type
@@ -646,19 +636,29 @@ def bundle_type_denied(allow_executables: Any, approval_key: str, exec_type: str
     return package_denies_type(context, (approval_key,), exec_type)
 
 
-def bundle_denied_hint(approval_key: str, exec_type: str, *, user_scope: bool) -> str:
+def bundle_denied_hint(
+    approval_key: str, exec_type: str, *, user_scope: bool, allow_executables: Any = None
+) -> str:
     """Name the deny and the user's own command that lifts it (RA-041).
 
     The one wording for a denied local bundle's hooks, MCP and LSP: a deny is
-    never reported as a pending approval.
+    never reported as a pending approval. The command lifts it in the store that
+    holds it (``--user`` for a personal deny), as explain prints it.
     """
     from ..core.remediation import LOCAL_BUNDLE_EXECUTABLES_DENIED
-    from ..security.trust import approve_command
+    from ..security.executables import LAYER_PROJECT_DENY, LAYER_USER_DENY
+    from ..security.executables_support import ORG_DENY_REMEDY, deny_decision, lift_deny_command
 
     install = "apm install -g <bundle-path>" if user_scope else "apm install <bundle-path>"
+    ctx = getattr(allow_executables, "trust_context", None)
+    decision = deny_decision(ctx, approval_key, exec_type) if ctx is not None else None
+    layer = decision.deciding_layer if decision is not None else LAYER_PROJECT_DENY
+    if layer not in (LAYER_USER_DENY, LAYER_PROJECT_DENY):  # an org rule: no approve lifts it
+        return f"{exec_type} is denied for this exact bundle ({approval_key}) by org policy; {ORG_DENY_REMEDY}."
+    command = lift_deny_command(layer, approval_key, user_scope=user_scope)
     remedy = LOCAL_BUNDLE_EXECUTABLES_DENIED.bind(
         key=approval_key, exec_type=exec_type, install=install
-    ).with_command(approve_command(approval_key, user_scope=user_scope))
+    ).with_command(command)
     return (
         f"{exec_type} is denied for this exact bundle ({approval_key}). "
         f"To {remedy.fixes_promise}, run:\n    {remedy.command}\nthen {remedy.then}."
@@ -688,6 +688,7 @@ def _stage_bundle_executables(
     scope_dir: Path | None,
     create_config: bool,
     policy_subjects: LocalBundleSubjects,
+    source: str | None = None,
 ) -> BundleRecordStage | None:
     """Stage this install's exact-content key and executable types; not on dry runs.
 
@@ -708,7 +709,15 @@ def _stage_bundle_executables(
         approval_key,
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
+        source=source if approval_key else None,
     )
+
+
+def bundle_source(bundle_arg: str) -> str:
+    """The resolved path a bundle argument names: install records it, deny matches it."""
+    import os
+
+    return os.path.realpath(os.path.expanduser(bundle_arg))
 
 
 def _bundle_owner_key(bundle_info) -> str:
@@ -775,14 +784,6 @@ def _bootstrap_project_manifest(logger) -> None:
     logger.success(f"Created {APM_YML_FILENAME}")
 
 
-def _list_dry_run(logger, paths, *, home: Path, rendered, user_reach: bool) -> None:
-    """A dry run's file list (each path once: targets can share .agents/skills) and,
-    under -g, the legacy skill copies the real run would remove (#6254)."""
-    for path in dict.fromkeys(paths):
-        logger.tree_item(path)
-    preview_bundle_legacy_skills(home, rendered, logger, enabled=user_reach)
-
-
 def _bundle_lock_root(user_scope: bool) -> Path:
     """The scope's lockfile directory, apart from where files deploy.
 
@@ -806,49 +807,52 @@ def _wire_legacy_bundle_mcp_servers(
     deps: list[MCPDependency],
     owner: str | None = None,
 ) -> int:
-    """Wire legacy bundle MCP servers through ``MCPIntegrator.install``.
-
-    Returns the count of newly configured/updated MCP servers.
-    """
+    """Wire bundle MCP servers (warning on pack sentinels); return the count configured."""
     _require_legacy_bundle_mcp_format(bundle_format)
     if not deps and owner is None:
         return 0
 
     target_names = [t.name for t in targets]
-    if owner is None:
-        from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.install.mcp.write_receipts import journaled_mcp_names
+    from apm_cli.models.dependency.mcp import warn_pack_redacted
 
-        count = MCPIntegrator.install(
-            deps,
-            verbose=verbose,
-            apm_config={"targets": target_names, "scripts": {}},
-            project_root=project_root,
-            user_scope=user_scope,
-            explicit_target=target_names,
-            logger=logger,
-            fail_on_write_error=True,
-        )
-    else:
-        from apm_cli.deps.lockfile import get_lockfile_path
-        from apm_cli.install.mcp.integration import run_owned_mcp_integration
+    try:
+        if owner is None:
+            from apm_cli.integration.mcp_integrator import MCPIntegrator
 
-        count = run_owned_mcp_integration(
-            dependencies=deps,
-            owner=owner,
-            lock_path=get_lockfile_path(_bundle_lock_root(user_scope)),
-            target_runtimes=target_names,
-            verbose=verbose,
-            project_root=project_root,
-            user_scope=user_scope,
-            logger=logger,
-        )
+            count = MCPIntegrator.install(
+                deps,
+                verbose=verbose,
+                apm_config={"targets": target_names, "scripts": {}},
+                project_root=project_root,
+                user_scope=user_scope,
+                explicit_target=target_names,
+                logger=logger,
+                fail_on_write_error=True,
+            )
+        else:
+            from apm_cli.deps.lockfile import get_lockfile_path
+            from apm_cli.install.mcp.integration import run_owned_mcp_integration
+
+            count = run_owned_mcp_integration(
+                dependencies=deps,
+                owner=owner,
+                lock_path=get_lockfile_path(_bundle_lock_root(user_scope)),
+                target_runtimes=target_names,
+                verbose=verbose,
+                project_root=project_root,
+                user_scope=user_scope,
+                logger=logger,
+            )
+    finally:
+        # Only servers this run wrote: never a skipped or unchanged one (#7335), and
+        # also when a later write failed after earlier ones landed (#7356).
+        warn_pack_redacted([d for d in deps if d.name in journaled_mcp_names()], logger)
 
     if count:
         joined = ", ".join(target_names)
         logger.success(f"Wired {count} MCP server(s) from bundle .mcp.json (target(s): {joined})")
-    elif deps:
-        # Bundle declared servers but none applied (targets all gated out, or all
-        # servers already configured): emit an info line as a paper trail.
+    elif deps:  # none applied (all gated out or already configured): a paper trail
         joined = ", ".join(target_names)
         logger.info(
             f"Bundle .mcp.json declared {len(deps)} server(s); "
@@ -911,11 +915,9 @@ def _wire_bundle_lsp_servers(
     owner: str,
     force: bool = False,
 ):
-    """Wire bundle LSP servers through the canonical owned lifecycle.
-
-    Returns the ``LSPUserEntryConflictError`` the caller raises once the
-    bundle's other writes are recorded, or ``None``.
-    """
+    """Wire bundle LSP servers through the canonical owned lifecycle; return the
+    ``LSPUserEntryConflictError`` the caller raises once the bundle's other writes are
+    recorded, or ``None``."""
     from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.install.errors import LSPUserEntryConflictError
     from apm_cli.install.lsp.integration import run_owned_lsp_integration

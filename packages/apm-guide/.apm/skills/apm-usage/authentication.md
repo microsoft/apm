@@ -143,6 +143,12 @@ a package string does not parse, which tries anonymously first and sends a
 credential only on an auth challenge: a 401, or a 404 that GHES returns for a
 private repository.
 
+Every credential value APM resolves (env var, `gh auth token`, git credential
+helper, Azure CLI, registry and catalog variables, URL userinfo) is masked in
+console, log, `--json` and Git diagnostic output, with its URL-encoded and
+Basic-auth forms. Values under 8 characters are not guaranteed to be masked, so
+do not share logs that contain short passwords as-is.
+
 For multi-account Git Credential Manager setups, see the [Multi-account Git Credential Manager](https://microsoft.github.io/apm/getting-started/authentication/#multi-account-git-credential-manager) section in the main authentication guide.
 
 ## SSH clone prerequisites

@@ -12,7 +12,6 @@ separate decisions owned elsewhere.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -33,7 +32,6 @@ from ..core.target_catalog import (
     normalize_target_name,
 )
 from ..core.target_detection import (
-    AgentsTargetDeprecationWarning,
     EffectiveTargetDecision,
     parse_target_field,
 )
@@ -376,11 +374,21 @@ class ManifestTargetDeclaration:
                     self._raise_invalid_selection()
             return None
         names, _vendor = _split_vendor_targets(
-            parse_targets_field(data, allow_empty_singular=not strict)
+            parse_targets_field(self._singular_resolved(data), allow_empty_singular=not strict)
         )
         if self.empty_team:
             return []
         return names or None
+
+    def _singular_resolved(self, data: dict[str, Any]) -> dict[str, Any]:
+        """A valid singular ``target:`` with aliases resolved as install resolves them.
+
+        The singular key still admits ``agents`` (OpenAPM 4.2.1), which the plural
+        vocabulary refuses, so its names go through :attr:`canonical` first (#7111).
+        """
+        if self.spelling != "target" or "targets" in data or not self._is_valid():
+            return data
+        return {"target": list(self.canonical)} if self.canonical else data
 
     def _raise_invalid_selection(self) -> None:
         from ..core.errors import TargetResolutionError
@@ -504,10 +512,7 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         rewritten = {**dict(declaration.fields), "targets": names}
         _ = ManifestTargetDeclaration.from_mapping(rewritten, declaration.source_path).selection
         return tuple(names)
-    with warnings.catch_warnings():
-        # Rewriting away from the alias is the fix this warning asks for.
-        warnings.simplefilter("ignore", AgentsTargetDeprecationWarning)
-        selection = declaration.selection
+    selection = declaration.selection
     vendor = declaration.vendor_targets  # normalized: X-Acme-Agent reads x-acme-agent
     if selection is None:
         # Vendor-only (x-acme-agent): nothing deploys, but the declaration stays.

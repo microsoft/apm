@@ -8,13 +8,12 @@ primitives & constitution are unchanged.
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple  # noqa: UP035
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..core import remediation as _advice
 from ..core.target_catalog import accepted_target_values, get_target_capability
 from ..core.target_detection import (
     CompileTargetType,
-    get_dedup_rules_dir,
     should_compile_agents_md,
     should_compile_claude_md,
     should_compile_copilot_instructions_md,
@@ -35,6 +34,7 @@ from .claude_agents_md import (
     user_claude_md_imports_agents_md,
     without_claude_rule_instructions,
     without_directory_instructions,
+    without_team_claude_rules,
 )
 from .claude_formatter import CLAUDE_HEADER, ClaudeFormatter
 from .config_file import apply_compilation_section
@@ -48,17 +48,23 @@ from .constants import (
 from .footer import VALID_AGENTS_MD_MODES, build_generation_footer
 from .inventory import CompileInventory
 from .link_resolver import (
+    UnifiedLinkResolver,
     instruction_link_inliner,
+    primitive_link_errors,
     resolve_markdown_links,
-    validate_link_targets,
 )
 from .managed_section import ManagedSectionError
 from .output_writer import output_error_message, refuse_unsafe_output
 from .root_context_protection import (
     _build_expected_rule_filenames,
+    _detect_deployed_instructions,  # noqa: F401 -- re-exported for callers
     _get_deployed_instruction_filenames,
     _instruction_rule_filename,
+    compile_outside_declared_team,
+    declares_claude_only_team,
+    dedup_rule_instructions,
     hand_authored_root_context_blocks_write,
+    team_compile_families,
 )
 from .template_builder import (
     TemplateData,
@@ -90,33 +96,6 @@ _AGENTS_ROOT_GENERATED_MARKERS = (
 )
 # Compatibility alias for callers that imported the former module constant.
 _COPILOT_ROOT_GENERATED_MARKER = AGENTS_MD_GENERATED_MARKER
-
-
-def _detect_deployed_instructions(
-    rules_dir: Path,
-    base_dir: Path,
-    warn_fn: Callable[[str], None],
-    expected_filenames: set[str] | None = None,
-) -> bool:
-    """Return True when rules_dir contains at least one rule file safely inside base_dir.
-
-    Shared by the Claude, Copilot, and Antigravity compile paths: each passes
-    its own target-specific rules directory (.claude/rules/, .github/instructions/,
-    or .agents/rules/) so the detection logic stays in one place (R0801 guard).
-    """
-    if not rules_dir.is_dir():
-        return False
-    from ..utils.path_security import PathTraversalError, ensure_path_within
-
-    try:
-        ensure_path_within(rules_dir, base_dir)
-    except PathTraversalError:
-        warn_fn(f"{rules_dir} is a symlink outside the project root -- ignoring")
-        return False
-
-    if expected_filenames is not None:
-        return any((rules_dir / name).is_file() for name in expected_filenames)
-    return any(rules_dir.glob("*.md"))
 
 
 # Compiler families allowed inside a multi-target frozenset (built by
@@ -309,6 +288,9 @@ class AgentsCompiler:
         self._deploy_inventory: CompileInventory | None = None
         self._protected_root_context_paths: set[Path] = set()
         self._agents_md_outputs: set[Path] = set()
+        self.planned_agents_md: dict[
+            Path, str
+        ] = {}  # dry run: AGENTS.md path -> bytes a compile writes (#6981 --check)
         self._claude_consumes_agents_md = False
 
     def _log(self, method: str, message: str, **kwargs):
@@ -365,6 +347,7 @@ class AgentsCompiler:
         self.errors.clear()
         self._protected_root_context_paths.clear()
         self._agents_md_outputs.clear()
+        self.planned_agents_md.clear()
         self._logger = logger
         # Placement is valid only for this invocation's primitive snapshot.
         self._distributed_placement = None
@@ -522,7 +505,12 @@ class AgentsCompiler:
         Returns:
             CompilationResult: Result of the AGENTS.md compilation.
         """
-        if is_claude_only_target(config.target) and not config.no_dedup:
+        # AGENTS.md takes its shape from the team, never from --target or local
+        # folders, so every clone of one commit compiles the same bytes (#6981).
+        team = team_compile_families(self.base_dir)
+        self._agents_md_team = team
+        self._agents_md_shape = config.target if team is None else team
+        if team is None and is_claude_only_target(config.target) and not config.no_dedup:
             claude_primitives = without_claude_rule_instructions(
                 primitives, self.base_dir, lambda msg: self._log("warning", msg)
             )
@@ -534,7 +522,19 @@ class AgentsCompiler:
                     symbol="info",
                 )
             primitives = claude_primitives
-        if is_claude_only_target(config.target) and (
+        elif declares_claude_only_team(self.base_dir) and not config.no_dedup:
+            # A declared Claude-only team reads AGENTS.md through Claude alone, so
+            # what its lock records as .claude/rules/ files is not repeated (#7014).
+            claude_primitives = without_team_claude_rules(primitives, self.base_dir)
+            if claude_primitives is not primitives:
+                self._log(
+                    "progress",
+                    "Instructions the lock records in .claude/rules/ -- omitting them"
+                    " from AGENTS.md so Claude reads each once",
+                    symbol="info",
+                )
+            primitives = claude_primitives
+        if is_claude_only_target(self._agents_md_shape) and (
             config.strategy != "distributed" or config.single_agents
         ):
             primitives = without_directory_instructions(
@@ -591,39 +591,15 @@ class AgentsCompiler:
         # AGENTS.md for instructions, so dedup must not fire for those
         # targets (issue #1678).
         # --force-instructions / --no-dedup lets users opt out entirely.
-        dedup_coverage = "deployed rules already cover this target"
-        if config.no_dedup:
-            skip_instructions = False
-            self._log(
-                "progress",
-                "Including instructions in AGENTS.md (--force-instructions overrides deduplication)",
-                symbol="info",
-            )
-        else:
-            dedup_rules = get_dedup_rules_dir(config.target)
-            if dedup_rules is None:
-                skip_instructions = False
-            else:
-                rules_dir_rel, target_key = dedup_rules
-                dep_dir = self.base_dir / rules_dir_rel
-                log_dep_dir = f"{rules_dir_rel}/"
-                dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
-
-                expected_filenames = _build_expected_rule_filenames(target_key, primitives)
-
-                skip_instructions = _detect_deployed_instructions(
-                    dep_dir,
-                    self.base_dir,
-                    lambda msg: self._log("warning", msg),
-                    expected_filenames=expected_filenames,
-                )
-                if skip_instructions:
-                    self._log(
-                        "progress",
-                        f"Instructions already in {log_dep_dir} -- omitting from"
-                        " AGENTS.md to avoid duplicate context",
-                        symbol="info",
-                    )
+        primitives, skip_instructions, dedup_coverage = dedup_rule_instructions(
+            self.base_dir,
+            config,
+            primitives,
+            info=lambda msg: self._log("progress", msg, symbol="info"),
+            warn=lambda msg: self._log("warning", msg),
+            shape=getattr(self, "_agents_md_shape", config.target),
+            team_known=getattr(self, "_agents_md_team", None) is not None,
+        )
 
         # Prepare configuration for distributed compilation
         distributed_config = {
@@ -632,6 +608,7 @@ class AgentsCompiler:
             "source_attribution": config.source_attribution,
             "debug": config.debug,
             "clean_orphaned": config.clean_orphaned,
+            "personal_compile": compile_outside_declared_team(self.base_dir, config.target),
             "defer_orphan_cleanup": True,
             "defer_orphan_warnings": config.agents_md_mode == "managed_section",
             "dry_run": config.dry_run,
@@ -644,12 +621,14 @@ class AgentsCompiler:
                 distributed_compiler,
             ),
         }
-        if is_claude_only_target(config.target):
+        if is_claude_only_target(getattr(self, "_agents_md_shape", config.target)):
+            inventory = self._source_inventory
             distributed_config["placement_map"] = pin_directory_placements(
                 distributed_config["placement_map"],
                 self.base_dir,
                 lambda msg: self.warnings.append(msg),
                 source_dir=self.source_dir,
+                ignored=(inventory.git_ignored().covers_directory if inventory else None),
             )
 
         # Compile distributed
@@ -777,6 +756,7 @@ class AgentsCompiler:
         distributed_result.stats["root_context_files_protected"] = protected_agents_count
         if config.dry_run:
             self._agents_md_outputs.update(pending_outputs)
+            self.planned_agents_md.update(pending_outputs)
             distributed_result.stats["agents_files_generated"] = len(pending_outputs)
             distributed_result.stats["nested_git_placements_skipped"] = nested_git_skips
             return CompilationResult(
@@ -848,7 +828,7 @@ class AgentsCompiler:
             CompilationResult: Result of single-file compilation.
         """
         # Validate primitives
-        validation_errors = self.validate_primitives(primitives)
+        validation_errors = self.validate_primitives(primitives, single_file=True)
         if validation_errors:
             self.errors.extend(validation_errors)
 
@@ -874,6 +854,15 @@ class AgentsCompiler:
         written = len(self.errors) == errors_before
         if not write_blocked and written and output_file.name == "AGENTS.md":
             self._agents_md_outputs.add(output_file)
+            if config.dry_run:
+                from .injector import ConstitutionInjector  # the CLI's final bytes (#7230)
+
+                final = ConstitutionInjector(str(self.base_dir)).inject(
+                    content, with_constitution=config.with_constitution, output_path=output_file
+                )[0]
+                self.planned_agents_md[output_file] = self._prepare_output_content_with_config(
+                    output_path, final, config
+                )
             if not config.dry_run and self._claude_consumes_agents_md:
                 record_compiled_instructions(
                     self.base_dir, {output_file: list(primitives.instructions)}
@@ -1378,7 +1367,9 @@ class AgentsCompiler:
             has_critical_security=any(r.has_critical_security for r in results),
         )
 
-    def validate_primitives(self, primitives: PrimitiveCollection) -> list[str]:
+    def validate_primitives(
+        self, primitives: PrimitiveCollection, *, single_file: bool = False
+    ) -> list[str]:
         """Validate primitives for compilation.
 
         Args:
@@ -1388,6 +1379,9 @@ class AgentsCompiler:
             List[str]: List of validation errors.
         """
         errors = []
+        # The compile lookup the run resolves links with: what it resolves is not missing.
+        resolver = UnifiedLinkResolver(self.source_dir)
+        resolver.register_contexts(primitives)
 
         # Validate each primitive
         for primitive in primitives.all_primitives():
@@ -1405,8 +1399,7 @@ class AgentsCompiler:
 
             # Validate markdown links in each primitive's content using its own directory as base
             if hasattr(primitive, "content") and primitive.content:
-                primitive_dir = primitive.file_path.parent
-                link_errors = validate_link_targets(primitive.content, primitive_dir)
+                link_errors = primitive_link_errors(primitive, resolver, single_file)
                 if link_errors:
                     file_path = portable_relpath(primitive.file_path, self.source_dir)
 
@@ -1428,11 +1421,15 @@ class AgentsCompiler:
         # Links resolve while the template data is built, per instruction (#6035).
         return generate_agents_md_template(template_data, config.agents_md_mode)
 
-    def _instruction_link_inliner(self, primitives: PrimitiveCollection, config: CompilationConfig):
-        """Per-instruction single-file link resolution (#6035), or ``None``."""
+    def _instruction_link_inliner(
+        self, primitives: PrimitiveCollection, config: CompilationConfig, output_dir: Path
+    ):
+        """Single-file link resolution (#6035) for a file in *output_dir* (#7219)."""
         if not config.resolve_links:
             return None
-        return instruction_link_inliner(self.source_dir, primitives, self.warnings, self.base_dir)
+        return instruction_link_inliner(
+            self.source_dir, primitives, self.warnings, self.base_dir, output_dir
+        )
 
     def _generate_template_data(
         self, primitives: PrimitiveCollection, config: CompilationConfig
@@ -1452,7 +1449,9 @@ class AgentsCompiler:
         instructions_content = build_conditional_sections(
             primitives.instructions,
             source_dir=self.source_dir,
-            resolve_links=self._instruction_link_inliner(primitives, config),
+            resolve_links=self._instruction_link_inliner(
+                primitives, config, (self.base_dir / config.output_path).parent
+            ),
         )
 
         # Metadata (version only; timestamp intentionally omitted for determinism)
@@ -1634,7 +1633,9 @@ class AgentsCompiler:
     ) -> str:
         """Generate root Copilot instructions content from global instruction primitives."""
         inline = self._instruction_link_inliner(
-            primitives if primitives is not None else PrimitiveCollection(), config
+            primitives if primitives is not None else PrimitiveCollection(),
+            config,
+            self.base_dir / ".github",
         )
         # Functional marker and Build ID are always present (injection/drift/cleanup coupling).
         sections = [

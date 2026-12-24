@@ -1159,6 +1159,8 @@ def _resolve_target_runtimes(
 
     if selection_source is _TargetSelectionSource.RUNTIME:
         logger.progress(f"Targeting specific runtime: {', '.join(target_runtimes)}")
+    elif selection_source is _TargetSelectionSource.TARGET and not target_runtimes:
+        pass  # an empty team: no runtime to name, and the run says why elsewhere (D4)
     elif selection_source is _TargetSelectionSource.TARGET:
         runtime_label = "runtime" if len(target_runtimes) == 1 else "runtimes"
         logger.progress(f"Targeting specific {runtime_label}: {', '.join(target_runtimes)}")
@@ -1276,7 +1278,12 @@ def _print_user_wide_configs(console: Any, runtimes: list[str], project_root: An
             highlight=False,
         )
     for rt in runtimes:
-        path = ClientFactory.user_wide_config_display(rt)
+        path = None
+        if ClientFactory.user_wide_config_display(rt):
+            # The file the adapter resolves ($HERMES_HOME honoured), not its display spelling.
+            from apm_cli.install.mcp.user_wide_notice import user_wide_display
+
+            path = user_wide_display(rt, project_root)
         if path:
             console.print(
                 f"|     +- user-wide: {path} (all {harness_label(rt)} workspaces)",
@@ -1358,6 +1365,7 @@ def _install_self_defined_deps(
     """
     from apm_cli.adapters.client.base import MCPClientAdapter
     from apm_cli.install.mcp.native_runtimes import (
+        loaded_from_plugin,
         native_runtimes_of,
         retire_native_runtime_claims,
     )
@@ -1388,7 +1396,7 @@ def _install_self_defined_deps(
     )
     # Runtimes that load a server natively from its plugin never get APM's copy.
     self_defined_deps = [
-        dep for dep in self_defined_deps if not set(target_runtimes) <= native_runtimes_of(dep)
+        dep for dep in self_defined_deps if not loaded_from_plugin(dep, target_runtimes)
     ]
     protected_clients = native_comparison_clients(
         target_runtimes, project_root=project_root, user_scope=user_scope
@@ -1675,39 +1683,6 @@ def _hint_trust_for_written(written_connections: builtins.set, logger, *, user_s
         emit_trust_hints(hints, lambda hint: _rich_info(hint, symbol="info"))
 
 
-def _print_mcp_summary(
-    console,
-    configured_count: int,
-    successful_updates: builtins.set,
-    skipped_count: int = 0,
-) -> None:
-    """Print the MCP install summary footer panel."""
-    if not console:
-        return
-    skipped = f"skipped {skipped_count} server{'s' if skipped_count != 1 else ''}"
-    if skipped_count and configured_count <= 0:
-        verdict_record.unknown("mcp skipped servers")
-        console.print(f"[yellow]{STATUS_SYMBOLS['warning']} {skipped.capitalize()}[/yellow]")
-        return
-    if configured_count > 0:
-        verdict_record.unknown("mcp configured servers")  # a write is never a no-op
-        # Use successful_updates (not servers_to_update) for accurate counts.
-        # servers_to_update = all drift-detected servers (some may have failed).
-        # successful_updates = servers that were re-applied AND succeeded.
-        update_count = builtins.len(successful_updates)
-        new_count = configured_count - update_count
-        parts = []
-        if new_count > 0:
-            parts.append(f"configured {new_count} server{'s' if new_count != 1 else ''}")
-        if update_count > 0:
-            parts.append(f"updated {update_count} server{'s' if update_count != 1 else ''}")
-        if skipped_count:
-            parts.append(skipped)
-        console.print(f"[green]{STATUS_SYMBOLS['success']} {', '.join(parts).capitalize()}[/green]")
-    else:
-        console.print(f"[green]{STATUS_SYMBOLS['success']} All servers up to date[/green]")
-
-
 def run_mcp_install(  # noqa: PLR0913
     mcp_deps: list,
     runtime: str | None = None,
@@ -1829,13 +1804,11 @@ def run_mcp_install(  # noqa: PLR0913
             console=console,
         )
     ).runtime_list()
+    from apm_cli.install.mcp.mcp_destinations import record_mcp_write_set
+
+    record_mcp_write_set(target_runtimes)  # the held-entry guard reads this one resolution
     if target_runtimes is None:
-        if fail_on_write_error:
-            raise RequiredIntegrationError(
-                "MCP dependencies are declared, but no effective target can accept "
-                "their configuration. Choose a supported --target and retry."
-            )
-        return 0
+        return _no_mcp_runtime(target_decision, fail_on_write_error)
 
     _validate_target_configs(
         target_runtimes,
@@ -2056,12 +2029,38 @@ def run_mcp_install(  # noqa: PLR0913
         )
 
     # Close the panel
+    from apm_cli.install.mcp.status_line import apm_written_servers, print_mcp_summary
     from apm_cli.integration.mcp_install_support import SKIPPED_SERVERS
 
-    _print_mcp_summary(console, configured_count, successful_updates, len(SKIPPED_SERVERS))
+    print_mcp_summary(
+        console,
+        configured_count,
+        successful_updates,
+        len(SKIPPED_SERVERS),
+        written_servers=apm_written_servers(mcp_deps, dep_runtimes),
+    )
     SKIPPED_SERVERS.clear()
     _hint_trust_for_written(written_connections, logger, user_scope=user_scope)
     if claude_targeted:
         ClaudeClientAdapter.emit_install_run_summary()
 
     return configured_count
+
+
+def refuses_without_mcp_runtime(target_decision) -> bool:
+    """Whether a run that declares MCP and resolves no MCP runtime refuses: every run but
+    the empty team, which configures nothing (D4). Install and audit read this one rule."""
+    return not (target_decision is not None and target_decision.value == [])
+
+
+def _no_mcp_runtime(target_decision, fail_on_write_error: bool) -> int:
+    """No MCP runtime resolved: an empty team configures nothing (the run's [i] line says
+    so, D4); otherwise a strict run refuses, as before."""
+    if not refuses_without_mcp_runtime(target_decision):
+        return 0
+    if fail_on_write_error:
+        raise RequiredIntegrationError(
+            "MCP dependencies are declared, but no effective target can accept "
+            "their configuration. Choose a supported --target and retry."
+        )
+    return 0

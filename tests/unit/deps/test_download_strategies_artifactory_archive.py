@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import warnings
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -96,6 +97,26 @@ def _make_zip(files: dict[str, bytes], root_prefix: str = "repo-main/") -> bytes
         zf.mkdir(root_prefix)
         for rel_path, data in files.items():
             zf.writestr(root_prefix + rel_path, data)
+    return buf.getvalue()
+
+
+def _subdir_zip(outside: list[tuple[str, str, str]]) -> bytes:
+    """A repo-main/ zip with pkg/apm.yml, then *outside* members in order.
+
+    Each member is (kind, name, data): a regular file's bytes or a link's
+    target. A repeated name is the duplicate under test, not a mistake.
+    """
+    buf = io.BytesIO()
+    with warnings.catch_warnings(), zipfile.ZipFile(buf, "w") as zf:
+        warnings.simplefilter("ignore", UserWarning)
+        zf.writestr("repo-main/", "")
+        zf.writestr("repo-main/pkg/apm.yml", b"name: pkg\n")
+        for kind, name, data in outside:
+            member = zipfile.ZipInfo(f"repo-main/{name}")
+            if kind == "link":
+                member.create_system = 3
+                member.external_attr = 0o120777 << 16
+            zf.writestr(member, data)
     return buf.getvalue()
 
 
@@ -371,10 +392,12 @@ class TestDownloadArtifactoryArchive:
                 d.download_artifactory_archive(
                     "art.example.com", "apm", "owner", "repo", "main", tmp_path / "pkg"
                 )
+        # The member's name is refused before its link is resolved, and is
+        # shown escaped, so it cannot forge an output line.
         lines = str(refused.value).split("\n")
-        assert len(lines) == 2
-        assert "archive member 'a?[+] Installed?[2K' is a symbolic link" in lines[0]
-        assert lines[1].startswith("  Ask the package author to replace 'a?[+] Installed?[2K'")
+        assert len(lines) == 1
+        assert "\x1b" not in lines[0]
+        assert "Refusing to extract entry with a colon or control character: " in lines[0]
 
     def test_valid_archive_replaces_the_existing_target(self, tmp_path: Path) -> None:
         target = tmp_path / "pkg"
@@ -391,6 +414,75 @@ class TestDownloadArtifactoryArchive:
             )
         assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
         assert [p.name for p in target.iterdir()] == ["apm.yml"]
+
+    @pytest.mark.parametrize(
+        "outside",
+        [
+            pytest.param(
+                [("link", "other/x", "../pkg/apm.yml"), ("file", "other/x", "regular\n")],
+                id="left-out-link-then-file",
+            ),
+            pytest.param(
+                [("file", "other/x", "regular\n"), ("link", "other/x", "../pkg/apm.yml")],
+                id="file-then-left-out-link",
+            ),
+            pytest.param(
+                [("link", "other/Y", "../pkg/apm.yml"), ("link", "other/y", "../pkg/apm.yml")],
+                id="left-out-links-case-fold",
+            ),
+            pytest.param(
+                [
+                    ("link", "other/x", "../pkg/apm.yml"),
+                    ("file", "other/x", "regular\n"),
+                    ("link", "other/Y", "../pkg/apm.yml"),
+                    ("link", "other/y", "../pkg/apm.yml"),
+                ],
+                id="all-in-one-archive",
+            ),
+            pytest.param(
+                [("link", "other/Z", "/etc/passwd"), ("link", "other/z", "/etc/hosts")],
+                id="left-out-links-with-absolute-targets",
+            ),
+        ],
+    )
+    def test_a_path_install_refuses_a_left_out_link_that_collides(
+        self, tmp_path: Path, outside: list[tuple[str, str, str]]
+    ) -> None:
+        """#7078: a link outside the `path:` subtree still takes part in the duplicate check."""
+        target = tmp_path / "pkg"
+        d, _ = self._delegate([_fake_response(200, _subdir_zip(outside))])
+        with patch(
+            "apm_cli.deps.download_strategies.build_artifactory_archive_url",
+            return_value=["https://art.example.com/repo.zip"],
+        ):
+            with pytest.raises(RuntimeError, match="Refusing to extract duplicate entry: other/"):
+                d.download_artifactory_archive(
+                    "art.example.com", "apm", "owner", "repo", "main", target, subdir="pkg"
+                )
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_path_install_without_a_collision_keeps_left_out_links_unwritten(
+        self, tmp_path: Path
+    ) -> None:
+        """#7078 control: the same left-out links, with no collision, install as before."""
+        outside = [
+            ("link", "other/x", "../pkg/apm.yml"),
+            ("file", "other/w", "regular\n"),
+            ("link", "other/Y", "/etc/passwd"),
+        ]
+        target = tmp_path / "pkg"
+        d, _ = self._delegate([_fake_response(200, _subdir_zip(outside))])
+        with patch(
+            "apm_cli.deps.download_strategies.build_artifactory_archive_url",
+            return_value=["https://art.example.com/repo.zip"],
+        ):
+            d.download_artifactory_archive(
+                "art.example.com", "apm", "owner", "repo", "main", target, subdir="pkg"
+            )
+        written = sorted(p.relative_to(target).as_posix() for p in target.rglob("*"))
+        assert written == ["other", "other/w", "pkg", "pkg/apm.yml"]
+        assert (target / "other" / "w").read_bytes() == b"regular\n"
+        assert not any(p.is_symlink() for p in target.rglob("*"))
 
 
 # ---------------------------------------------------------------------------

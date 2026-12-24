@@ -12,7 +12,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -47,6 +47,10 @@ def _is_safe_source_path(
         relative_to(path, source_root)
     except ValueError:
         return False
+    # A missing path under the user's linked ~/.apm is no source: nothing to name (#7490).
+    # An existing one stays skipped and named, as before: install does not follow the alias.
+    if _apm_home_alias(path, source_root) is not None and not os.path.lexists(path):
+        return False
     if has_symlink_component(source_root, path):
         if on_symlink is not None:
             on_symlink(path)
@@ -56,6 +60,40 @@ def _is_safe_source_path(
     except (OSError, PathTraversalError, RuntimeError):
         return False
     return True
+
+
+_LINKED_APM_HOME = "deployable_source_plan.linked_apm_home"
+
+
+def _apm_home_alias(path: Path, source_root: Path) -> Path | None:
+    """The user's linked APM home (``~/.apm``, #7284) when *path* reads through it.
+
+    The user scope's local package is rooted at HOME, so a dotfiles link at
+    ``~/.apm`` is a link above every source it has; that one link is followed and
+    containment is judged below it, as install does (#7490). Any other link stays.
+    """
+    if not is_user_scope_source_root(source_root):
+        return None
+    alias = _linked_apm_home(source_root)
+    return alias if alias is not None and path.is_relative_to(alias) else None
+
+
+def _linked_apm_home(source_root: Path) -> Path | None:
+    """``~/.apm`` when it is a link to the user's APM home, else None; cost: one
+    lstat and one realpath per command (memoized per invocation)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.scope import get_apm_home
+
+    memo = invocation_memo(_LINKED_APM_HOME)
+    key = os.fspath(source_root)
+    if memo is not None and key in memo:
+        return memo[key]
+    alias = source_root / ".apm"
+    linked = alias.is_symlink() and os.path.realpath(alias) == os.path.realpath(get_apm_home())
+    found = alias if linked else None
+    if memo is not None:
+        memo[key] = found
+    return found
 
 
 def _optional_source_directory(root: Path) -> bool | None:
@@ -86,6 +124,35 @@ def _select_admitted_hook_sources(
     )
 
 
+def _hooked_skill_admitted(
+    skill_dir: Path,
+    source_root: Path,
+    approved: bool,
+    hook_file_admitted: Callable[[Path], bool] | None,
+    record: tuple[set[str], set[str]],
+) -> bool:
+    """Whether a skill's frontmatter hooks, if any, may deploy; record it when parked.
+
+    Approved without item pins (the gate off, or a type grant) reads nothing.
+    """
+    if approved and hook_file_admitted is None:
+        return True
+    from apm_cli.security.frontmatter_hooks import SKILL_FILE, skill_declares_hooks
+
+    skill_file = skill_dir / SKILL_FILE
+    if not skill_declares_hooks(skill_file):
+        return True
+    parked, pinned = record
+    relative = portable_relpath(skill_file, source_root)
+    if approved:
+        admitted = hook_file_admitted is None or hook_file_admitted(skill_file)
+        if admitted:
+            pinned.add(relative)
+        return admitted
+    parked.add(relative)
+    return False
+
+
 @dataclass(frozen=True)
 class DeployableSourcePlan:
     """Authorized sources plus a skill-scoped discovery witness.
@@ -104,6 +171,11 @@ class DeployableSourcePlan:
     skill_discovery_complete: bool = False
     skill_source_roots: frozenset[str] = frozenset()
     skill_source_files: frozenset[str] = frozenset()
+    # Source-relative SKILL.md files parked because their frontmatter declares
+    # hooks the package may not deploy (a pinned item is parked by its admission).
+    parked_hooked_skills: frozenset[str] = frozenset()
+    # Source-relative SKILL.md files admitted on their own pin: the write judges them again.
+    pinned_hooked_skills: frozenset[str] = frozenset()
     # Builds this plan again with another hook admission (#6802).
     rebuild: Callable[[Any], DeployableSourcePlan] | None = field(
         default=None, compare=False, repr=False
@@ -112,9 +184,36 @@ class DeployableSourcePlan:
     def with_hook_admission(self, admission: Callable[[Path], bool]) -> DeployableSourcePlan:
         """This plan built again from the same inputs, each hook file judged by *admission*.
 
-        A file another primitive authorizes stays planned when a hook is dropped.
+        A file another primitive authorizes stays planned when a hook is dropped. The
+        rebuild only ever narrows this plan: a file the preflight checks never saw is
+        never added (#6825 review).
         """
-        return self if self.rebuild is None else self.rebuild(admission)
+        if self.rebuild is None:
+            return self
+        rebuilt = self.rebuild(admission)
+        selection = rebuilt.hook_source_selection
+        if selection is not None:
+            seen = (
+                self.hook_source_selection.files
+                if self.hook_source_selection is not None
+                else frozenset()
+            )
+            selection = replace(
+                selection,
+                descriptor_files={t: f & seen for t, f in selection.descriptor_files.items()},
+                bundle_files={t: f & seen for t, f in selection.bundle_files.items()},
+            )
+        return replace(
+            rebuilt,
+            paths=rebuilt.paths & self.paths,
+            authorized_parent_prefixes=frozenset(),
+            hook_source_selection=selection,
+            plugin_bin_deployable=rebuilt.plugin_bin_deployable and self.plugin_bin_deployable,
+            skill_source_roots=rebuilt.skill_source_roots & self.skill_source_roots,
+            skill_source_files=rebuilt.skill_source_files & self.skill_source_files,
+            parked_hooked_skills=rebuilt.parked_hooked_skills | self.parked_hooked_skills,
+            pinned_hooked_skills=rebuilt.pinned_hooked_skills & self.pinned_hooked_skills,
+        )
 
     def __post_init__(self) -> None:
         """Index authorized parents for constant-time copy filtering."""
@@ -149,6 +248,9 @@ class DeployableSourcePlan:
 
         *shadowed_skills* names skills the project ships itself: local files win
         on collision, so a dependency's skill of the same name is not deployed.
+        A skill whose ``SKILL.md`` frontmatter declares hooks is a hooks item:
+        it deploys only when *hooks_approved* and its own pin admits it,
+        otherwise the whole skill is parked; first-party skills are never gated.
         """
         inputs = {k: v for k, v in locals().items() if k not in ("cls", "hook_file_admitted")}
         from apm_cli.integration.base_integrator import BaseIntegrator
@@ -167,6 +269,19 @@ class DeployableSourcePlan:
         selected_skill_names: frozenset[str] | None = None
         hook_source_selection = None
         target_primitives = {primitive for target in targets for primitive in target.primitives}
+        parked_hooked_skills: set[str] = set()
+        pinned_hooked_skills: set[str] = set()
+
+        def skill_admitted(skill_dir: Path) -> bool:
+            from apm_cli.security.executables import FIRST_PARTY_PACKAGE
+
+            return _hooked_skill_admitted(
+                skill_dir,
+                source_root,
+                hooks_approved or package_name == FIRST_PARTY_PACKAGE,
+                hook_file_admitted,
+                (parked_hooked_skills, pinned_hooked_skills),
+            )
 
         def safe(path: Path, on_symlink: Callable[[Path], None] | None = None) -> bool:
             nonlocal discovery_complete
@@ -304,8 +419,10 @@ class DeployableSourcePlan:
                 discovery_complete = False
             source_skill = source_root / "SKILL.md"
             has_root_skill = safe(source_skill) and source_skill.is_file()
-            if has_root_skill and promoted_skill_name(package_info.install_path.name) not in (
-                shadowed_skills
+            if (
+                has_root_skill
+                and promoted_skill_name(package_info.install_path.name) not in shadowed_skills
+                and skill_admitted(source_root)
             ):
                 skill_source_roots.add(".")
                 for path in tree_files(source_root):
@@ -354,6 +471,7 @@ class DeployableSourcePlan:
                     and safe(skill_dir / "SKILL.md")
                     and (skill_dir / "SKILL.md").is_file()
                     and (selected is None or skill_dir.name in selected)
+                    and skill_admitted(skill_dir)
                 ):
                     continue
                 skill_source_roots.add(portable_relpath(skill_dir, source_root))
@@ -384,7 +502,31 @@ class DeployableSourcePlan:
             skill_discovery_complete=discovery_complete,
             skill_source_roots=frozenset(skill_source_roots),
             skill_source_files=frozenset(skill_source_files),
+            parked_hooked_skills=frozenset(parked_hooked_skills),
+            pinned_hooked_skills=frozenset(pinned_hooked_skills),
         )
+
+    def primitive_of(self, relative_path: str) -> str | None:
+        """The primitive a planned source file deploys as, by the selection :meth:`create`
+        makes: ``prompts``, ``agents`` or ``instructions``; ``None`` for anything else
+        (skills, hooks, canvas, plugin files), which their own rules judge. A file nested
+        below a primitive folder (``.apm/agents/nested/x.agent.md``) is that primitive."""
+        from fnmatch import fnmatch
+
+        path = Path(relative_path)
+        parent, name = path.parent.as_posix(), path.name
+        for kind, pattern in (
+            ("prompts", "*.prompt.md"),
+            ("agents", "*.md"),
+            ("instructions", "*.instructions.md"),
+        ):
+            folder = f".apm/{kind}"
+            if (parent == folder or parent.startswith(f"{folder}/")) and fnmatch(name, pattern):
+                return kind
+        for kind, pattern in DIRECT_SOURCE_PATTERNS.items():
+            if parent == "." and fnmatch(name, pattern):
+                return kind
+        return None
 
     def includes(self, relative_path: str) -> bool:
         """Return whether a portable source-relative path is authorized."""

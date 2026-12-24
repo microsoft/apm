@@ -295,6 +295,9 @@ def unset_temp_dir() -> None:
     _unset_config_key("temp_dir")
 
 
+_SET_TARGET_COMMAND = "apm config set target {target}"
+
+
 def get_install_target(*, create_config: bool = True) -> str | list[str] | None:
     """Get the configured default target used by ``apm install``.
 
@@ -304,9 +307,14 @@ def get_install_target(*, create_config: bool = True) -> str | list[str] | None:
     Returns:
         Parsed target value from config, or ``None`` when unset/invalid.
     """
-    from apm_cli.core.target_detection import parse_target_field
+    from apm_cli.core.target_detection import (
+        parse_target_field,
+        refuse_removed_flag_target_alias,
+    )
 
     value = get_config(create=create_config).get(_INSTALL_TARGET_KEY)
+    # A default saved before v1.0.0 names its fix rather than silently going away.
+    refuse_removed_flag_target_alias(value, flag=_SET_TARGET_COMMAND)
     try:
         return parse_target_field(value)
     except ValueError:
@@ -323,11 +331,27 @@ def set_install_target(target: str) -> str | list[str]:
         Parsed/normalized target value that was persisted.
 
     Raises:
+        UnknownTargetError: If *target* names an alias removed in v1.0.0.
         ValueError: If *target* is not a valid target expression.
     """
-    from apm_cli.core.target_detection import parse_target_field
+    from apm_cli.core.target_catalog import target_error_values
+    from apm_cli.core.target_detection import (
+        UnknownTargetValueError,
+        parse_target_field,
+        refuse_removed_flag_target_alias,
+    )
 
-    parsed = parse_target_field(target)
+    refuse_removed_flag_target_alias(target, flag=_SET_TARGET_COMMAND)
+    try:
+        parsed = parse_target_field(target)
+    except UnknownTargetValueError as exc:
+        # The CLI vocabulary (no removed alias), not the manifest's: every value
+        # listed is one this command accepts.
+        choices = ", ".join(target_error_values("config"))
+        raise UnknownTargetValueError(
+            exc.token,
+            f"Invalid target: '{exc.token}' is not a valid target. Choose from: {choices}",
+        ) from exc
     if parsed is None:
         raise ValueError("Invalid target: target value must not be empty")
     update_config({_INSTALL_TARGET_KEY: parsed})

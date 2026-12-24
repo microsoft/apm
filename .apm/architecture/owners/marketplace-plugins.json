@@ -22,6 +22,7 @@
       "selectors": [
         "src/apm_cli/policy/ci_checks.py",
         "src/apm_cli/policy/ci_checks_support.py",
+        "src/apm_cli/policy/replay_failure.py",
         "src/apm_cli/install/phases/lockfile.py"
       ],
       "guards": [
@@ -183,7 +184,7 @@
     {
       "id": "agent-plugin-package-projection",
       "decision": "Agent Plugin compatibility package projection",
-      "owner": "agent_plugins/projection.py (project_agent_plugin_package)",
+      "owner": "agent_plugins/projection.py (project_agent_plugin_package); models/validation.py (agent_plugin_package) is the one reader manifest walkers (deps/reachability.py, install/local_content_verdict.py, integration/mcp_config_view.py) use for an installed Agent Plugin, whose apm.yml is a config-only sidecar (#7511)",
       "selectors": [
         "src/apm_cli/agent_plugins/projection.py",
         "src/apm_cli/models/validation.py",
@@ -191,7 +192,7 @@
         "src/apm_cli/install/drift_replay_support.py",
         "src/apm_cli/install/native_plugin_admission.py"
       ],
-      "guards": ["marketplace-integrations-package-projection"]
+      "guards": ["marketplace-integrations-package-projection", "marketplace-integrations-agent-plugin-package-reader"]
     },
     {
       "id": "legacy-plugin-skill-membership",
@@ -301,6 +302,13 @@
         "src/apm_cli/marketplace/lock_check.py"
       ],
       "guards": ["marketplace-integrations-pack-lock-check"]
+    },
+    {
+      "id": "marketplace-catalog-policy",
+      "decision": "Deny before fetch: whether org policy marketplace.allow admits a marketplace catalog's origin, judged before any catalog request, cache read or cache write by every catalog reader (install resolution, marketplace add/update/browse, search, view, outdated, update)",
+      "owner": "marketplace/catalog_policy.py (refuse_denied_catalog, declare_catalog_policy); called by marketplace/client.py fetch_marketplace and _cached_catalog and marketplace/registration.py probe_registration; install/commit_gate.py declares the install scope root and --no-policy",
+      "selectors": ["src/apm_cli/marketplace/catalog_policy.py"],
+      "guards": ["registry-delegation-marketplace-catalog-policy"]
     }
   ]
 }

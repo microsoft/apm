@@ -321,7 +321,6 @@ class TestExhaustivenessChecks:
             "agents_kiro",
             "agents_opencode",
             "agents_codex",
-            "agents_devin",
             "agents_gemini",
             # NOTE: windsurf no longer exposes an 'agents' primitive
             # (its content deploys as skills under .agents/skills/).
@@ -334,7 +333,6 @@ class TestExhaustivenessChecks:
             "instructions",  # was instructions_copilot, aliased
             "instructions_windsurf",
             "instructions_antigravity",
-            "instructions_devin",
             "instructions_kiro",
             "rules_cursor",  # was instructions_cursor, aliased
             "rules_claude",  # was instructions_claude, aliased

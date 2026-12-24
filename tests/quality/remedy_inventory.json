@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 877,
+  "unmapped_ceiling": 868,
   "ceiling_history": [
     {
       "from": 848,
@@ -112,7 +112,6 @@
       "placeholders": [],
       "catalog": [
         "pack-dependency-unattested",
-        "pack-lockfile-missing",
         "pack-skill-subset-missing"
       ]
     },
@@ -125,6 +124,26 @@
       ]
     },
     {
+      "id": "src/apm_cli/bundle/pack_lock.py::read_pack_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:6",
+      "outcome": "apm.lock.yaml records lifecycle/p-skill and the next pack lists its skill"
+    },
+    {
+      "id": "src/apm_cli/bundle/pack_lock.py::unlocked_dependency_warnings | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:8",
+      "outcome": "apm.lock.yaml records lifecycle/p-lsp and the next pack lists .lsp.json, naming nothing unrecorded"
+    },
+    {
       "id": "src/apm_cli/bundle/packer.py::pack_bundle | apm audit",
       "command": "apm audit",
       "placeholders": []
@@ -134,8 +153,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "pack-installed-files-missing",
-        "pack-lockfile-missing"
+        "pack-installed-files-missing"
       ]
     },
     {
@@ -413,6 +431,16 @@
       "catalog": [
         "codex-native-registration-unverified"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config",
+      "command": "apm config",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config set github-auth-first true",
+      "command": "apm config set github-auth-first true",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/_helpers.py::_check_and_notify_updates | apm self-update --check",
@@ -1192,16 +1220,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/commands/install.py::install | apm config",
-      "command": "apm config",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config set github-auth-first true",
-      "command": "apm config set github-auth-first true",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/commands/install.py::install | apm config set target",
       "command": "apm config set target",
       "placeholders": []
@@ -1895,7 +1913,7 @@
       "outcome": "the preview names the .claude/skills/my-notes folder and writes nothing: the folder stays absent"
     },
     {
-      "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm audit",
+      "id": "src/apm_cli/commands/prune.py::_exit_partial | apm audit",
       "command": "apm audit",
       "placeholders": [],
       "catalog": [
@@ -1903,7 +1921,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/prune.py::_apply_ledger_and_rekey.move_failed | apm prune",
+      "id": "src/apm_cli/commands/prune.py::_exit_partial | apm prune",
       "command": "apm prune",
       "placeholders": [],
       "catalog": [
@@ -1943,14 +1961,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/prune.py::prune | apm audit",
-      "command": "apm audit",
-      "placeholders": [],
-      "catalog": [
-        "prune-partial"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/prune.py::prune | apm init --yes",
       "command": "apm init --yes",
       "placeholders": [],
@@ -1973,8 +1983,7 @@
       "placeholders": [],
       "catalog": [
         "prune-incomplete",
-        "prune-native-gate-unchecked",
-        "prune-partial"
+        "prune-native-gate-unchecked"
       ]
     },
     {
@@ -2067,6 +2076,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_edit_team_targets | apm targets remove {...}",
+      "command": "apm targets remove {...}",
+      "placeholders": [
+        "{...}"
+      ],
+      "step": "J09:8",
+      "outcome": "the printed removal, run again once apm.yml holds the user's save, retires the team files: .claude/skills/live/SKILL.md is gone and apm.yml declares no team targets"
+    },
+    {
       "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
       "command": "apm targets remove {again}",
       "placeholders": [
@@ -2076,12 +2094,54 @@
       "outcome": "the printed removal, run once the hook settings are fixed, retires the team files: .claude/skills/live/SKILL.md is gone and .claude/settings.json no longer runs echo p-exec"
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_warn_left_out | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "team-harness-share"
+      ],
+      "step": "J15:9",
+      "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
+    },
+    {
+      "id": "src/apm_cli/commands/targets.py::_warn_left_out | apm targets add {harnesses}",
+      "command": "apm targets add {harnesses}",
+      "placeholders": [
+        "{harnesses}"
+      ],
+      "catalog": [
+        "team-harness-share"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
       "command": "apm install --global",
       "placeholders": [],
       "catalog": [
         "claude-plugin-registration-stale"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/cli.py::_persist_uninstall_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved"
+      ],
+      "step": "J32:10",
+      "outcome": "the printed install after an uninstall whose lockfile commit failed reconciles the lock with apm.yml: apm.lock.yaml no longer records _local/pkg"
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/cli.py::_persist_uninstall_lockfile | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved-global"
+      ],
+      "step": "J07:11",
+      "outcome": "the printed user-scope install, run as printed after a failed 'apm uninstall -g' lock save, records the user packages in ~/.apm/apm.lock.yaml and a second run changes nothing"
     },
     {
       "id": "src/apm_cli/commands/uninstall/cli.py::_refuse_unvalidated_paths | apm install",
@@ -2624,6 +2684,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/compilation/agents_md_check.py::root_context_compile_remedy | apm compile",
+      "command": "apm compile",
+      "placeholders": [],
+      "catalog": [
+        "root-context-compile"
+      ]
+    },
+    {
       "id": "src/apm_cli/compilation/claude_agents_md.py::claude_agents_md_blocker_warning | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -2632,11 +2700,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/compilation/claude_agents_md.py::without_directory_instructions | apm install",
-      "command": "apm install",
+      "id": "src/apm_cli/compilation/claude_agents_md.py::without_directory_instructions | apm compile",
+      "command": "apm compile",
       "placeholders": [],
       "catalog": [
-        "claude-directory-instruction-single-file"
+        "claude-directory-instruction-distributed"
       ]
     },
     {
@@ -2665,6 +2733,7 @@
       "command": "apm compile",
       "placeholders": [],
       "catalog": [
+        "agents-md-hand-authored",
         "root-context-hand-authored"
       ]
     },
@@ -2688,6 +2757,15 @@
       "placeholders": [
         "<url>"
       ]
+    },
+    {
+      "id": "src/apm_cli/config.py::<module> | apm config set target {target}",
+      "command": "apm config set target {target}",
+      "placeholders": [
+        "{target}"
+      ],
+      "step": "J09:26",
+      "outcome": "the printed 'apm config set target copilot' replaces the removed 'agents' default: $APM_HOME/config.json records install_target copilot and 'apm config get target' exits 0"
     },
     {
       "id": "src/apm_cli/config.py::<module> | apm config unset mcp-registry-url",
@@ -2938,7 +3016,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains the harness: targets: [claude, cursor]"
     },
     {
@@ -2947,7 +3025,7 @@
       "placeholders": [
         "<harness>"
       ],
-      "step": "J15:14",
+      "step": "J15:15",
       "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
     },
     {
@@ -2976,25 +3054,6 @@
     {
       "id": "src/apm_cli/core/deprecations.py::<module> | apm update --yes",
       "command": "apm update --yes",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...}",
-      "command": "apm install --target {...}",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...} --dry-run",
-      "command": "apm install --target {...} --dry-run",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm targets",
-      "command": "apm targets",
       "placeholders": []
     },
     {
@@ -3280,9 +3339,65 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/target_detection.py::resolve_effective_target_decision | apm config target",
+      "id": "src/apm_cli/core/target_detection.py::<module> | apm config target",
       "command": "apm config target",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install --target copilot-cowork --global --only=apm",
+      "command": "apm install --target copilot-cowork --global --only=apm",
+      "placeholders": [],
+      "catalog": [
+        "cowork-personal-user-scope"
+      ],
+      "step": "J10:18",
+      "outcome": "the printed user-scope install of APM packages deploys p-skill into the Cowork skills folder: $HOME/cowork-skills/p-skill/SKILL.md holds p-skill"
+    },
+    {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install <package> --target copilot-cowork --global --only=apm",
+      "command": "apm install <package> --target copilot-cowork --global --only=apm",
+      "placeholders": [
+        "<package>"
+      ],
+      "catalog": [
+        "cowork-personal-package"
+      ],
+      "step": "J10:19",
+      "outcome": "the printed package form installs a local skill package the user manifest did not hold into the Cowork folder: $HOME/cowork-skills/cw-skill/SKILL.md holds its body"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::inferred_team_notice | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "team-harness-share"
+      ],
+      "step": "J15:9",
+      "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add {harnesses}",
+      "command": "apm targets add {harnesses}",
+      "placeholders": [
+        "{harnesses}"
+      ],
+      "catalog": [
+        "team-harness-share"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/deps/egress_route.py::EgressSurface | apm self-update",
@@ -3365,7 +3480,7 @@
       "catalog": [
         "lockfile-pin-format-upgrade"
       ],
-      "step": "J15:8",
+      "step": "J15:9",
       "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
     },
     {
@@ -3478,6 +3593,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/audit_replay.py::prepare_ci_audit_replay | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "dependencies-not-installed-frozen"
+      ],
+      "step": "J15:20",
+      "outcome": "under CI the printed install --no-frozen installs the discovery pin: apm.lock.yaml records its deployed_files and apm audit --ci passes"
+    },
+    {
       "id": "src/apm_cli/install/audit_replay.py::resolve_ci_audit_materialization | apm install --global",
       "command": "apm install --global",
       "placeholders": [],
@@ -3492,17 +3617,17 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
-      "command": "apm pack",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/install/bundle_admission.py::plugin_bundle_integrity.check | apm pack",
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_integrity_outcome | apm pack",
       "command": "apm pack",
       "placeholders": [],
       "catalog": [
         "bundle-integrity-failed"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
+      "command": "apm pack",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/cache_pin.py::sync_markers_for_lockfile | apm install",
@@ -3629,11 +3754,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/frozen_retirement.py::frozen_missing_files_error | apm install --global",
-      "command": "apm install --global",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/install/frozen_retirement.py::vcs_metadata_remedy | apm install --global --no-frozen",
       "command": "apm install --global --no-frozen",
       "placeholders": []
@@ -3686,6 +3806,15 @@
       "catalog": [
         "frozen-lockfile-withheld"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/harness_overlay.py::withhold_symlinked_personal | apm targets remove {name} --local",
+      "command": "apm targets remove {name} --local",
+      "placeholders": [
+        "{name}"
+      ],
+      "step": "E08:16",
+      "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) no longer lists claude"
     },
     {
       "id": "src/apm_cli/install/helpers/absence_observation.py::verified_absent_dependency_values | apm install",
@@ -3743,6 +3872,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_bundle_handler.py::_warn_staged_instructions | apm compile",
+      "command": "apm compile",
+      "placeholders": [],
+      "catalog": [
+        "bundle-instructions-staged"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/local_bundle_handler.py::bundle_denied_hint | apm approve {key}",
       "command": "apm approve {key}",
       "placeholders": [
@@ -3764,14 +3901,6 @@
       "command": "apm install <bundle-path>",
       "placeholders": [
         "<bundle-path>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/local_bundle_handler.py::install_local_bundle | apm compile",
-      "command": "apm compile",
-      "placeholders": [],
-      "catalog": [
-        "bundle-instructions-staged"
       ]
     },
     {
@@ -3884,11 +4013,6 @@
       "outcome": "the edited deployed skill is restored to its locked content (SKILL.md lacks the local note); apm audit --ci then exits 0"
     },
     {
-      "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install <bundle-path>",
       "command": "apm install <bundle-path>",
       "placeholders": [
@@ -3952,11 +4076,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/local_edits.py::merged_entry_remediation | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/install/local_edits.py::overwrite_notice | apm export-patch",
       "command": "apm export-patch",
       "placeholders": [],
@@ -4011,11 +4130,6 @@
       ],
       "step": "J32:8",
       "outcome": "after an install killed while writing its record leaves it torn, the printed 'apm install' sets the record aside and installs what apm.yml declares: .claude/skills/s2/SKILL.md holds S2. and apm.lock.yaml names _local/pkg2"
-    },
-    {
-      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/manifest_journal.py::replay_abandoned_manifest | apm install",
@@ -4131,7 +4245,7 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [
@@ -4139,7 +4253,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/mcp/unowned_writes.py::UnownedMcpWrites.warn_unclaimed | apm install -g",
+      "id": "src/apm_cli/install/mcp/unowned_writes.py::unclaimed_kept_note | apm install -g",
       "command": "apm install -g",
       "placeholders": []
     },
@@ -4224,7 +4338,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:14",
+      "step": "J15:15",
       "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) gains codex"
     },
     {
@@ -4233,7 +4347,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -4307,14 +4421,6 @@
       ],
       "step": "J10:7",
       "outcome": "after the printed declaration (codex added to targets: in ~/.apm/apm.yml), the printed 'apm compile -g' writes ~/.codex/AGENTS.md with the installed instruction"
-    },
-    {
-      "id": "src/apm_cli/install/phases/finalize.py::_project_compile_hint | apm compile",
-      "command": "apm compile",
-      "placeholders": [],
-      "catalog": [
-        "root-context-compile"
-      ]
     },
     {
       "id": "src/apm_cli/install/phases/integrate.py::_run_executable_approval_prompt | apm approve {package}",
@@ -4494,6 +4600,13 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/retired_renders.py::_refresh | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J10:24",
+      "outcome": "the user-scope Copilot hook an older apm rendered is re-rendered in the current shape (~/.copilot/hooks/hook-pkg-events.json byte for byte), and the next audit is clean"
+    },
+    {
       "id": "src/apm_cli/install/retired_renders.py::frozen_scope | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
@@ -4502,12 +4615,14 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/service.py::<module> | apm install --no-frozen",
-      "command": "apm install --no-frozen",
+      "id": "src/apm_cli/install/scope_guards.py::refuse_project_install_in_apm_home.guarded | apm install -g",
+      "command": "apm install -g",
       "placeholders": [],
       "catalog": [
-        "frozen-lockfile-withheld"
-      ]
+        "uninstall-lock-unsaved-global"
+      ],
+      "step": "J07:11",
+      "outcome": "the printed user-scope install records the user packages in ~/.apm/apm.lock.yaml and a second run changes nothing"
     },
     {
       "id": "src/apm_cli/install/service.py::InstallService._enforce_frozen_no_rewrite | apm install --no-frozen",
@@ -4563,6 +4678,14 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/service.py::_frozen_repair_tip | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-withheld"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/skill_path_migration.py::<module> | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4591,7 +4714,8 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "content-hash-lock-restore"
+        "content-hash-lock-restore",
+        "content-hash-nested-copy"
       ]
     },
     {
@@ -4695,8 +4819,15 @@
       "placeholders": [],
       "catalog": [
         "withheld-hook-entry-unrecorded",
-        "withheld-hook-file-unrecorded",
         "withheld-hook-paths-unchecked"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/_hook_dropped_targets.py::_name_kept_unreadable | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "hook-config-unreadable"
       ]
     },
     {
@@ -4705,14 +4836,6 @@
       "placeholders": [],
       "catalog": [
         "hook-sidecar-unreadable"
-      ]
-    },
-    {
-      "id": "src/apm_cli/integration/_hook_dropped_targets.py::reconcile_dropped_targets | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "hook-config-unreadable"
       ]
     },
     {
@@ -4840,11 +4963,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall",
       "command": "apm uninstall",
       "placeholders": [],
@@ -4853,15 +4971,20 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g {packages} --trust-lockfile",
       "command": "apm uninstall -g {packages} --trust-lockfile",
       "placeholders": [
         "{packages}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall {packages}",
+      "command": "apm uninstall {packages}",
+      "placeholders": [
+        "{packages}"
+      ],
+      "catalog": [
+        "uninstall-evidence-denied-hook"
       ]
     },
     {
@@ -5133,12 +5256,14 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install{flags}{...}",
-      "command": "apm install{flags}{...}",
+      "id": "src/apm_cli/integration/skill_adoption.py::report_stale_kept_copies | apm install{...} --target {names}{...}",
+      "command": "apm install{...} --target {names}{...}",
       "placeholders": [
         "{...}",
-        "{flags}"
-      ]
+        "{names}"
+      ],
+      "step": "J37:14",
+      "outcome": "the edited claude skill copy is moved aside, then the printed 'apm install -g --target codex,claude' restores APM's copy into claude and the note survives aside; the next --target codex run names nothing (#6979)"
     },
     {
       "id": "src/apm_cli/integration/skill_discovery.py::SkillDiscovery.add_hint | apm install {package} {selection}",
@@ -6194,12 +6319,18 @@
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-install"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm update",
       "command": "apm update",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-update"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_skill_subset_consistency | apm install",
@@ -6228,17 +6359,68 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/ci_checks.py::run_baseline_checks | apm audit --ci",
-      "command": "apm audit --ci",
-      "placeholders": []
+      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
-      "id": "src/apm_cli/policy/ci_checks.py::run_baseline_checks | apm init --yes",
-      "command": "apm init --yes",
-      "placeholders": [],
+      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add {names}",
+      "command": "apm targets add {names}",
+      "placeholders": [
+        "{names}"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target <harness>",
+      "command": "apm compile --target <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
       "catalog": [
-        "project-manifest-missing"
-      ]
+        "compile-targets-allowed"
+      ],
+      "step": "J10:28",
+      "outcome": "an auto-detected compile outside git, refused by allow, compiles the allowed harnesses ($HOME/allowed/AGENTS.md holds the instruction; no CLAUDE.md or GEMINI.md)"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target {names}",
+      "command": "apm compile --target {names}",
+      "placeholders": [
+        "{names}"
+      ],
+      "step": "J10:27",
+      "outcome": "claude compiles outside git ($HOME/standalone/CLAUDE.md imports @AGENTS.md)"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install -g --target <harness>",
+      "command": "apm install -g --target <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "user-targets-select"
+      ],
+      "step": "J10:26",
+      "outcome": "claude deploys at user scope ($HOME/.claude/skills/p-skill/SKILL.md)"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install{scope} --target {names}",
+      "command": "apm install{scope} --target {names}",
+      "placeholders": [
+        "{names}",
+        "{scope}"
+      ],
+      "step": "J10:26",
+      "outcome": "claude deploys at user scope ($HOME/.claude/skills/p-skill/SKILL.md)"
     },
     {
       "id": "src/apm_cli/policy/install_preflight.py::render_dry_run_verdicts | apm audit",
@@ -6252,6 +6434,24 @@
       "catalog": [
         "kept-mcp-entries"
       ]
+    },
+    {
+      "id": "src/apm_cli/policy/kept_mcp_audit.py::pending_mcp_retirements.checked | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "mcp-row-unclaimed"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/lock_completeness_check.py::check_lock_records_deployments | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-withheld"
+      ],
+      "step": "J12:14",
+      "outcome": "under CI the printed install --no-frozen records the skill folder in apm.lock.yaml again and apm audit --ci passes"
     },
     {
       "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install",
@@ -6294,21 +6494,24 @@
       "outcome": "under CI the printed install --no-frozen rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
     },
     {
+      "id": "src/apm_cli/policy/manifest_missing_check.py::<module> | apm audit --ci",
+      "command": "apm audit --ci",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/policy/manifest_missing_check.py::manifest_missing_check | apm init --yes",
+      "command": "apm init --yes",
+      "placeholders": [],
+      "catalog": [
+        "project-manifest-missing"
+      ]
+    },
+    {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",
       "command": "apm policy status",
       "placeholders": [],
       "catalog": [
         "policy-fetch-failure-blocked"
-      ]
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::<module> | apm install <ref>",
-      "command": "apm install <ref>",
-      "placeholders": [
-        "<ref>"
-      ],
-      "catalog": [
-        "unmanaged-file-track"
       ]
     },
     {
@@ -6399,6 +6602,16 @@
       "catalog": [
         "shared-mcp-config-unusable",
         "shared-mcp-entry-missing"
+      ]
+    },
+    {
+      "id": "src/apm_cli/policy/unmanaged_remedy.py::<module> | apm install <ref>",
+      "command": "apm install <ref>",
+      "placeholders": [
+        "<ref>"
+      ],
+      "catalog": [
+        "unmanaged-file-track"
       ]
     },
     {

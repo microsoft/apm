@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -291,6 +292,37 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.windows_compat
+@pytest.mark.parametrize("copy", ["unchanged", "edited"])
+def test_retirement_compares_a_crlf_personal_file_by_its_receipt_digest(
+    tmp_path: Path, home: Path, copy: str
+) -> None:
+    """#6846 (overlay_state:380): a receipt records the canonical digest (CRLF read as
+    LF), so retirement compares through the same owner. An unchanged CRLF personal file
+    retires with its receipt row and exclude line; an edited one is still kept."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    path = project / target
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"line one\r\nline two\r\n")
+    overlay.save_receipt(
+        project, {target: overlay.ReceiptEntry("cursor", overlay.file_digest(path))}
+    )
+    if copy == "edited":
+        path.write_bytes(b"line one\r\nline two\r\nmine\r\n")
+
+    result = overlay.retire_personal(project, keep=[])
+
+    if copy == "edited":
+        assert result.kept_edited == (target,) and path.is_file(), result
+        assert target in overlay.load_receipt(project)
+        return
+    assert result.deleted == (target,) and not path.exists(), result
+    assert target not in overlay.load_receipt(project)
+    exclude = _exclude(project)
+    assert f"/{target}" not in (exclude.read_text(encoding="utf-8") if exclude.is_file() else "")
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
 def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing(
     tmp_path: Path, home: Path
@@ -311,6 +343,40 @@ def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing
     assert target in overlay.load_receipt(project)
     assert f"/{target}" in _exclude(project).read_text(encoding="utf-8")
     assert target in (*result.kept_edited, *result.kept_moved)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_personal_file_apm_may_not_delete_is_kept_and_the_rest_still_retires(
+    tmp_path: Path, home: Path
+) -> None:
+    """FU-6865a (#6865 review, pinned_delete:74): a hash-verified personal file in a
+    folder APM may not write raised PermissionError out of the retire loop, after
+    earlier deletes and before the receipt was saved. It is kept with its receipt row
+    and exclude line and named, and every other file still retires."""
+    project = _repo(tmp_path / "p")
+    earlier, denied, later = ".cursor/aa.mdc", ".cursor/rules/a.mdc", ".windsurf/rules/z.md"
+    overlay.save_receipt(
+        project, {name: _written(project, name) for name in (earlier, denied, later)}
+    )
+    folder = (project / denied).parent
+    folder.chmod(0o500)
+    try:
+        result = overlay.retire_personal(project, keep=[])
+    finally:
+        folder.chmod(0o755)
+
+    assert (project / denied).is_file()
+    assert not (project / earlier).exists()
+    assert not (project / later).exists()
+    assert result.deleted == (earlier, later)
+    assert result.kept_denied == (denied,)
+    # The receipt was saved: rows of files retired before the denial are gone.
+    assert set(overlay.load_receipt(project)) == {denied}
+    assert f"/{denied}" in _exclude(project).read_text(encoding="utf-8")
+    assert [line for line in result.unknown_lines() if denied in line] == [
+        f"Kept {denied}: the OS refused to delete it. Close any program that holds it open, "
+        "or make it and its folder writable, then run the install again."
+    ]
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
@@ -591,6 +657,204 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
     assert exclude.read_bytes() == before
     said = capsys.readouterr().out
     assert "git worktree repair" not in said, said
+
+
+def _submodule(tmp_path: Path, name: str = "sub") -> Path:
+    """A real submodule ``parent/<name>``: its ``.git`` file names
+    ``parent/.git/modules/<name>``."""
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "a",
+        "GIT_AUTHOR_EMAIL": "a@x",
+        "GIT_COMMITTER_NAME": "a",
+        "GIT_COMMITTER_EMAIL": "a@x",
+    }
+    child = _repo(tmp_path / "child")
+    _commit(child, "README.md")
+    subprocess.run(["git", "-C", str(child), "commit", "--quiet", "-m", "c"], check=True, env=env)
+    parent = _repo(tmp_path / "parent")
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "protocol.file.allow=always",
+            "-C",
+            str(parent),
+            "submodule",
+            "add",
+            "--quiet",
+            str(child),
+            name,
+        ],
+        check=True,
+        env=env,
+    )
+    sub = parent / name
+    assert (sub / ".git").is_file()
+    return sub
+
+
+def test_a_git_submodule_is_a_normal_checkout_with_its_own_personal_record(
+    tmp_path: Path, home: Path
+) -> None:
+    """#7510: a submodule's ``.git`` file names a Git directory under the parent's
+    ``.git/modules/`` that has no ``gitdir`` back-link; it was never moved, so its
+    personal record is read and written as in any other checkout."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_state
+
+    sub = _submodule(tmp_path)
+
+    with invocation_scope():
+        assert unreadable_state(sub) is None
+        overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        assert set(overlay.load_receipt(sub)) == {".cursor/mine.mdc"}
+    assert (sub.parent / ".git" / "modules" / "sub" / "apm" / "harness-overlay.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "commented",
+        pytest.param(
+            "quoted",
+            marks=pytest.mark.skipif(os.name == "nt", reason='a " cannot name a Windows folder'),
+        ),
+    ],
+)
+def test_a_submodule_whose_core_worktree_git_quotes_or_comments_is_its_own_checkout(
+    tmp_path: Path, home: Path, written: str
+) -> None:
+    """#7581: ``core.worktree`` is read as Git reads it: a trailing ``# comment`` ends
+    the value, and a quoted value (Git quotes a path holding ``#``) has its quotes
+    removed and ``\\"`` decoded, so the submodule keeps its personal record."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_state
+
+    sub = _submodule(tmp_path, 'su"b #1' if written == "quoted" else "sub")
+    git_dir = sub.parent / ".git" / "modules" / sub.name
+    config = git_dir / "config"
+    text = config.read_text(encoding="utf-8")
+    if written == "commented":
+        assert "\tworktree = ../../../sub\n" in text
+        config.write_text(
+            text.replace("worktree = ../../../sub", "worktree = ../../../sub # location"),
+            encoding="utf-8",
+        )
+    else:
+        assert '\tworktree = "../../../su\\"b #1"\n' in text
+
+    with invocation_scope():
+        assert unreadable_state(sub) is None
+        overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        assert set(overlay.load_receipt(sub)) == {".cursor/mine.mdc"}
+    assert (git_dir / "apm" / "harness-overlay.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "other-repository",
+        "plain-folder",
+        "no-head-objects",
+        "copied-submodule",
+        "copied-submodule-long-config",
+        "bare-repository",
+        "bare-key-only",
+    ],
+)
+def test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal(
+    tmp_path: Path, home: Path, target: str
+) -> None:
+    """#7510: a ``.git`` file naming another checkout's ``.git``, a folder that is no Git
+    directory, a copy of a submodule still reaching the original's (its ``core.worktree``
+    names the original, even past the first 64 KiB of its config) or a bare repository
+    (``core.bare`` true, a bare ``bare`` key included) is not this checkout's; it stays
+    refused with the step that fixes that ``.git`` file, and nothing is written anywhere
+    (the original's record included)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import (
+        OverlayStateUnreadable,
+        unreadable_line,
+        unreadable_state,
+    )
+
+    if target.startswith("copied-submodule"):
+        sub = _submodule(tmp_path)
+        with invocation_scope():
+            overlay.save_receipt(sub, {".cursor/mine.mdc": _written(sub, ".cursor/mine.mdc")})
+        project = sub.parent / "sub2"
+        shutil.copytree(sub, project)
+        named = project / "../.git/modules/sub"
+        if target == "copied-submodule-long-config":
+            # core.worktree past the first 64 KiB of the config still names the original
+            config = sub.parent / ".git" / "modules" / "sub" / "config"
+            text = config.read_text(encoding="utf-8")
+            assert "\tworktree = ../../../sub\n" in text
+            pad = ("\t# " + "x" * 76 + "\n") * 1000
+            config.write_text(text.replace("\tworktree =", pad + "\tworktree =", 1), "utf-8")
+            assert config.stat().st_size > 1 << 16
+    else:
+        if target == "other-repository":
+            named = _repo(tmp_path / "other") / ".git"
+        elif target.startswith("bare"):
+            named = tmp_path / "bare-store"
+            subprocess.run(["git", "init", "--quiet", "--bare", str(named)], check=True)
+            if target == "bare-key-only":
+                config = named / "config"
+                text = config.read_text(encoding="utf-8")
+                assert "\tbare = true\n" in text
+                config.write_text(text.replace("\tbare = true\n", "\tbare\n"), encoding="utf-8")
+        else:
+            named = tmp_path / "plain"
+            named.mkdir()
+            if target == "no-head-objects":
+                (named / "config").write_text("[core]\n\tbare = false\n", encoding="utf-8")
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+    receipt = {".cursor/x.mdc": _written(project, ".cursor/x.mdc")}
+    before = {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    with invocation_scope():
+        error = unreadable_state(project)
+        assert error is not None and error.path == project / ".git", error
+        assert unreadable_line(error) == (
+            f"Ignoring this clone's personal harness record {project / '.git'} (the .git file "
+            f"names {named}, which is not this checkout's Git directory): APM writes no "
+            "personal file until it can read it; correct or remove that .git file, then rerun."
+        )
+        with pytest.raises(OverlayStateUnreadable):
+            overlay.save_receipt(project, receipt)
+    assert {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")} == before
+
+
+def test_the_printed_git_worktree_repair_heals_a_worktree_moved_without_git(
+    tmp_path: Path, home: Path
+) -> None:
+    """#7510 negative control: a linked worktree really moved without git (it has
+    ``commondir``) is still refused, and git's own repair makes it a checkout again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state_file import unreadable_line, unreadable_state
+
+    _project, linked = _main_and_linked(tmp_path)
+    moved = tmp_path / "moved"
+    os.rename(linked, moved)
+
+    with invocation_scope():
+        error = unreadable_state(moved)
+        assert error is not None and "'git worktree repair'" in unreadable_line(error), error
+
+    subprocess.run(["git", "-C", str(moved), "worktree", "repair"], check=True)
+
+    with invocation_scope():
+        assert unreadable_state(moved) is None
+        overlay.save_receipt(moved, {".cursor/mine.mdc": _written(moved, ".cursor/mine.mdc")})
+        assert set(overlay.load_receipt(moved)) == {".cursor/mine.mdc"}
+    ignored = subprocess.run(
+        ["git", "-C", str(moved), "check-ignore", "-q", ".cursor/mine.mdc"], check=False
+    )
+    assert ignored.returncode == 0
 
 
 def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
@@ -1073,6 +1337,350 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     result = overlay.retire_personal(moved, keep=[])
 
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
+
+
+def test_a_saved_harness_a_committed_run_deployed_with_no_file_counts_as_served(
+    tmp_path: Path,
+) -> None:
+    """#6616 LS1 (QL): with an empty inferred team, a config-chosen harness is saved and
+    deployed as personal; when the package gives it no file, the replay must still read
+    it as served, or a converged install never no-ops. Negative control: a saved harness
+    no committed run deployed stays unserved, so a replay never stands in for its deploy."""
+    from apm_cli.install import overlay_withhold
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = APMPackage.from_apm_yml(repo / "apm.yml")
+    overlay.save_choice(repo, ["cursor"])
+    unserved = overlay_withhold.unserved_personal(repo, manifest)
+
+    overlay_withhold.note_served(repo, ["cursor"])
+
+    assert unserved == ["cursor"]
+    assert overlay_withhold.unserved_personal(repo, manifest) == []
+    state = (repo / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert json.loads(state)["served"] == ["cursor"]
+
+
+@pytest.mark.parametrize("team", [("claude",), ()], ids=["claude-team", "empty-team"])
+def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferred_team(
+    tmp_path: Path, team: tuple[str, ...]
+) -> None:
+    """#6616 Copilot overlay_services:49 and LS3b (QL): when every harness the run names
+    is personal, the MCP/LSP decision falls back to the team's whole inferred set
+    (Copilot overlay_services:51: --target narrows only the run), possibly empty, never to
+    config or detection again: an untracked .cursor/ is this developer's and must never
+    reach a shared MCP file or the team lock, nor make detection ambiguous."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".cursor").mkdir()
+    (repo / ".codex").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(team, (), ("cursor",), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(team), INFERRED_FROM_LOCK),
+        personal_targets=("cursor",),
+    )
+
+    result = team_service_decision(
+        ctx, EffectiveTargetDecision("cursor", FLAG_TARGET_SOURCE), package
+    )
+
+    assert result is not None and result.value == list(team)
+    assert result.canonical_targets == team
+    assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+
+
+def test_a_stated_target_mixing_team_and_personal_keeps_only_the_team_services(
+    tmp_path: Path,
+) -> None:
+    """[mixed] (QL 07:20): `--target claude,cursor` with claude the team's and cursor this
+    run's personal harness gives the services claude only; the personal cursor never
+    reaches a shared MCP file."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(
+            ("claude",), ("claude",), ("cursor",), INFERRED_FROM_LOCK, "inferred"
+        ),
+        inferred_team=InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK),
+        personal_targets=("cursor",),
+    )
+
+    result = team_service_decision(
+        ctx, EffectiveTargetDecision(["claude", "cursor"], FLAG_TARGET_SOURCE), package
+    )
+
+    assert result is not None and result.canonical_targets == ("claude",)
+    assert not (repo / ".cursor" / "mcp.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("team", "decided"),
+    [((), None), (("claude", "gemini"), "claude")],
+    ids=["empty-team-unrestricted", "config-names-part-of-the-team"],
+)
+def test_a_non_flag_service_decision_is_the_whole_inferred_team(
+    tmp_path: Path, team: tuple[str, ...], decided: str | None
+) -> None:
+    """#6616 Copilot overlay_services:44 and service_integration:100 (QL): an inferred run
+    whose services were decided by config, detection or a service-only re-resolution
+    serves the whole inferred team: an empty team is an explicit empty set (never an
+    unrestricted decision that rediscovers an untracked .cursor/ into the shared lock),
+    and a config naming one team harness never drops the other's MCP/LSP."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import EffectiveTargetDecision, TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".cursor").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(team, team, (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(team), INFERRED_FROM_LOCK),
+        personal_targets=(),
+    )
+
+    result = team_service_decision(ctx, EffectiveTargetDecision(decided, "apm config"), package)
+
+    assert result is not None and result.value == list(team)
+    assert result.canonical_targets == team
+    # #6616 (Copilot overlay_services:43): a config decision never reads as a --target
+    # flag, so MCP reconciliation still retires servers on unselected runtimes.
+    assert not result.from_flag, result.source
+    assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("signal", "locked", "ci"),
+    [
+        (True, True, False),
+        (False, True, False),
+        (True, False, False),
+        (True, False, True),
+    ],
+    ids=["untracked-cursor", "no-signal", "new-project", "new-project-ci"],
+)
+def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_set(
+    tmp_path: Path, signal: bool, locked: bool, ci: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6616 Copilot team_split:213 (QL, team-lock integrity): an inferred run with an
+    empty team and no personal harness (CI, or a saved empty choice) resolves to an
+    authoritative empty set when the checkout holds harness folders, so an untracked
+    .cursor/ never deploys as the team's or enters the shared lock. With no folder at
+    all there is nothing to resolve and "No harness detected" stands (None); a new
+    project (no lock anywhere, no team on record) keeps today's auto-detection (None)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.team_split import untracked_only_resolution
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in CI_ENV_VARS:  # [dev] a developer's box; [ci] D3 (QL)
+        monkeypatch.delenv(name, raising=False)
+    if ci:
+        monkeypatch.setenv("CI", "true")
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    if signal:
+        (repo / ".cursor").mkdir()
+    if locked:
+        (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    ctx = SimpleNamespace(
+        apm_package=APMPackage.from_apm_yml(repo / "apm.yml"),
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=(),
+    )
+
+    resolved = untracked_only_resolution(ctx)
+
+    if signal and (locked or ci):
+        # D3: in CI a new project's untracked folder is never detection's either.
+        assert resolved is not None and resolved.targets == []
+    else:
+        assert resolved is None
+    assert (repo / ".cursor").is_dir() is signal
+
+
+def test_a_new_projects_explicit_target_keeps_its_service_decision(tmp_path: Path) -> None:
+    """#6616 (QL: a new project keeps today's behaviour): with no lock anywhere an explicit
+    --target selects the team (P01), so the MCP/LSP decision keeps the flag's harness
+    instead of an empty team set (test_install_commit_order_lifecycle red at 3eca3e41)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".github").mkdir()
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), ("copilot",), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=("copilot",),
+    )
+    decision = EffectiveTargetDecision("copilot", FLAG_TARGET_SOURCE)
+
+    result = team_service_decision(ctx, decision, package)
+
+    assert result == decision
+    assert not (repo / "apm.lock.yaml").exists()
+
+
+def test_a_targets_add_whose_manifest_write_fails_keeps_the_personal_instruction_section(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (harness_overlay.py:681): ``apm targets add claude`` promotes the
+    personal harness, but apm.yml is never published (its replace fails), so claude
+    stays personal: CLAUDE.local.md keeps its bytes, its record and its exclude line.
+    The section is retired only once apm.yml names claude."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.core.team_targets import add_team_target
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    rule = '---\napplyTo: "**"\ndescription: Team rule\n---\nTeam rule.\n'
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (project / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "CLAUDE.md", ".apm"], check=True)
+    manifest = project / "apm.yml"
+    manifest.write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(project, ("claude",))
+    written = personal.compile_personal_instructions(
+        project, None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+    )
+    assert written == ["CLAUDE.local.md"], written
+    local = project / "CLAUDE.local.md"
+    exclude = project / ".git" / "info" / "exclude"
+    before = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    declared = manifest.read_bytes()
+    real_replace = os.replace
+
+    def manifest_never_lands(source, destination, *args, **kwargs):
+        if os.path.basename(os.fspath(destination)) == "apm.yml":
+            raise OSError(28, "No space left on device")
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", manifest_never_lands)
+    with pytest.raises(OSError):
+        add_team_target(project, ["claude"])
+    monkeypatch.setattr(os, "replace", real_replace)
+
+    assert manifest.read_bytes() == declared
+    after = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    assert after == before, "a failed targets add retired the personal instructions"
+
+
+def test_an_install_refused_after_the_team_adds_claude_keeps_its_personal_file(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (harness_overlay.py:701): the team adds claude, and this clone's
+    install is refused later (org policy allows only cursor), so its lockfile never
+    commits. CLAUDE.local.md keeps its bytes, its record and its exclude line; only
+    the commit retires them, as it retires the rest of a promoted harness."""
+    from types import SimpleNamespace
+
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    rule = '---\napplyTo: "**"\ndescription: Team rule\n---\nTeam rule.\n'
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (project / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "CLAUDE.md", ".apm"], check=True)
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(project, ("claude",))
+    written = personal.compile_personal_instructions(
+        project, None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+    )
+    assert written == ["CLAUDE.local.md"], written
+    local = project / "CLAUDE.local.md"
+    exclude = project / ".git" / "info" / "exclude"
+    before = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ntargets: [cursor, claude]\n", "utf-8"
+    )
+    clear_apm_yml_cache()  # the next command is a new process: it reads apm.yml afresh
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override=None,
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+
+    overlay.select_personal_targets(ctx, user_scope=False)  # the policy refuses next
+
+    after = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    assert after == before, "a refused install retired the personal instructions"
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits: the promoted harness's section goes
+    assert not local.exists()
+    assert personal.instruction_paths(project) == []
 
 
 def test_a_pre_write_exclude_sync_keeps_a_returning_projects_orphans_excluded(
@@ -1729,11 +2337,362 @@ def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_a
     assert not rows.get("orphans"), rows
 
 
+def _personal_claude_project(root: Path, monkeypatch: pytest.MonkeyPatch, rule_body: str) -> Path:
+    """A git project whose team targets cursor while this clone's claude is personal."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    (root / ".apm" / "instructions").mkdir(parents=True)
+    rule = f'---\napplyTo: "**"\ndescription: Team rule\n---\n{rule_body}'
+    (root / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (root / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    (root / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(root, ("claude",))
+    return root
+
+
+def _compile_personal(project: Path, warned: list[str] | None = None) -> list[str]:
+    from apm_cli.compilation import personal_instructions as personal
+
+    sink = warned if warned is not None else []
+    return personal.compile_personal_instructions(
+        project, None, dry_run=False, info=lambda _m: None, warn=sink.append
+    )
+
+
+def test_an_edit_saved_between_the_read_and_the_write_is_kept(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:363): your editor saves CLAUDE.local.md
+    after compile read it and before compile writes it. The publication is guarded by
+    the file as read: your edit survives, the file is named, and the section the
+    compile did not publish is not recorded."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    rows_before = personal.instruction_paths(project)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(
+        '---\napplyTo: "**"\ndescription: Team rule\n---\nA newer team rule.\n', "utf-8"
+    )
+    saved = b"# My notes, saved while compile ran\n"
+    real_open, real_close = os.open, os.close
+    reading: set[int] = set()
+
+    def tracking_open(path, *args, **kwargs):
+        descriptor = real_open(path, *args, **kwargs)
+        if os.fspath(path) == os.fspath(local):
+            reading.add(descriptor)
+        return descriptor
+
+    def close_then_editor_saves(descriptor):
+        real_close(descriptor)
+        if descriptor in reading:  # compile has read the file; the editor saves now
+            reading.discard(descriptor)
+            monkeypatch.setattr(os, "open", real_open)
+            local.write_bytes(local.read_bytes() + saved)
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "close", close_then_editor_saves)
+    warned: list[str] = []
+    written = _compile_personal(project, warned)
+    monkeypatch.undo()
+
+    assert written == [], written
+    assert local.read_bytes().endswith(saved), local.read_bytes()
+    assert b"A newer team rule." not in local.read_bytes()
+    assert [line for line in warned if "CLAUDE.local.md" in line], warned
+    assert personal.instruction_paths(project) == rows_before
+
+
+def test_a_section_with_a_build_id_line_is_retired_by_targets_remove(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:346): an instruction holding a standalone
+    Build ID placeholder line is stabilized when it is written. The recorded section
+    hash is the published section's, so retiring claude removes the unedited section."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.compilation.constants import BUILD_ID_PLACEHOLDER
+
+    project = _personal_claude_project(
+        _repo(tmp_path / "p"), monkeypatch, f"Team rule.\n\n{BUILD_ID_PLACEHOLDER}\n"
+    )
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    assert "__BUILD_ID__" not in local.read_text("utf-8")
+
+    retired = personal.retire_personal_instructions(project, ["claude"])
+
+    assert retired.kept_edited == (), retired
+    assert not local.exists()
+    assert personal.instruction_paths(project) == []
+
+
+def test_a_path_recorded_for_another_project_is_never_published(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:356): a new project sits where another
+    project recorded its CLAUDE.local.md. Its row is not stored, so nothing is
+    published: no file APM could never retire, and the reason is named."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    repo = _repo(tmp_path / "r")
+    first = _personal_claude_project(repo / "a", monkeypatch, "Team rule.\n")
+    assert _compile_personal(first) == ["CLAUDE.local.md"]
+    first.rename(repo / "a-moved")
+    second = _personal_claude_project(repo / "a", monkeypatch, "Team rule.\n")
+    warned: list[str] = []
+
+    written = _compile_personal(second, warned)
+
+    assert written == [], written
+    assert not (second / "CLAUDE.local.md").exists()
+    assert [line for line in warned if "CLAUDE.local.md" in line], warned
+    assert personal.instruction_paths(second) == []
+
+
+def test_your_build_id_placeholder_outside_the_section_is_kept(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:349): only APM's section is stabilized. A
+    Build ID placeholder line in your own notes keeps its bytes through a compile and
+    through a retirement."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.compilation.constants import BUILD_ID_PLACEHOLDER
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    notes = f"# My notes\n{BUILD_ID_PLACEHOLDER}\n".encode()
+    local.write_bytes(notes + local.read_bytes())
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(
+        '---\napplyTo: "**"\ndescription: Team rule\n---\nA newer team rule.\n', "utf-8"
+    )
+
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    assert local.read_bytes().startswith(notes), local.read_bytes()
+    assert b"A newer team rule." in local.read_bytes()
+
+    retired = personal.retire_personal_instructions(project, ["claude"])
+
+    assert retired.kept_edited == (), retired
+    assert local.read_bytes() == notes
+
+
+def test_an_editor_save_while_the_output_is_staged_is_kept(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:392): your editor saves CLAUDE.local.md
+    after compile's last check, while the new content is staged. Publication compares
+    the file with the one compile read, so your save survives, the file is named and
+    the record keeps the section that is on disk."""
+    import tempfile
+
+    from apm_cli.install.overlay_state import state_path
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    record = json.loads(state_path(project).read_bytes())["instructions"]
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(
+        '---\napplyTo: "**"\ndescription: Team rule\n---\nA newer team rule.\n', "utf-8"
+    )
+    saved = b"# My notes, saved while compile staged its output\n"
+    real_mkstemp = tempfile.mkstemp
+
+    def staged_then_editor_saves(*args, **kwargs):
+        made = real_mkstemp(*args, **kwargs)
+        if os.fspath(kwargs.get("dir", "")) == os.fspath(project):
+            monkeypatch.setattr(tempfile, "mkstemp", real_mkstemp)
+            local.write_bytes(local.read_bytes() + saved)
+        return made
+
+    monkeypatch.setattr(tempfile, "mkstemp", staged_then_editor_saves)
+    warned: list[str] = []
+    written = _compile_personal(project, warned)
+    monkeypatch.undo()
+
+    assert written == [], written
+    assert local.read_bytes().endswith(saved), local.read_bytes()
+    assert b"A newer team rule." not in local.read_bytes()
+    assert [line for line in warned if "CLAUDE.local.md" in line], warned
+    assert json.loads(state_path(project).read_bytes())["instructions"] == record
+    assert not [p for p in project.iterdir() if p.name.startswith(".apm-") or "tmp" in p.name]
+
+
+def test_a_target_remove_under_an_unreadable_lock_keeps_the_personal_file(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:145, personal_target_edit.py:61): with
+    apm.lock.yaml unreadable the team's claims are unknown, never "none". Removing
+    claude keeps CLAUDE.local.md, its record and its exclude line, and the kept line
+    names the lockfile, not git tracking."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    before = local.read_bytes()
+    (project / "apm.lock.yaml").write_bytes(b"<<<<<<< HEAD\nlockfile_version: [\n")
+
+    _updated, _unchanged, retired = overlay.remove_personal_target(project, ["claude"])
+
+    assert local.read_bytes() == before
+    assert personal.instruction_paths(project) == ["CLAUDE.local.md"]
+    exclude = (project / ".git" / "info" / "exclude").read_text("utf-8")
+    assert "CLAUDE.local.md" in exclude, exclude
+    lines = retired.unknown_lines()
+    assert retired.lock is True, retired
+    assert [line for line in lines if "CLAUDE.local.md" in line and "apm.lock.yaml" in line]
+    assert not [line for line in lines if "git could not say" in line], lines
+
+
+def test_an_unreadable_overlay_record_skips_the_personal_compile(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:82): an unreadable harness-overlay.json is
+    named once and the personal phase writes nothing; the record keeps its bytes and
+    the team compile's success stands."""
+    from apm_cli.install.overlay_state import state_path
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    record = state_path(project)
+    record.write_bytes(b'{"choice": ')
+    warned: list[str] = []
+
+    written = _compile_personal(project, warned)
+
+    assert written == [], written
+    assert record.read_bytes() == b'{"choice": '
+    assert not (project / "CLAUDE.local.md").exists()
+    assert len([line for line in warned if os.fspath(record) in line]) == 1, warned
+
+
 def _no_ci(monkeypatch) -> None:
     from apm_cli.lens.ci_scope import CI_ENV_VARS
 
     for name in CI_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("swap", [True, False], ids=["unreadable-after-scan", "readable"])
+def test_a_record_unreadable_after_the_scan_never_fails_the_publish(
+    tmp_path: Path, monkeypatch, swap: bool
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:172 (QL FOLD): the state becomes unreadable
+    between the pull-risk scan and its deferred record write (after the lockfile
+    commits). The publish step names the record once with its remedy and keeps its bytes,
+    never raising into the team install. Control: a readable state records the edit."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)  # the scan: names the edit and queues its record
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    if swap:
+        state.write_text("{not json", encoding="utf-8")
+    before = state.read_bytes()
+
+    for action in ctx.personal_publish:  # the lockfile committed: publish runs
+        action()
+
+    if swap:
+        assert state.read_bytes() == before
+        named = [line for line in lines if str(state) in line or "harness record" in line]
+        assert len(named) == 1 and "move it aside" in named[0], lines
+    else:
+        recorded = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
+        assert list(recorded) == [rel], recorded
+
+
+def test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:156: the scan queues both the warned-edit record
+    and the forget step for a teammate-tracked file, then the state turns unreadable.
+    Neither step changes anything: the forget step reads the state strictly before it
+    touches the receipt, so the exclude block still covers the kept personal file."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    kept, tracked = ".cursor/rules/a.mdc", ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {kept: _written(repo, kept), tracked: _written(repo, tracked)})
+    (repo / kept).write_text("mine, edited\n", encoding="utf-8")
+    (repo / tracked).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", tracked], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    exclude = _exclude(repo).read_bytes()
+    with invocation_scope():  # one command: a named record is read as no state after
+        warn_personal_at_risk(ctx)  # queues the record (kept) and the forget step (tracked)
+        assert len(ctx.personal_publish) == 2, lines
+        state.write_text("{not json", encoding="utf-8")
+        for action in ctx.personal_publish:
+            action()
+
+    assert state.read_bytes() == b"{not json"
+    assert _exclude(repo).read_bytes() == exclude, "the exclude block changed"
+    assert f"/{kept}".encode() in exclude
+    # Control: the TEAM's tracked file stays stageable; the kept personal file does not.
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert f"A  {tracked}" in status and kept not in status, status
+    named = [line for line in lines if str(state) in line or "harness record" in line]
+    assert len(named) == 1, lines
+
+
+def test_an_unwritable_state_folder_is_named_once_for_both_deferred_steps(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:182: the scan queues the warned-edit record and
+    the forget step, and the state folder is readable but not writable. Both steps fail
+    alike; the repair is named exactly once (the once-per-run diagnostic)."""
+    import tempfile
+
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    kept, tracked = ".cursor/rules/a.mdc", ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {kept: _written(repo, kept), tracked: _written(repo, tracked)})
+    (repo / kept).write_text("mine, edited\n", encoding="utf-8")
+    (repo / tracked).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", tracked], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    assert len(ctx.personal_publish) == 2, lines
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes()
+    real = tempfile.mkstemp
+
+    def refused(*args, **kwargs):  # the state folder is readable, not writable (I/O)
+        if str(kwargs.get("dir", args[2] if len(args) > 2 else "")) == str(state.parent):
+            raise PermissionError(13, "Permission denied", str(state.parent))
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(tempfile, "mkstemp", refused)
+        for action in ctx.personal_publish:
+            action()
+
+    repair = [line for line in lines if "Could not save the edits APM warned about" in line]
+    assert len(repair) == 1, lines
+    assert state.read_bytes() == before  # nothing saved, nothing torn
+    assert (repo / kept).read_text(encoding="utf-8") == "mine, edited\n"
 
 
 def _committed(warn, ctx) -> None:
@@ -1744,9 +2703,15 @@ def _committed(warn, ctx) -> None:
 
 
 def _warn_ctx(root: Path, lines: list[str]):
+    """A context whose logger, like CommandLogger, names a warning_once line once."""
     from types import SimpleNamespace
 
-    return SimpleNamespace(project_root=root, logger=SimpleNamespace(warning=lines.append))
+    def once(message: str, symbol: str = "warning") -> None:
+        if message not in lines:
+            lines.append(message)
+
+    logger = SimpleNamespace(warning=lines.append, warning_once=once)
+    return SimpleNamespace(project_root=root, logger=logger)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
@@ -2014,8 +2979,12 @@ _STATE_WRITERS = frozenset(
 # The span the replay refusal threads its one state read through (t4b (B), #6840):
 # module -> functions. None may write the state file, so the threaded state is never stale.
 _THREADED_SPAN = {
-    "overlay_withhold.py": ("_readable_replay_refusal", "_receipt_refusal"),
-    "overlay_pull_risk.py": ("warned_pending",),
+    "overlay_withhold.py": (
+        "_readable_replay_refusal",
+        "unserved_personal",
+        "_noted_served",
+    ),
+    "overlay_pull_risk.py": ("warned_pending", "_receipt_refusal"),
     "overlay_state.py": ("exclude_current", "_receipt_files", "_moved_worktrees"),
     "overlay_exclude.py": ("_rendered_exclude",),
     "overlay_rehome.py": ("orphan_paths",),
@@ -2066,15 +3035,29 @@ def _seed_record(repo: Path, rel: str) -> None:
 
 
 def _records_name(repo: Path, rel: str) -> bool:
-    """Whether this clone's deployment records on disk (APM home) still name *rel*."""
-    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    """Whether this clone's deployment records on disk (APM home) hold a record keyed *rel*."""
+    from apm_cli.core.deployment_ledger import (
+        DeploymentLedgerCodec,
+        materialization_evidence_paths,
+    )
     from apm_cli.core.scope import InstallScope
 
     records = materialization_evidence_paths(repo, InstallScope.PROJECT)[0]
-    return records.is_file() and rel in records.read_text(encoding="utf-8")
+    if not records.is_file():
+        return False
+    rows = json.loads(records.read_text(encoding="utf-8"))["records"]
+    ledger = DeploymentLedgerCodec.from_rows(rows)
+    return rel in {record.locator.value for record in ledger.records.values()}
 
 
-def _fault_records_writes(monkeypatch, repo: Path, call: str) -> None:
+def _records_folder(repo: Path) -> Path:
+    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    from apm_cli.core.scope import InstallScope
+
+    return materialization_evidence_paths(repo, InstallScope.PROJECT)[0].parent
+
+
+def _fault_records_writes(monkeypatch, repo: Path, call: str) -> list[str]:
     """Fail the I/O boundary *call* (``os.replace``/``os.link`` or ``tempfile.mkstemp``)
     only for this clone's deployment-records folder; every other write goes through."""
     import tempfile
@@ -2085,14 +3068,17 @@ def _fault_records_writes(monkeypatch, repo: Path, call: str) -> None:
     folder = str(materialization_evidence_paths(repo, InstallScope.PROJECT)[0].parent)
     module, name = (tempfile, "mkstemp") if call == "mkstemp" else (os, call)
     real = getattr(module, name)
+    hits: list[str] = []  # the fault fired: a cell can never pass without it
 
     def faulted(*args, **kwargs):
         named = [str(a) for a in args] + [str(v) for v in kwargs.values()]
         if any(text.startswith(folder) for text in named):
+            hits.append(name)
             raise PermissionError(13, "Permission denied", folder)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, faulted)
+    return hits
 
 
 @pytest.mark.parametrize("lock", ["team-lock-claims-it", "no-lock-claim"])
@@ -2198,10 +3184,15 @@ def test_a_failed_record_release_keeps_the_personal_claim(tmp_path: Path, monkey
     lines: list[str] = []
     ctx = _warn_ctx(repo, lines)
     warn_personal_at_risk(ctx)
-    with monkeypatch.context() as patched, pytest.raises(OSError):
-        _fault_records_writes(patched, repo, "mkstemp")  # the retire's records write fails
-        for action in ctx.personal_publish:
+    with monkeypatch.context() as patched:
+        hits = _fault_records_writes(patched, repo, "mkstemp")  # the records write fails
+        for action in ctx.personal_publish:  # never raises: the team install goes on
             action()
+
+    assert hits, "the records fault never fired"
+    folder = str(_records_folder(repo))
+    named = [line for line in lines if "Could not save" in line]
+    assert len(named) == 1 and folder in named[0], lines
 
     assert rel in overlay.load_receipt(repo), lines
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
@@ -2263,13 +3254,211 @@ def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
     lines: list[str] = []
     ctx = _warn_ctx(repo, lines)
     warn_personal_at_risk(ctx)
-    with monkeypatch.context() as patched, pytest.raises(OSError):
-        _fault_records_writes(patched, repo, "replace")  # the records file is never published
-        _fault_records_writes(patched, repo, "link")
-        for action in ctx.personal_publish:
+    with monkeypatch.context() as patched:
+        hits = _fault_records_writes(patched, repo, "replace")  # never published
+        hits += _fault_records_writes(patched, repo, "link")
+        for action in ctx.personal_publish:  # never raises: the team install goes on
             action()
+
+    assert hits, "the records fault never fired"
+    folder = str(_records_folder(repo))
+    named = [line for line in lines if "Could not save" in line]
+    assert len(named) == 1 and folder in named[0], lines
 
     assert rel in overlay.load_receipt(repo), lines
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
     fresh = DeploymentMaterializationSession(repo, InstallScope.PROJECT, None)
     assert any(path.endswith(rel) for path in fresh.receipt_records()), "the record was lost"
+
+
+def test_orphan_cleanup_consults_the_predicate_for_a_tracked_personal_claim(
+    tmp_path: Path, home: Path
+) -> None:
+    """t5a step B (per-path proof): orphan cleanup keeps a path this clone's personal
+    record claims and git tracks, whatever the deployment records say. Control: an
+    unclaimed, untracked orphan recorded the same way is deleted by the same run, so
+    the kept path is a real keep decision, not a cleanup that deletes nothing."""
+    from apm_cli.core.receipt_orphans import remove_receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    project = _repo(tmp_path / "p")
+    rel = ".agents/skills/review/SKILL.md"
+    other = ".agents/skills/other/SKILL.md"
+    overlay.save_receipt(project, {rel: _written(project, rel)})
+    _written(project, other)
+    subprocess.run(["git", "-C", str(project), "add", "-f", rel], check=True)
+    _seed_record(project, rel)
+    _seed_record(project, other)
+    lock = LockFile.from_yaml("lockfile_version: '4'\ndependencies: []\n")
+
+    result = remove_receipt_orphans(
+        project,
+        InstallScope.PROJECT,
+        lock,
+        diagnostics=DiagnosticCollector(),
+        targets=[KNOWN_TARGETS["copilot"]],
+    )
+
+    assert result.deleted == [other]
+    assert not (project / other).exists()
+    assert (project / rel).read_text(encoding="utf-8") == "mine\n"
+    assert rel in overlay.load_receipt(project)
+
+
+@pytest.mark.parametrize(
+    ("claim", "claimed"),
+    [("./CLAUDE.local.md", True), ("claude.LOCAL.md", True), ("notes/CLAUDE.local.md", False)],
+    ids=["dot-slash", "case-variant", "unclaimed"],
+)
+def test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, claim: str, claimed: bool
+) -> None:
+    """#6761 Copilot (personal_instructions.py:293): the lock claims CLAUDE.local.md in
+    another spelling while the team's file is absent. The one claim predicate
+    (lock_claimed) makes it the team's, so the personal compile writes and records
+    nothing there; a claim on another path leaves the personal file written."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    _lock_claiming(project, claim)
+
+    written = _compile_personal(project)
+
+    local = project / "CLAUDE.local.md"
+    if claimed:
+        assert written == [], written
+        assert not local.exists()
+        assert personal.instruction_paths(project) == []
+    else:
+        assert written == ["CLAUDE.local.md"], written
+        assert b"Team rule." in local.read_bytes()
+
+
+def test_compile_routes_personal_outputs_from_installs_team_decision(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL (pre-tag compose): compile and install route personal outputs from the same
+    team decision. With no apm.yml targets: the team is inferred from git (a tracked
+    .cursor marker), so this clone's saved claude is personal for install; compile
+    writes the team's instructions to CLAUDE.local.md for it, never a team file."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    _commit(project, ".cursor/rules/team.mdc")
+    rule = '---\napplyTo: "**"\ndescription: Team rule\n---\nTeam rule.\n'
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\n", "utf-8")
+    overlay.save_choice(project, ("claude",))
+    split = manifest_split(project, APMPackage.from_apm_yml(project / "apm.yml"))
+    install_personal = overlay.personal_targets(split, overlay.personal_choice(project)).harnesses
+
+    written = personal.compile_personal_instructions(
+        project, None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+    )
+
+    assert split.mode == "inferred" and "cursor" in split.team, split
+    assert "claude" in install_personal, install_personal
+    assert written == ["CLAUDE.local.md"], written
+    assert b"Team rule." in (project / "CLAUDE.local.md").read_bytes()
+    assert personal.instruction_paths(project) == ["CLAUDE.local.md"]
+
+
+def _narrowed_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A team that declares copilot (its lock records .github), and an install run with
+    ``--target cursor``: the target phase only, before the policy gate and the commit."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [copilot]\n", "utf-8")
+    _lock_claiming(project, ".github/copilot-instructions.md")
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override="cursor",
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+    overlay.select_personal_targets(ctx, user_scope=False)
+    return project, ctx
+
+
+def test_a_dropped_lock_harness_is_recorded_as_left_only_once_the_install_commits(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08 step 5 (Copilot review): the manifest genuinely drops a harness the lock
+    records (copilot), so the run has a left harness to remember. Before the commit
+    actions run (a refused install never runs them) the overlay state keeps its bytes;
+    once the install commits, copilot is recorded as left."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", "utf-8")
+    _lock_claiming(project, ".github/copilot-instructions.md")
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes() if state.exists() else None
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override=None,
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+
+    overlay.select_personal_targets(ctx, user_scope=False)
+
+    assert (state.read_bytes() if state.exists() else None) == before
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits
+    recorded = json.loads(state.read_text(encoding="utf-8"))
+    assert "copilot" in recorded.get("left_team", ()), recorded
+
+
+def test_a_refused_narrowed_install_never_records_the_team_as_left(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08 step 5 (QL): a policy-refused `apm install --target cursor` changes nothing,
+    and that includes this clone's overlay state: the left-team record is written only
+    once the install commits (the refused run never runs its commit actions)."""
+    project, _ctx = _narrowed_install(tmp_path, monkeypatch)
+
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    recorded = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+    assert "left_team" not in recorded, recorded
+
+
+def test_a_narrowed_install_never_records_the_declared_team_as_left(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08 (b) (QL): `--target cursor` narrows one run, not the team; even once that
+    install commits, the declared copilot is never recorded as a harness the team left."""
+    project, ctx = _narrowed_install(tmp_path, monkeypatch)
+
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits
+
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    recorded = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+    assert "copilot" not in (recorded.get("left_team") or ()), recorded

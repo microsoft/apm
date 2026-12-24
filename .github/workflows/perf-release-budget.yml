@@ -149,7 +149,7 @@ jobs:
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ env.PYTHON_VERSION }}
-    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: false
     - name: Install the published previous and new apm
@@ -207,7 +207,7 @@ jobs:
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ env.PYTHON_VERSION }}
-    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: false
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -260,7 +260,9 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: perf-budget-result-${{ matrix.os }}-${{ matrix.install }}
-        path: result/perf-budget-result-${{ matrix.os }}-${{ matrix.install }}/
+        # The artifact carries its perf-budget-result-<pop>/ folder (the root is result/),
+        # so assemble's merged download keeps one folder per population (#6913 review).
+        path: result/
         if-no-files-found: error
     - name: Fail visibly on a budget gap
       run: |
@@ -290,6 +292,9 @@ jobs:
       with:
         pattern: perf-budget-result-*
         path: results
+        # A pattern's ONLY match extracts flat into path (download-artifact.ts:186-194);
+        # merged, every artifact's own perf-budget-result-<pop>/ folder lands under results/.
+        merge-multiple: true
     - name: Build and validate
       id: build
       env:

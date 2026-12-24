@@ -5,11 +5,13 @@ sidebar:
   order: 4
 ---
 
-> **Normative reference:** This page describes the CLI's v0.2 working draft. [OpenAPM v0.1, Section 5](../../specs/openapm-v01/#5-lockfile-format-apmlockyaml) defines the normative contract; its unratified 0.1.46 and 0.1.60 amendments select [`lockfile-v0.1.60.schema.json`](/apm/specs/schemas/lockfile-v0.1.60.schema.json), adding manifest extensions and per-edge subset pairings without changing earlier schema bytes. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Contract:** this page states the `apm.lock.yaml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 `apm.lock.yaml` is the pinned record of every resolved dependency and every
 file APM deployed into the workspace. It is the source of truth for
 reproducible installs and for drift detection. Commit it.
+
+APM uses `apm.yml` for the project manifest and `apm-policy.yml` for the organization policy; its lockfile is named `apm.lock.yaml`. The `.yml` and `.yaml` suffixes are both valid YAML extensions and do not represent different YAML formats. These are the fixed filenames defined by the APM 1.x contract; `apm.lock.yml` is not an alternative lockfile name.
 
 The pin covers the full dependency graph as it existed when APM resolved it,
 including transitive package manifests. A later upstream edit to a transitive
@@ -20,7 +22,7 @@ APM keeps using the recorded commits until you run `apm update`, `apm lock
 
 ## Purpose
 
-This is a **Working Draft**. A new or promoted lockfile whose packages record a
+A new or promoted lockfile whose packages record a
 `content_hash` uses version `"4"`; otherwise ordinary projects use `"1"` (plain Git projects)
 or `"2"` (projects with at least one registry-sourced dependency or Git
 semver-resolved dependency). The bump is opportunistic; see
@@ -99,7 +101,7 @@ for target-owned files.
 
 ```yaml
 lockfile_version: "4"
-apm_version: "0.37.0"
+apm_version: "1.0.0"
 dependencies:
   - repo_url: https://github.com/acme-corp/security-baseline
     resolved_commit: a1b2c3d4e5f6789012345678901234567890abcd
@@ -161,9 +163,9 @@ lsp_target_servers:
 lsp_config_provenance:
   pyright: "project:."
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
+  .agents/skills/my-local-skill/SKILL.md: "sha256:a1b2c3..."
 deployments:
   - kind: project-relative
     target: copilot
@@ -184,7 +186,7 @@ deployments:
 | `manifest_targets` | string list | no | Targets `apm.yml` declared when the lockfile was last changed (`[]` when it declares none and targets are auto-detected). A target this list names and `apm.yml` no longer declares is a dropped target: `apm install --frozen` refuses and `apm audit --ci` fails until `apm install` retires its files. Files of a target only an explicit `--target` deployed are not dropped. Older lockfiles without this field treat every undeclared target as dropped. |
 | `dependencies` | list | yes | Resolved APM packages. See [per-entry fields](#per-entry-fields). |
 | `mcp_servers` | list of strings | no | Names of MCP servers managed as of the last install or update, including transitively contributed servers. |
-| `mcp_configs` | map | no | `server_name -> resolved config dict` baseline used to detect MCP drift. A Claude plugin's `${CLAUDE_PLUGIN_ROOT}` is recorded unexpanded; a value an older release recorded expanded at an `apm_modules` path still matches. |
+| `mcp_configs` | map | no | `server_name -> resolved config dict` baseline used to detect MCP drift. A Claude plugin's `${CLAUDE_PLUGIN_ROOT}` is recorded unexpanded; a value an older release recorded expanded at an `apm_modules` path still matches. In the `apm.lock.yaml` that `apm pack --format claude-plugin` embeds in a bundle, it holds only `{targets: [...]}` for each packed server its `apm.yml` limits with `targets:`; `apm install <bundle>` configures that server only for those targets and records its own baseline, never this row. |
 | `mcp_omissions` | map | no | Install-time dependency MCP exclusions: each server maps to a `declaration` fingerprint and `reason`: `only-apm`, `untrusted-transitive`, `unapproved-executables` (a package self-defined server the executables gate has not approved), `denied`, or `definition-changed` (the server no longer matches its [pinned approval](../cli/approve/#pinned-approvals)). The fingerprint binds canonical dependency identity, source pin, dependency depth and authored declaration before plugin-root expansion, using the same manifest snapshot as the expanded config. It does not use self-asserted inventory name or version. An admitted baseline supersedes old omission evidence, but remains subject to normal drift checks. Audit never treats this as native ownership or as an exemption for root or previously admitted MCP. The lockfile is evidence, never consent: audit re-derives admission from `apm.yml` and the cached org policy, so a lock-only edit cannot admit a server. `apm install --frozen` re-applies admission and accepts only evidence equal to what install would record now. Missing or stale evidence cannot establish deliberate omission; see [config-consistency](../baseline-checks/#config-consistency) for reconciliation. |
 | `mcp_target_servers` | map of string lists | no | `target -> server names` for MCP entries APM successfully wrote. `copilot` and `claude` each record a server they share in the project `.mcp.json`. An older lockfile's project `vscode` entries and unsettled `copilot` entries, and a `copilot` entry whose fingerprint matches an entry in `.github/mcp.json` or `.vscode/mcp.json`, name APM's entries in those retired files: `apm install` removes them by proof, and no command treats them as `.mcp.json` ownership. When neither retired file holds such an entry any more (for example after `apm install --frozen` moved it; for a `copilot` entry `.github/mcp.json` must still exist), the next install takes ownership of the declared server's `.mcp.json` entry only if it equals what APM writes for it. If the self-defined server is no longer declared, its entry is removed only if it is identical to APM's render of the locked declaration; registry entries stay. An empty map authorizes no cleanup; it is omitted once no MCP server is left. Older lockfiles lacking this field can recover ownership only for self-defined native entries matching their stored `mcp_configs` baseline; registry-resolved and user-edited entries remain unowned. A missing lockfile grants no ownership of existing native entries. |
 | `mcp_config_provenance` | map | no | `server_name -> declaring package` for transitively contributed MCP servers. Used to identify the former owner in `config-consistency` diagnostics; it never exempts a lock-only entry. |
@@ -603,11 +605,11 @@ dependencies:
       - code-review
       - test-writing
     deployed_files:
-      - .github/skills/code-review/SKILL.md
-      - .github/skills/test-writing/SKILL.md
+      - .agents/skills/code-review/SKILL.md
+      - .agents/skills/test-writing/SKILL.md
     deployed_file_hashes:
-      .github/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-      .github/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+      .agents/skills/code-review/SKILL.md: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      .agents/skills/test-writing/SKILL.md: "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
 mcp_servers:
   - github
 mcp_configs:
@@ -616,9 +618,9 @@ mcp_configs:
     command: docker
     args: ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server"]
 local_deployed_files:
-  - .github/skills/my-local-skill/SKILL.md
+  - .agents/skills/my-local-skill/SKILL.md
 local_deployed_file_hashes:
-  .github/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
+  .agents/skills/my-local-skill/SKILL.md: "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
 ```
 
 ## See also

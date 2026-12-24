@@ -15,7 +15,7 @@ from apm_cli.models.manifest_targets import (
 pytestmark = pytest.mark.component
 
 _TARGET_DEPRECATION = (
-    "uses the deprecated 'target:' key; 'target:' will be removed in v0.43.0 or "
+    "uses the deprecated 'target:' key; 'target:' will be removed in v2.0.0 or "
     "later (not before 2027-02-17) in favor of 'targets:'."
 )
 _TARGET_WARNING = (
@@ -203,3 +203,40 @@ def test_prospective_parse_can_opt_out_explicitly(tmp_path, capsys):
     _parse(tmp_path / "apm.yml", "target: claude\n", warn_deprecated=False)
 
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("body", "warning"),
+    [
+        pytest.param("target: claude\n", _TARGET_WARNING, id="target-key"),
+        pytest.param(
+            "targets: [claude, x-acme-tool]\n",
+            "[!] apm.yml declares vendor target 'x-acme-tool', which has no registered "
+            "handler in this APM version; nothing is deployed for it.",
+            id="vendor-target",
+        ),
+        pytest.param(
+            "$schema: https://microsoft.github.io/apm/specs/schemas/manifest-1.1.0.schema.json\n",
+            "targets OpenAPM 1.1.0, newer than OpenAPM",
+            id="newer-openapm",
+        ),
+    ],
+)
+def test_a_muted_pre_parse_leaves_every_once_only_manifest_warning_to_the_real_parse(
+    tmp_path, capsys, body, warning
+):
+    """S79 class (#6660 x #6633): the <VAR> probe parses apm.yml muted before the command
+    does; the command's own parse still prints each once-only manifest warning, once."""
+    from apm_cli.install.removed_placeholders import _authored_mcp_entries
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(f"name: demo\nversion: 1.0.0\n{body}", encoding="utf-8")
+    _authored_mcp_entries(manifest)
+    muted = capsys.readouterr()
+    assert muted.out + muted.err == ""
+
+    _parse(manifest, body)
+    _parse(manifest, body)
+
+    shown = capsys.readouterr()
+    assert _flat(shown.out + " " + shown.err).count(_flat(warning)) == 1

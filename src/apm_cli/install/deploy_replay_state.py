@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,8 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.install.deploy_undo import drop_undo as drop_undo  # re-exported
+from apm_cli.install.deploy_undo import run_undo as run_undo  # re-exported
 from apm_cli.utils.path_security import PathTraversalError, unlink_in, user_link_policy_active
 
 if TYPE_CHECKING:
@@ -169,11 +172,7 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
     parent below the root, and remain one ``-g`` writes through (the user owns
     it, its hops and its target, and it reaches no APM or package tree).
     """
-    from apm_cli.utils.path_security import (
-        PathTraversalError,
-        has_symlink_component,
-        owned_link_target,
-    )
+    from apm_cli.utils.path_security import PathTraversalError, has_symlink_component
 
     link = link_inside(inside)(line.get("path"), root)
     recorded = line.get("link")
@@ -185,12 +184,70 @@ def link_unit_target(line: Mapping[str, Any], root: Path, inside: Callable[[Any,
         or os.readlink(link) != recorded
     ):
         raise PathTraversalError("a journaled link changed since the interrupted install")
-    target = owned_link_target(link)
+    target = _journaled_link_target(link)
     if target is None:
         raise PathTraversalError("a journaled link is no longer one -g writes through")
     if str(target) != line.get("resolved"):  # a hop swapped since: never followed
         raise LinkRepointed(_REPOINTED)
     return target
+
+
+def _journaled_link_target(link: Path) -> Path | None:
+    """The file *link* reaches as owned_link_target judges it, bound to its directory
+    where the platform can hold one; ``None`` when it is no longer followed."""
+    from apm_cli.utils.path_security import owned_link_target, publish_sites_supported
+
+    if not publish_sites_supported():
+        return owned_link_target(link)
+    from apm_cli.utils.atomic_io import borrowed_link_site
+
+    try:
+        with borrowed_link_site(link, followed=False) as site:
+            return site.target
+    except OSError:
+        return None
+
+
+def journaled_link(
+    line: Mapping[str, Any], root: Path, inside: Callable[[Any, Path], Path]
+) -> Path | None:
+    """The link a ``base: link`` unit was written through, else ``None``."""
+    from apm_cli.utils.path_security import publish_sites_supported
+
+    if line.get("base") != "link" or not publish_sites_supported():
+        return None
+    return link_inside(inside)(line.get("path"), root)
+
+
+def apply_through_link(unit: Any, data: bytes) -> None:
+    """Put a ``base: link`` unit's journaled bytes back through its link (#5578).
+
+    The link is judged again and the bytes are published in the directory that
+    verdict judged, only while it is still the target the journal resolved;
+    the bytes must re-hash as journaled. Anything else raises ``OSError``.
+    """
+    from apm_cli.install.journal_modes import for_destination
+    from apm_cli.utils.atomic_io import borrowed_link_site, publish_bytes_at_site
+    from apm_cli.utils.content_hash import content_hash_of_bytes
+
+    if unit.kind != "file" or not isinstance(unit.mode, int):
+        raise OSError("a journaled link restores only a regular file")
+    if {"": content_hash_of_bytes(data)} != unit.expected:
+        raise OSError("restored bytes do not re-hash to the recorded hash")
+    with borrowed_link_site(unit.link, followed=False) as site:
+        if site.target != unit.path:
+            raise OSError(_REPOINTED)
+        publish_bytes_at_site(site, data, for_destination(unit.path, unit.mode, unit.copy))
+
+
+def read_no_follow(path: Path) -> bytes:
+    """The bytes of regular file *path*, refusing a symbolic link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)  # sealed-source-exempt: a copy in APM's own snapshot store
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return handle.read()
 
 
 def link_inside(inside: Callable[[Any, Path], Path]) -> Callable[[Any, Path], Path]:
@@ -291,7 +348,9 @@ def resolved_unit(unit: Any, root: Path | None) -> Any:
 
     if root is None or not user_link_policy_active():
         return unit
-    if not Path(unit.path).is_relative_to(root) or not _through_link(unit.path, root):
+    # A unit outside the deploy root (a relocated harness root, #7229) always records
+    # where it lands, so rollback never acts through a folder changed since the write.
+    if Path(unit.path).is_relative_to(root) and not _through_link(unit.path, root):
         return unit
     return replace(unit, resolved=os.path.realpath(unit.path))
 
@@ -466,12 +525,11 @@ def aborted_commit(header: Mapping[str, Any], abort: Mapping[str, Any], store: P
     The lockfile must be the one the failed commit wrote, or the one it replaced
     (already put back); anything else raises :class:`LockUnknown`.
     """
-    from apm_cli.install.deploy_snapshot import _read_no_follow
 
     recorded, prior = abort.get("prior"), None
     if recorded is not None:
         try:
-            prior = _read_no_follow(store / PRIOR_LOCK)
+            prior = read_no_follow(store / PRIOR_LOCK)
         except OSError as exc:
             raise LockUnknown(f"the journal copy of the lockfile is unreadable: {exc}") from None
         if hashlib.sha256(prior).hexdigest() != recorded:
@@ -622,6 +680,29 @@ def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[P
     return left
 
 
+def restore_headline(issues: list[tuple[Path, str]]) -> str:
+    """The headline over the paths a rollback left: their cause and one step (#7473).
+
+    A path kept because a link on its way changed is not locked by a program, so it gets
+    the kept-journal step rather than "close programs" advice.
+    """
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+
+    retained = [path for path, why in issues if why == RETAINED_COPIES_REASON]
+    left = [why for path, why in issues if path not in retained]
+    if retained and left and all(why.startswith("kept: ") for why in left):
+        from apm_cli.install.transaction_journal import kept_journal_remedy
+
+        return (
+            "Some deployed files were kept as they are: a symbolic link on their path stops "
+            f"APM restoring them. {kept_journal_remedy(retained[0])}"
+        )
+    return (
+        "Some deployed files could not be restored. Close programs using them, "
+        "then copy them back from the retained pre-install copies before retrying."
+    )
+
+
 def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
     """Name each path a rollback could not restore and where its copies are kept."""
     if logger is None:
@@ -629,9 +710,93 @@ def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
     if not issues:
         logger.progress("Deployed files restored to their previous state.")
         return
-    logger.warning(
-        "Some deployed files could not be restored. Close programs using them, "
-        "then copy them back from the retained pre-install copies before retrying."
-    )
+    logger.warning(restore_headline(issues))
     for path, reason in issues:
         logger.warning(f"Deploy restore path {path}: {reason}")
+
+
+_SETTLED = "replay-settled-commit"
+
+
+def _settled_marker(apm_dir: Path) -> Path:
+    """The marker a settled commit leaves until its install pass publishes (#7007):
+    beside the deploy journals in APM_HOME, never in apm.yml, the lock or a receipt."""
+    from apm_cli.core.scope import get_apm_home
+
+    key = hashlib.sha256(os.path.realpath(apm_dir).encode("utf-8")).hexdigest()[:16]
+    return get_apm_home() / "install-snapshots" / f"settled-{key}"
+
+
+def _remember(settled: bool) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_SETTLED)
+    if memo is not None:
+        memo["settled"] = settled
+
+
+def note_settled_commit(apm_dir: Path) -> None:
+    """Record that replay settled a committed journal for *apm_dir* (#7007), durably: a
+    recovery run killed before its install pass publishes leaves the marker, so the
+    next command still finishes the run. cost: one small synced write per settle."""
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    marker = _settled_marker(apm_dir)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(marker, "settled\n")
+    _remember(True)
+
+
+def settle_commit_marker(header: Mapping) -> bool:
+    """Persist a committed journal's settled marker BEFORE the journal goes (#7007), so a
+    kill between the two still leaves a recovery record. A marker that cannot be written
+    keeps the journal (False): the next command settles it again, and this command still
+    finishes the run. cost: one small synced write per settle."""
+    workspace = header.get("workspace")
+    if not isinstance(workspace, str):
+        return True
+    try:
+        note_settled_commit(Path(workspace))
+    except OSError:
+        _remember(True)
+        return False
+    return True
+
+
+def recall_settled_commit(apm_dir: Path) -> None:
+    """At a recovery entry: a marker left by an earlier settle means this command
+    finishes that run too. cost: one lstat per command."""
+    from apm_cli.utils.path_security import present
+
+    if present(_settled_marker(apm_dir)):  # one that cannot be probed counts as present
+        _remember(True)
+
+
+def clear_settled_commit(apm_dir: Path) -> None:
+    """Once this command's install pass has published its after-commit state, the
+    settled run is finished: drop the marker. It runs after the lockfile committed, so a
+    refused unlink (EACCES) keeps the marker rather than failing the command: the next
+    command runs its install pass again, which converges. cost: one unlink when present."""
+    if settled_commit_pending(apm_dir):
+        with contextlib.suppress(OSError):
+            unlink_in(None, _settled_marker(apm_dir))
+        _remember(False)
+
+
+def settled_commit_pending(apm_dir: Path) -> bool:
+    """Whether a settled run for *apm_dir* is still owed its publish: the memo, or the
+    durable marker itself when user code (a lifecycle script) forgot this command's memos
+    (#7007). cost: one lstat when the memo says no."""
+    from apm_cli.utils.path_security import present
+
+    return settled_interrupted_commit() or present(_settled_marker(apm_dir))
+
+
+def settled_interrupted_commit() -> bool:
+    """Whether this command finishes a killed run whose lockfile had committed
+    (#7007): its deployment stands, but its after-commit steps (the personal overlay
+    receipt, served harnesses and revision note) never ran, so the command must run its
+    install pass even when nothing else changed. cost: one memo read."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    return bool((invocation_memo(_SETTLED) or {}).get("settled"))

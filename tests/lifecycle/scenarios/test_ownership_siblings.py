@@ -153,6 +153,51 @@ def test_uninstall_keeps_unmanaged_and_sibling(lifecycle_world, note) -> None:
     scenario.finish()
 
 
+@pytest.mark.parametrize(
+    ("removed", "survivor_mcp"),
+    [("p-exec", ()), ("p-kit", ("p-exec-mcp",))],
+    ids=["remove-exec-keep-kit", "remove-kit-keep-exec"],
+)
+def test_uninstalling_one_gated_package_keeps_the_gated_survivor(
+    lifecycle_world, removed, survivor_mcp
+) -> None:
+    """Uninstall re-reads apm.yml after rewriting it (survivor gating, MCP and LSP
+    sync); the approved survivor keeps its hooks, MCP and LSP servers, and only the
+    removed package's leave."""
+    scenario, tree = _start(lifecycle_world, ("p-exec", "p-kit"))
+    scenario.run("install p-exec p-kit")
+    scenario.run("approve p-exec")
+    scenario.run("approve p-kit")
+    scenario.run("install")
+
+    scenario.run(f"uninstall {removed}")
+    _survives(scenario, tree, f"uninstall {removed}", *survivor_mcp)
+    mcp = json.loads((scenario.world.project / ".mcp.json").read_text(encoding="utf-8"))
+    assert ("p-exec-mcp" in mcp["mcpServers"]) is (removed != "p-exec"), mcp
+
+
+def test_an_edited_survivor_file_is_kept_when_a_sibling_is_uninstalled(
+    lifecycle_world,
+) -> None:
+    """The survivor rebuild owns only the files still holding the lock's bytes: a
+    survivor hook the user edited is kept byte-for-byte and reported, never rewritten."""
+    scenario, tree = _start(lifecycle_world, ("p-exec", "p-kit"))
+    scenario.run("install p-exec p-kit")
+    scenario.run("approve p-exec")
+    scenario.run("approve p-kit")
+    scenario.run("install")
+    hook = ".github/hooks/p-kit-session.json"
+    edited = '{"hooks": {}, "version": 1}\n'
+    scenario.user_write(hook, edited)
+
+    step = scenario.run("uninstall p-exec")
+    assert (scenario.world.project / hook).read_text(encoding="ascii") == edited
+    # Kept, and never silently: the collision summary reports the kept file.
+    assert "1 file skipped -- local files exist" in " ".join(step.output.split()), step.output
+    tree.assert_intact("uninstall p-exec")
+    scenario.finish()
+
+
 def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:
     scenario, tree = _start(lifecycle_world, ("p-skill", "p-exec"))
     scenario.run("install p-skill p-exec")
@@ -987,6 +1032,23 @@ def test_operations_beside_a_users_skill_keep_its_bytes(lifecycle_world, deploye
     if deployed == "edited":
         # pack verifies every installed file against the lock before it writes.
         scenario.run("pack", exit=1, credit=[credit["pack"]], keep=_KEEP, refusal=True)
+    elif unknown:
+        # #7443: declared dependencies and no lock -- pack refuses, naming its remedy;
+        # the remedy run as printed locks them, and pack then builds, the skill kept.
+        refused = scenario.run(
+            "pack",
+            exit=1,
+            credit=[credit["pack"]],
+            keep=_KEEP,
+            refusal=True,
+            says=("apm.lock.yaml not found -- run 'apm install'",),
+        )
+        assert "then pack again" in refused.output, refused.output
+        locked = scenario.run("install", keep=_KEEP)
+        assert_changes(locked.changed, ("project:apm.lock.yaml",), label=locked.output)
+        packed = scenario.run("pack", exit=0, keep=_KEEP)
+        assert_changes(packed.changed, ("project:.github/plugin*", "project:build*"), label="pack")
+        _forget_lock(scenario)  # stay without a lockfile for the next row
     else:
         act("pack", "pack", ("project:.github/plugin*", "project:build*"))
     inline = f"install --mcp p-inline -- {INERT_COMMAND} --stdio"
@@ -1158,13 +1220,19 @@ def test_a_withheld_hook_a_checkout_brings_back_is_kept_announced_and_detected(
     _forget_lock(scenario)
     # The deny is recorded and nothing of h-hook is deployed: a denied executable.
     assert scenario.model.gate("h-hook", "hook") == "denied"
-    scenario.run(
+    install = scenario.run(
         "install",
         credit=[_pair("present-provenance-unknown", PRIM="hook", GATE=_WITHHELD_GATE)],
         keep={"project": (rel,)},
-        says=[rf"Kept {re.escape(rel)}: it sits at h-hook's hook path"],
+        says=[rf"Kept {re.escape(rel)}: APM has no record"],
     )
     assert hook.read_bytes() == committed
+    said = " ".join(install.output.split())
+    assert (
+        f"Kept {rel}: APM has no record of who wrote this file (it may be yours), and any "
+        f"hook in it still runs. If you do not want it to run, delete {rel}. A later install "
+        "writes it again if h-hook's hooks are allowed."
+    ) in said, said
     audit = scenario.run("audit --ci", read_only=True, exit=1)
     text = " ".join(audit.output.split())
     assert re.search(rf"{re.escape(rel)}: hook path of \S*h-hook \(hooks denied\)", text), text

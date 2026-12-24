@@ -32,9 +32,10 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ('return relative.as_posix().encode("utf-8") + b"\\0" + mode', "frame path, NUL, mode"),
         ("hashlib.sha256(payload).digest()", "frame each file by its own digest"),
         ("framed_hasher.update(_frame_entry(rel_path, payload))", "frame the package stream"),
+        ("hasher.update(_frame_entry(relative, data, flag))", "frame native pins"),
         (
-            "hasher.update(_frame_entry(relative, path.read_bytes(), mode if include_mode",
-            "frame native pins",
+            "data, mode = _read_native_member(root, relative)",
+            "read each native member anchored under its root",
         ),
     ),
     RECORDER: (
@@ -66,23 +67,15 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ("framed = verified_framed_digest(", "re-hash carried rows only from verified bytes"),
     ),
     "src/apm_cli/deps/carried_license.py": (("framed=framed", "verify in the row's stream"),),
-    "src/apm_cli/install/phases/_redownload.py": (
+    "src/apm_cli/install/nested_packages.py": (
         ('framed=getattr(locked_dep, "content_hash_framed", True)', "verify in the row's stream"),
-    ),
-    "src/apm_cli/install/phases/integrate.py": (
-        ("framed=_dep_locked_chk.content_hash_framed", "verify in the row's stream"),
+        ('framed = getattr(locked_dep, "content_hash_framed", True)', "verify in the row's stream"),
     ),
     "src/apm_cli/install/native_plugin_admission.py": (
         ("framed=lock_dep.content_hash_framed", "verify in the row's stream"),
     ),
     "src/apm_cli/install/local_content_verdict.py": (
         ("selected_source, framed=dependency.content_hash_framed", "verify in the row's stream"),
-    ),
-    "src/apm_cli/security/trust.py": (
-        (
-            'framed=getattr(locked_dependency, "content_hash_framed", True)',
-            "verify in the row's stream",
-        ),
     ),
 }
 

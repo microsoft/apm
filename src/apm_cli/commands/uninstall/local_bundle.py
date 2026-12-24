@@ -6,6 +6,13 @@ approval records and ``hooks/<slug>/`` scripts), so ``apm uninstall`` selects
 a bundle by its path or name and retires those hooks through the hook trust
 owner, :func:`~apm_cli.install.local_bundle_hook_trust.retire_bundle_hooks`.
 Other files a bundle deployed share one lockfile owner and are kept.
+
+A refusal at a package root keeps every file the bundle placed there while any
+hook there may run one and no record proves whose it is (#7372). A hook that
+reaches a bundle script only through the user's own wrapper (a script or binary
+whose command names no path into the bundle), an encoded PowerShell command
+(``pwsh -EncodedCommand``) or a Python module (``python3 -m``) is not detected,
+so review the printed delete list.
 """
 
 from __future__ import annotations
@@ -14,7 +21,7 @@ import os
 import shutil
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -203,10 +210,38 @@ def select_local_bundles(
             logger.error(f"Local bundle hooks could not be located: {bundle_scope}")
             sys.exit(1)
         return [], None
-    installed = _installed_slugs(bundle_scope) if names else set()
-    slugs = [name for name in names if name in installed]
-    for package in bundle_paths:
-        slugs.append(_path_slug(package, bundle_scope, scope=scope, logger=logger))
+    # A target whose root -g cannot search has unreadable hook records: it is left out of
+    # the lookup only, and a bundle refuses, naming it. Files behind a hooks folder that
+    # cannot be searched, under a readable root, are the link preflight's (#7279, #7326).
+    blocked = _unreadable_hook_records(bundle_scope, _unsearchable_hook_roots(bundle_scope, scope))
+    discovery = bundle_scope
+    if blocked:
+        discovery = replace(
+            bundle_scope, targets=[t for t in bundle_scope.targets if t.name not in blocked]
+        )
+    installed = _installed_slugs(discovery) if names or blocked else set()
+    # One slug per argument: a repeated path is deduplicated below, never a mixed call.
+    path_slugs = [
+        _path_slug(package, discovery, scope=scope, logger=logger) for package in bundle_paths
+    ]
+    slugs = [name for name in names if name in installed] + path_slugs
+    if blocked:
+        # The target's hook records cannot be read, so its hooks cannot be ruled out:
+        # refuse rather than remove the rest and leave those behind (I7).
+        selected = list(bundle_paths) + [
+            name
+            for name in names
+            if name in installed
+            or select_manifest_dependency(name, current_deps, lockfile).status
+            is DependencySelectionStatus.NOT_FOUND
+        ]
+        if selected:
+            refusal = next(iter(blocked.values()))
+            logger.error(
+                f"Uninstall stopped: '{selected[0]}' may be a local bundle with hooks behind a "
+                f"folder APM cannot search. {refusal} No APM writes were made."
+            )
+            sys.exit(1)
     if not slugs:
         return [], None
     if len(slugs) != len(packages):
@@ -312,6 +347,105 @@ def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) 
     return list(dict.fromkeys(lines))
 
 
+def _hook_root(target: Any, home: Path) -> Path:
+    """Where *target*'s user hooks live: its relocated root, else HOME's harness folder."""
+    from ...integration.hook_bundle import hook_containment_root
+
+    root = hook_containment_root(target, home)
+    return home / target.root_dir if root == home else root
+
+
+def _unsearchable_hook_roots(bundle_scope: _BundleScope, scope: Any) -> dict[str, str]:
+    """At -g, each hook target whose ``hooks`` folder cannot be searched, with its refusal.
+
+    One ``stat`` per target, before any hook ownership is read: a folder without search
+    permission must not read as holding no bundle (#7279). A missing folder holds none.
+    """
+    from ...core.scope import is_user_scope
+    from ...utils.user_link_policy import _NOWHERE_ERRNOS, unresolved_link_refusal
+
+    if not is_user_scope(scope):
+        return {}
+    blocked: dict[str, str] = {}
+    for target in bundle_scope.targets or ():
+        if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
+            continue
+        hooks = _hook_root(target, bundle_scope.root) / "hooks"
+        try:
+            os.stat(hooks)
+        except OSError as exc:
+            if exc.errno not in _NOWHERE_ERRNOS:
+                blocked[target.name] = unresolved_link_refusal(hooks) or str(exc)
+    return blocked
+
+
+def _unreadable_hook_records(bundle_scope: _BundleScope, blocked: dict[str, str]) -> dict:
+    """The *blocked* targets whose root -g cannot search, so their hook records are unread.
+
+    A target whose root is searchable keeps its hook config and sidecar readable: a
+    bundle is judged there by the link preflight, on the paths it recorded (#7326).
+    """
+    unreadable = {}
+    for target in bundle_scope.targets or ():
+        if target.name in blocked:
+            try:
+                os.lstat(_hook_root(target, bundle_scope.root) / "hooks")
+            except OSError:
+                unreadable[target.name] = blocked[target.name]
+    return unreadable
+
+
+def _refuse_unreachable_user_links(
+    bundle_scope: _BundleScope, slugs: list[str], scope: Any, logger: Any
+) -> None:
+    """At -g, judge every link on the selected bundles' paths before any change (#7279).
+
+    The same preflight a package uninstall runs (``pin_user_links_before_changes``), on
+    each selected bundle's recorded hook files and scripts, resolved as the removal
+    resolves them, and on the ``hooks`` folder of every target where the bundle has hook
+    entries (its commands run through it, even when the lockfile records the script at
+    the folder's resolved path): a user-owned link is pinned, so the removal goes through
+    it; a link that resolves nowhere, cannot be followed, or is not the user's refuses
+    here, naming it, with nothing changed. A bundle with nothing behind a link never
+    reads it.
+    """
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_hook_trust import (
+        _bundle_hook_inputs,
+        _relative_value,
+        _script_path,
+        deployed_bundle_hook_keys,
+        local_bundle_paths,
+    )
+    from ...utils.path_security import pin_user_links_before_changes
+
+    if not slugs or not is_user_scope(scope):
+        return
+    # A link into a package's folder, on a row's route or as its relocated root (#7259,
+    # #7355): name what APM placed there and the way out.
+    for slug in slugs:
+        _refuse_files_placed_in_a_package(bundle_scope, slug, scope, logger)
+    root, targets, owned = bundle_scope.root, bundle_scope.targets, _owned(bundle_scope)
+    lock_paths = local_bundle_paths(bundle_scope.lock_dir)
+    hooked = [t for t in targets or () if callable(getattr(t, "supports", None))]
+    hooked = [t for t in hooked if t.supports("hooks")]
+    paths = [root / _relative_value(value, root) for slug in slugs for value in owned[slug]]
+    for slug in slugs:
+        _state, hook_files, scripts = _bundle_hook_inputs(root, targets, slug, lock_paths)
+        for value in sorted({*hook_files, *scripts}):
+            found = _script_path(root, value, targets) if value in scripts else None
+            paths.append(found[0] if found else root / _relative_value(value, root))
+        if not any(f"/{slug}/" in f"/{value}" for value in lock_paths):
+            continue  # no file in a per-bundle hooks folder: bare commands, a link is off-path
+        for target in hooked:
+            if slug in deployed_bundle_hook_keys(root, [target], lock_paths):
+                paths.append(_hook_root(target, root) / "hooks" / slug / "scripts")
+    paths = list(dict.fromkeys(paths))
+    if refusal := pin_user_links_before_changes(paths):
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")
+        sys.exit(1)
+
+
 def _refuse_unproven_bundle_hooks(
     bundle_scope: _BundleScope, slugs: list, logger: Any, *, user_scope: bool = False
 ) -> None:
@@ -359,11 +493,766 @@ def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any
     return failed
 
 
+def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logger: Any) -> list:
+    """Name each hook script a selected bundle leaves because no one bundle owns it (#7373),
+    and return the lock rows of those no installed bundle runs: the uninstall releases them
+    (the file becomes the user's, as the printed step says), so the lockfile never claims a
+    file the user is told to delete (#7387, I1).
+
+    Only a script is named: one the hooks of two or more bundles run, or an executable
+    file. Another bundle's other files under the shared folder (a manifest, a skill) are
+    never named, never released: that bundle still owns them.
+    """
+    from ...core.remediation import kept_note
+    from ...install.local_bundle_hook_configs import shared_script_rows
+    from ...install.local_bundle_hook_entries import bundle_script_runner
+    from ...install.local_bundle_hook_trust import _relative_value, local_bundle_paths, script_bases
+
+    root, targets = bundle_scope.root, bundle_scope.targets
+    lock_paths = local_bundle_paths(bundle_scope.lock_dir)
+    runs, bases = bundle_script_runner(root, targets, lock_paths), script_bases(targets)
+    released: list = []
+    for slug in slugs:
+        for value, running in shared_script_rows(root, lock_paths, bases, set(known), runs, slug):
+            path = root / _relative_value(value, root)
+            if not running and not _executable(path):
+                continue  # not a script: another installed bundle's file stays its own
+            if not running:
+                released.append(value)
+            logger.warning(
+                kept_note(
+                    f"hook script {path}",
+                    f"another installed local bundle's hooks may run it, so removing '{slug}' "
+                    "leaves it",
+                    # Run by two or more: the last uninstall takes it. Run by none: by hand.
+                    "It goes when the last bundle that runs it is uninstalled."
+                    if running
+                    else "Delete it by hand once no installed bundle's hooks run it.",
+                )
+            )
+    return list(dict.fromkeys(released))
+
+
+def _executable(path: Path) -> bool:
+    """Whether *path* is a regular file with an execute bit (a script), never following a link."""
+    import stat
+
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and bool(info.st_mode & 0o111)
+
+
 def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
     logger.error(
         f"Hooks from local bundle '{slug}' could not all be removed ({files}); "
         "they stay recorded. Remove or repair those files, then retry."
     )
+
+
+def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, logger: Any):
+    """Refuse when a -g install wrote through a harness link into a package's own folder
+    (1.0.0 did; #7259). It names only the files APM placed there, as the lock records them
+    and with their recorded bytes, never the package's own files. A configured harness root
+    that is itself such a link is judged first, whatever rows the bundle has (#7355)."""
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...install.local_bundle_hook_trust import bundle_hook_paths
+
+    lock = LockFile.read(get_lockfile_path(bundle_scope.lock_dir))
+    hashes = (lock.local_deployed_file_hashes if lock else None) or {}
+    rels = bundle_hook_paths(
+        bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
+    )
+    rows = {rel: bundle_scope.root / rel for rel in rels}
+    if root := _configured_root_into_package(bundle_scope.targets, slug, rows.values()):
+        _refuse_root_link(root, slug, rows, hashes, logger, home=bundle_scope.root)
+    placed, link, package = [], None, None
+    for rel, spelled in rows.items():
+        reached = _package_link_reached(spelled)
+        if reached is None:
+            continue
+        link, package = reached
+        if (real := _placed_copy(spelled, hashes.get(rel))) is not None:
+            placed.append(real)
+    if link is None:
+        return
+    files = f": {', '.join(placed)}. Delete those files" if placed else ""
+    if folders := _left_empty(placed, Path(os.path.realpath(link)), slug):
+        files += f", then the folders they leave empty: {', '.join(folders)}"
+    remedy = _by_name_remedy(scope)
+    remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
+    logger.error(
+        f"Local bundle '{slug}' placed files inside the package at {package} through "
+        f"the link {link}{files}. Replace {link} with a regular directory, then "
+        f"{remedy.clause()}. No APM writes were made."
+    )
+    sys.exit(1)
+
+
+def _placed_copy(spelled: Path, recorded: str | None) -> str | None:
+    """The real path of APM's copy at *spelled* when its bytes are the recorded ones.
+
+    The folder is resolved, never the file: a link in its place is not APM's file."""
+    from ...utils.content_hash import compute_file_hash
+
+    real = Path(os.path.realpath(spelled.parent)) / spelled.name
+    if not real.is_symlink() and real.is_file() and compute_file_hash(real) == recorded:
+        return str(real)
+    return None
+
+
+def _refuse_root_link(root: tuple, slug: str, rows: dict, hashes: dict, logger: Any, *, home: Path):
+    """Refuse a configured root that is a link into a package (#7355), naming every APM
+    write there for *slug* alone: its files to delete and its entries to take out of
+    shared files. No command converges there yet (#7366), so only these true steps are
+    named; another installed bundle's files are never on the list."""
+    link, package, variables, configs = root
+    top = Path(os.path.realpath(link))
+    placed, merged, changed, recorded, unproven = _root_link_items(
+        top, rows, hashes, slug, home, configs
+    )
+    if unproven:
+        # Fail closed (#7372): an entry no record proves is never named for removal, and
+        # neither is any record it may belong to, so no kept hook loses its record.
+        records = f", and the records in {recorded} stay with it" if recorded else ""
+        logger.warning(
+            f"APM cannot prove which local bundle owns {', '.join(unproven)}: it is kept and "
+            f"no handler in it is named for local bundle '{slug}'{records}."
+        )
+        recorded = None
+    steps = f": {', '.join(placed)}. Delete those files" if placed else ""
+    if folders := _left_empty(placed, top, None):
+        steps += f", then the folders they leave empty: {', '.join(folders)}"
+    if changed:
+        steps += f". Keep {', '.join(changed)}: changed since APM installed it"
+    if recorded:
+        steps += (
+            f". Remove the entries recorded for local bundle '{slug}' from {recorded}, then "
+            "any event they leave empty"
+        )
+    if (top / "skills").is_dir():
+        logger.warning(
+            f"Skills local bundle '{slug}' deployed stay under {top / 'skills'}: uninstall "
+            "removes a local bundle's hooks only, and APM cannot tell which bundle placed a "
+            "skill there."
+        )
+    for config, handlers in merged:
+        steps += (
+            f". Remove APM's hook handlers from {config}, then any entry or event they leave "
+            f"empty: {'; '.join(handlers)}"
+        )
+    logger.error(
+        f"Local bundle '{slug}' placed files inside the package at {package} through "
+        f"the link {link}{steps}. Point {' and '.join(variables)} at a regular folder outside "
+        "the package. No APM writes were made."
+    )
+    sys.exit(1)
+
+
+def _package_link_reached(path: Path) -> tuple[Path, Path] | None:
+    """``(link, package file)`` when a ``-g`` link on *path* resolves into a package (#7259)."""
+    from ...utils.path_security import foreign_user_link, package_source_reached
+
+    link = foreign_user_link(path)
+    found = package_source_reached(str(link)) if link is not None else None
+    return (link, found) if found is not None and found.name != "apm_modules" else None
+
+
+def _configured_root_into_package(targets: Any, slug: str, rows: Any) -> tuple | None:
+    """``(root, package file, variables)`` for a configured relocated root (``CLAUDE_CONFIG_DIR``,
+    ``CODEX_HOME``, ``COPILOT_HOME``) that is a link the ``-g`` policy refuses because it
+    reaches a package, when *slug* wrote there (a recorded row or its ``apm-hooks.json``
+    entries). Judged on the root itself, so a bundle without script rows and a root that
+    became a link after install are both caught (#7355)."""
+    from ...integration.user_root_paths import USER_ROOT_VARIABLES, configured_user_root
+    from ...utils.path_security import (
+        PathTraversalError,
+        owned_link_target,
+        package_source_reached,
+    )
+
+    for target in targets or ():
+        try:
+            configured = configured_user_root(target.name)
+        except PathTraversalError:
+            continue
+        if configured is None or not configured.is_symlink():
+            continue
+        if owned_link_target(configured) is not None:
+            continue
+        found = package_source_reached(str(configured))
+        if found is None or found.name == "apm_modules":
+            continue
+        top = Path(os.path.realpath(configured))
+        identities: dict = {}  # one stat per configured root this refusal compares
+        sharing = [
+            other.name
+            for other in targets
+            if other.name in USER_ROOT_VARIABLES
+            and _same_configured_root(other.name, configured, identities)
+        ]
+        configs = _merged_configs(sharing)
+        written = any(top in Path(os.path.realpath(row)).parents for row in rows)
+        # The variable lines: only a harness whose root a variable relocates (#7372).
+        relocated = [name for name in sharing if _relocated(name)]
+        # Any entry of its own, a prompt or agent hook too, or a legacy inline marker (#7372).
+        if (
+            written
+            or _sidecar_entries(top / "apm-hooks.json", slug)[0]
+            or any(_marked_for(top / name, slug) for name in configs)
+        ):
+            variables = [USER_ROOT_VARIABLES[name].env_var for name in relocated]
+            return configured, found, list(dict.fromkeys(variables)), configs
+    return None
+
+
+def _merged_configs(names: list[str]) -> list[str]:
+    """The merged hook config file names the targets *names* write in their root (#7372):
+    a root's other harness files are never read as APM's."""
+    from ...integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    found = [
+        _MERGE_HOOK_TARGETS[name].config_filename for name in names if name in _MERGE_HOOK_TARGETS
+    ]
+    return list(dict.fromkeys(found))
+
+
+def _read_hook(path: Path, *, sidecar: bool = False) -> dict | None:
+    """A hook document read as install reads it (#7372): BOM-aware, and a FIFO, device or
+    folder refused without blocking (read_hook_object); ``None`` when unreadable."""
+    from ...integration.hook_ownership import read_hook_object
+
+    try:
+        return read_hook_object(path, regular_only=sidecar)
+    except (OSError, ValueError):
+        return None
+
+
+def _marked_for(config: Path, slug: str) -> bool:
+    """Whether a merged hook config holds an entry with *slug*'s inline ``_apm_source``
+    marker (a legacy install without an ``apm-hooks.json`` record)."""
+    from ...integration.hook_ownership import parse_local_bundle_hook_source
+
+    hooks = (_read_hook(config) or {}).get("hooks")
+    return isinstance(hooks, dict) and any(
+        (parse_local_bundle_hook_source(entry.get("_apm_source")) or (None,))[0] == slug
+        for entries in hooks.values()
+        if isinstance(entries, list)
+        for entry in entries
+        if isinstance(entry, dict)
+    )
+
+
+def _relocated(target: str) -> bool:
+    """Whether a variable relocates *target*'s user root (else its default applies)."""
+    from ...integration.user_root_paths import configured_user_root
+    from ...utils.path_security import PathTraversalError
+
+    try:
+        return configured_user_root(target) is not None
+    except PathTraversalError:
+        return False
+
+
+def _same_configured_root(target: str, link: Path, identities: dict) -> bool:
+    """Whether *target*'s effective user root (its configured root, else its default) is
+    the directory *link* reaches, by directory identity (device and inode), so two
+    spellings of one root share it, a default root too (#7372); *identities* caches one
+    stat per root."""
+    from ...integration.user_root_paths import resolve_user_root
+    from ...utils.path_security import PathTraversalError
+    from .._helpers import _directory_identity
+
+    try:
+        other = resolve_user_root(target)
+    except PathTraversalError:
+        return False
+    if other == link:
+        return True
+    for root in (link, other):
+        if str(root) not in identities:
+            identities[str(root)] = _directory_identity(root)
+    mine = identities[str(link)]
+    return mine is not None and identities[str(other)] == mine
+
+
+def _root_link_items(
+    root: Path, rows: dict, hashes: dict, slug: str, home: Path, configs: list[str]
+) -> tuple[list[str], list[tuple[str, list[str]]], list[str], str | None, list[str]]:
+    """What *slug* wrote in a relocated root that is a package (#7355): ``(files to delete,
+    [(package file, its hook handlers in it)], files changed since install, the shared
+    apm-hooks.json holding its entries)``.
+
+    Its files are *rows*, the hook files and scripts uninstall attributes to *slug*
+    (bundle_hook_paths), never another installed bundle's and never a skill: each with
+    its recorded bytes, looked up by the row as the lock spells it (a changed one is named
+    and kept). A shared-format file (``apm-hooks.json``, ``settings.json``,
+    ``hooks.json``) is never listed for deletion (#7355 v6): its ``apm-hooks.json``
+    entries are named for removal, and in a harness config only *slug*'s handlers, by
+    place and redacted command, as those entries identify them (event and entry, never
+    command text alone).
+    """
+    from ...install.local_bundle_hook_trust import _relative_value
+
+    spelled = {_relative_value(value, home): value for value in hashes}
+    created: list[str] = []
+    changed: list[str] = []
+    for rel, path in rows.items():
+        real = Path(os.path.realpath(path.parent)) / path.name
+        if root not in real.parents or not real.is_file() or real.is_symlink():
+            continue
+        recorded = hashes.get(rel, hashes.get(spelled.get(rel, rel)))
+        ours = _placed_copy(path, recorded) is not None
+        (created if ours else changed).append(str(real))
+    created, changed = list(dict.fromkeys(created)), list(dict.fromkeys(changed))
+    sidecar = root / "apm-hooks.json"
+    has_ours, only_ours = _sidecar_entries(sidecar, slug)
+    merged, unproven = [], []
+    # An entry no record attributes that runs one of these files may be the bundle's (the
+    # canonical owner's S4 candidate): it is unproven too, so it and its files stay.
+    runs_placed = _placed_runner(created, root)
+    held: list[Path] = []
+    retained: list[dict] = []
+    for name in configs:
+        doubtful: list[str] = []
+        named = _apm_hook_handlers(root / name, sidecar, slug, doubtful, runs_placed, retained)
+        if handlers := named[1]:
+            merged.append((str(root / name), handlers))
+        unproven += [f"{root / name} {place}" for place in doubtful]
+        # Held: APM recorded writing it (its receipt), or it holds the bundle's entries.
+        if handlers or doubtful or _apm_wrote(root / name):
+            held.append(root / name)
+    # A record of the bundle no entry on disk is (edited, respelled or removed) leaves the
+    # root unproven, however a live hook spells its script (#7372); so does one that a
+    # config holding the bundle's entries lacks, though another config has it.
+    hook_docs = [root / name for name in configs] + [
+        Path(path) for path in created + changed if path.endswith(".json")
+    ]
+    unproven += _unmatched_records(hook_docs, sidecar, slug)
+    # Every hook the steps keep, in a merged config or a hook file of its own under hooks/
+    # (a user's, another bundle's, or the bundle's edited one), keeps the files it runs.
+    kept_doc = {"hooks": {"Stop": [{"hooks": retained}]}}
+    if _kept_hooks_run(kept_doc, root, created, runs_placed):
+        unproven.append(f"a hook kept in {root} that runs a file local bundle '{slug}' placed")
+    for doc in sorted((root / "hooks").glob("*.json")) if (root / "hooks").is_dir() else ():
+        if str(Path(os.path.realpath(doc))) in created:
+            continue
+        if _kept_hooks_run(_read_hook(doc) or {}, doc.parent, created, runs_placed, root):
+            unproven.append(f"{doc} (it runs a file local bundle '{slug}' placed)")
+    for config in held:
+        unproven += _unmatched_records([config], sidecar, slug, where=config)
+    # Fail closed (#7372): while any entry here is unproven, every file the bundle placed
+    # here stays and is listed with it, however a live hook spells its script.
+    kept = created if unproven else []
+    created = [] if unproven else created
+    sidecar_step = str(sidecar) if has_ours or only_ours else None
+    return created, merged, changed, sidecar_step, unproven + kept
+
+
+def _kept_hooks_run(
+    document: dict, folder: Path, placed: list[str], runs_placed: Any, root: Path | None = None
+) -> bool:
+    """Whether a hook *document* the steps keep runs a *placed* file (#7372): its commands,
+    read by the hook grammar owner (``command``, ``bash``, ``powershell``), by exact path,
+    folder or root-relative text; a handler's ``cwd`` is judged by the cwd owner."""
+    from ...install.hook_script_refs import hook_commands
+    from ...install.local_bundle_hook_cwd import runs_through_cwd
+
+    if not placed:
+        return False
+    base = root or folder
+    if runs_placed(hook_commands(document), folder, by_name=False):
+        return True
+    scripts = [Path(path).relative_to(base).as_posix() for path in placed]
+    return runs_through_cwd(document, base, scripts)
+
+
+def _unmatched_records(
+    docs: list[Path], sidecar: Path, slug: str, *, where: Path | None = None
+) -> list[str]:
+    """*slug*'s ``apm-hooks.json`` records that no entry of the hook *docs* (the merged
+    configs sharing the root and the bundle's own hook files) is, as written, by *slug*'s
+    inline marker, or holding the record's handlers beside others: each by event and place."""
+    from ...integration.hook_ownership import (
+        PER_FILE_BUNDLE_RECORDS,
+        parse_local_bundle_hook_source,
+    )
+
+    def slug_of(entry: Any) -> str | None:
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return (parse_local_bundle_hook_source(marker) or (None,))[0]
+
+    def plain(entry: dict) -> dict:
+        return {key: value for key, value in entry.items() if key != "_apm_source"}
+
+    disk: dict[str, list] = {}
+    for doc in docs:
+        hooks = (_read_hook(doc) or {}).get("hooks")
+        for event, entries in hooks.items() if isinstance(hooks, dict) else ():
+            if isinstance(entries, list):  # a malformed event is skipped, never walked
+                disk.setdefault(event, []).extend(e for e in entries if isinstance(e, dict))
+    data = _read_hook(sidecar, sidecar=True) or {}
+    missing = []
+    for event, records in data.items() if isinstance(data, dict) else ():
+        if event == PER_FILE_BUNDLE_RECORDS:
+            continue  # the per-file hook configs a bundle placed, not a hook entry
+        for k, record in enumerate(records if isinstance(records, list) else (), 1):
+            if not isinstance(record, dict) or slug_of(record) != slug:
+                continue
+            if not any(
+                slug_of(entry) == slug or plain(entry) == plain(record) or _fits(entry, record)
+                for entry in disk.get(event, ())
+            ):
+                missing.append(f"{sidecar} {event} record {k}" + (f" in {where}" if where else ""))
+    return missing
+
+
+def _apm_wrote(config: Path) -> bool:
+    """Whether a config-file receipt records APM writing *config* (#7372)."""
+    from ...integration.config_file_provenance import config_file_origin
+
+    return config.is_file() and config_file_origin(config) is not None
+
+
+_WRAPPERS = frozenset(
+    {"sh", "bash", "dash", "ksh", "zsh", "env", "exec", "nice", "nohup", "command", "time"}
+    | {"eval", "source", ".", "sudo", "xargs", "busybox", "cd", "pushd", "popd"}
+)
+
+
+def _moves_or_hides(commands: list[str]) -> bool:
+    """Whether a hook command may run a file APM cannot read from it (#7372): fail closed,
+    an allow-list. A command is read only when it is one executable, spelled as an
+    absolute, ``~/``, ``$HOME/``, ``${HOME}/`` or config-relative (``./``, ``hooks/``) path
+    or a bare command name, that is no shell, wrapper or loader, followed by plain words
+    (no quote, expansion, glob or shell metacharacter). Any other shape may run anything.
+    The shell is never emulated."""
+    import re
+
+    for command in commands:
+        if "\n" in command or "\r" in command:
+            return True
+        words = command.split()
+        if not words:
+            return True
+        first = re.sub(r"^(?:\$HOME|\$\{HOME\})/", "~/", words[0])
+        if re.search(r"""[;&|`<>()\\'"*?\[\]{}$]""", " ".join([first, *words[1:]])):
+            return True
+        if first.rsplit("/", 1)[-1] in _WRAPPERS:
+            return True
+        if "/" not in first:
+            if not re.fullmatch(r"[A-Za-z0-9_+-]+", first):
+                return True  # a file name or an assignment, not a command name
+        elif not first.startswith(("/", "~/", "./", "hooks/")):
+            return True
+    return False
+
+
+def _placed_runner(placed: list[str], root: Path):
+    """``runs(commands, config folder)``: whether a hook command names one of the *placed*
+    files: a path word read as the harness would (``~``, ``$HOME``, relative to the config)
+    and resolved to the same file, the file's root-relative path in its text, or any word
+    (or ``--opt=`` value) whose last path component is a placed file's name, as
+    ``find -execdir`` or a ``--chdir`` runner reaches it, or that resolves to a folder
+    holding one at or below *root*, as ``run-parts`` or ``make -C`` reaches it; a word
+    without a separator is read from the config folder and from *root* too (#7372).
+    Every comparison is caseless (a case-insensitive volume runs ``START.SH`` as
+    ``start.sh``), and on Windows a backslash or a drive anchor makes a word a path."""
+    import re
+    import shlex
+
+    def key(path: str) -> str:
+        return os.path.normcase(os.path.realpath(path)).casefold()
+
+    real = [os.path.realpath(path) for path in placed]
+    top = os.path.realpath(root)
+    # Each folder at or below the root that holds a placed file, computed once.
+    reached = {key(path) for path in real} | {
+        key(str(parent))
+        for path in real
+        for parent in Path(path).parents
+        if str(parent) == top or str(parent).startswith(top + os.sep)
+    }
+    tails = [Path(path).relative_to(root).as_posix().casefold() for path in placed]
+    names = {Path(path).name.casefold() for path in placed}
+    home = str(Path.home())
+    windows = os.name == "nt"
+
+    def words(command: str) -> list[str]:
+        try:
+            split = shlex.split(command, posix=not windows)
+        except ValueError:
+            split = command.split()
+        return [word.strip("\"'") for word in split]
+
+    def is_path(word: str) -> bool:
+        return "/" in word or (windows and ("\\" in word or bool(re.match(r"[A-Za-z]:", word))))
+
+    def runs(commands: list[str], folder: Path, *, by_name: bool = True) -> bool:
+        """With *by_name* off, a bare file name is not enough: another bundle's hook
+        running its own ``start.sh`` never keeps this bundle's."""
+        for command in commands:
+            text = command.replace("\\", "/").casefold()
+            if any(tail in text for tail in tails):
+                return True
+            for word in words(command):
+                for part in (word, word.split("=", 1)[-1]):
+                    base_name = part.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                    if by_name and base_name.casefold() in names:
+                        return True
+                    spelled = part.replace("${HOME}", home).replace("$HOME", home)
+                    spelled = home + spelled[1:] if spelled.startswith("~/") else spelled
+                    bases = (folder,) if is_path(spelled) else (folder, Path(top))
+                    if spelled and any(key(str(base / spelled)) in reached for base in bases):
+                        return True
+        return False
+
+    return runs
+
+
+def _sidecar_entries(sidecar: Path, slug: str) -> tuple[bool, bool]:
+    """Whether an ``apm-hooks.json`` holds an entry of *slug*'s (a command, prompt or agent
+    hook), and whether every entry there is *slug*'s (the file is then APM's alone)."""
+    from ...integration.hook_ownership import parse_local_bundle_hook_source
+
+    data = _read_hook(sidecar, sidecar=True) or {}
+    entries = [
+        entry
+        for value in (data.values() if isinstance(data, dict) else ())
+        if isinstance(value, list)
+        for entry in value
+        if isinstance(entry, dict)
+    ]
+    ours = [
+        entry
+        for entry in entries
+        if (parse_local_bundle_hook_source(entry.get("_apm_source")) or (None,))[0] == slug
+    ]
+    return bool(ours), bool(ours) and len(ours) == len(entries)
+
+
+def _apm_hook_handlers(
+    config: Path,
+    sidecar: Path,
+    slug: str,
+    unproven: list[str] | None = None,
+    runs_placed: Any = None,
+    retained: list[dict] | None = None,
+) -> tuple[bool, list[str]]:
+    """``(every handler in *config* is APM's and it holds nothing else, APM's handlers)``;
+    *unproven* receives each entry that may be *slug*'s but whose owner no record proves
+    uniquely (#7372): it is kept and none of its handlers is named. With *runs_placed*
+    (:func:`_placed_runner`), an entry no owner holds that runs one of *slug*'s placed
+    files is unproven too.
+
+    Every disk entry is attributed with the whole ``apm-hooks.json``, every owner's
+    records, before *slug*'s are picked (#7372): an entry equal to a recorded one goes to
+    its owner through the canonical owner (``reinject_apm_source_from_sidecar``), and only
+    then does a record left over claim the handlers of an entry holding them beside
+    others (a user's). A legacy entry's inline marker names its owner. A handler with the
+    same command under another event or entry is never APM's (#7355). Each is named by
+    place with its command redacted.
+    """
+    from ...hook_contract import display_hook_command
+    from ...install.hook_script_refs import every_hook_command_field
+
+    unproven = [] if unproven is None else unproven
+    data = _read_hook(config)
+    if not data:
+        return False, []
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False, []
+    owners = _entry_owners(hooks, _read_hook(sidecar, sidecar=True) or {})
+    ours, theirs = [], any(key != "hooks" for key in data)
+    for event, entries in hooks.items():
+        for i, entry in enumerate(entries if isinstance(entries, list) else (), 1):
+            owner, places = owners.get((event, i), (None, set()))
+            if (isinstance(owner, frozenset) and slug in owner) or (
+                owner is None
+                and runs_placed is not None
+                and (
+                    runs_placed(list(every_hook_command_field(entry)), config.parent)
+                    or _moves_or_hides(list(every_hook_command_field(entry)))
+                )
+            ):
+                unproven.append(f"{event} entry {i}")
+            nested = isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
+            for j, handler in enumerate(entry["hooks"] if nested else [entry], 1):
+                if owner != slug or j not in places:
+                    theirs = True
+                    if retained is not None and isinstance(handler, dict):
+                        retained.append(handler)  # a handler the steps keep, whoever owns it
+                    continue
+                place = f"{event} entry {i}" + (f" handler {j}" if nested else "")
+                commands = list(every_hook_command_field(handler))
+                kind = handler.get("type", "hook") if isinstance(handler, dict) else "hook"
+                shown = display_hook_command("; ".join(commands)) if commands else None
+                ours.append(f"{place} (runs {shown})" if shown else f"{place} (a {kind} hook)")
+    return bool(ours) and not theirs, ours
+
+
+def _entry_owners(
+    hooks: dict, recorded: dict
+) -> dict[tuple[str, int], tuple[str | frozenset[str], set[int]]]:
+    """``{(event, 1-based entry): (owner slug, its 1-based handler places)}`` for every disk
+    entry an owner provably holds: inline markers, then exact records through the canonical
+    owner, then a left-over record's handlers inside a mixed entry. An entry that may be
+    several bundles' (or one's, unproven) maps to the frozenset of them and no place."""
+    import copy
+
+    from ...integration.hook_event_validation import reinject_apm_source_from_sidecar
+    from ...integration.hook_ownership import parse_local_bundle_hook_source
+
+    def slug_of(marker: Any) -> str | None:
+        return (parse_local_bundle_hook_source(marker) or (None,))[0]
+
+    def plain(entry: dict) -> dict:
+        return {key: value for key, value in entry.items() if key != "_apm_source"}
+
+    marked = copy.deepcopy(hooks)
+    reinject_apm_source_from_sidecar(marked, recorded)
+    found: dict[tuple[str, int], tuple[str, set[int]]] = {}
+    for event, entries in marked.items():
+        if not isinstance(entries, list):
+            continue
+        left = _left_records(recorded.get(event), slug_of, plain)
+        loose = []
+        for i, entry in enumerate(entries, 1):
+            marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+            if not isinstance(marker, str):
+                loose.append((i, entry))  # only an unmarked entry may hold a record's handlers
+                continue
+            # A dependency's or _local marker keeps its owner too: never this bundle's.
+            owner = slug_of(marker) or marker
+            size = len(entry["hooks"]) if isinstance(entry.get("hooks"), list) else 1
+            found[(event, i)] = (owner, set(range(1, size + 1)))
+            # The record this entry consumed is no longer free for a mixed entry.
+            hit = next(
+                (
+                    r
+                    for r in left
+                    if slug_of(r.get("_apm_source")) == owner and plain(r) == plain(entry)
+                ),
+                None,
+            )
+            if hit is not None:
+                left.remove(hit)
+        # Across the whole event (#7372): an entry is a record's only when that record is
+        # the one fitting it and fits no other entry. Anything else proves no owner, so no
+        # handler of it is named (fail closed: under-naming keeps the user's bytes).
+        fits = {
+            i: [(n, places) for n, record in enumerate(left) if (places := _fits(entry, record))]
+            for i, entry in loose
+        }
+        for i, entry in loose:
+            candidates = fits[i]
+            if not candidates:
+                # Holding a record's handlers only once matchers are spelled alike (a shared
+                # root keeps one harness's shape, #7372): unproven, so kept and never named.
+                maybe = frozenset(
+                    slug_of(record.get("_apm_source"))
+                    for record in left
+                    if _respelled(entry, record)
+                )
+                if maybe:
+                    found[(event, i)] = (maybe, set())
+                continue
+            # A record's handlers beside others prove no owner (#7372): a user's handler
+            # added to the bundle's entry and a package's own entry holding the same handler
+            # are the same bytes, so the entry is kept and none of its handlers is named.
+            found[(event, i)] = (
+                frozenset(slug_of(left[m].get("_apm_source")) for m, _p in candidates),
+                set(),
+            )
+    return found
+
+
+def _left_records(records: Any, slug_of: Any, plain: Any) -> list[dict]:
+    """An event's local-bundle records, one per (bundle, content) in sidecar order: the
+    canonical owner's copy limit, so a duplicate record or a keyed and an unkeyed marker of
+    one bundle (#7372) proves one entry, never a second identical one."""
+    import json
+
+    seen: set = set()
+    left = []
+    for record in records if isinstance(records, list) else ():  # a malformed event: none
+        owner = slug_of(record.get("_apm_source")) if isinstance(record, dict) else None
+        if owner is None:
+            continue
+        key = (owner, json.dumps(plain(record), sort_keys=True))
+        if key not in seen:
+            seen.add(key)
+            left.append(record)
+    return left
+
+
+def _respelled(entry: Any, record: dict) -> bool:
+    """Whether *entry* holds *record*'s handlers (all of them, maybe beside others) once
+    matchers are spelled alike (absent, empty and ``*`` match every tool): it may be the
+    record's, but nothing proves it (#7372)."""
+    from ...integration.hook_shared_scope import _matcher_key
+
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return False
+    wanted = record.get("hooks")
+    if not isinstance(wanted, list):
+        return False
+
+    def shape(node: dict) -> dict:
+        kept = {k: v for k, v in node.items() if k not in ("hooks", "_apm_source")}
+        return {**kept, "matcher": _matcher_key(kept.get("matcher"))}
+
+    if shape(entry) != shape(record):
+        return False
+    free = list(entry["hooks"])
+    for handler in wanted:
+        if handler not in free:
+            return False
+        free.remove(handler)
+    return True
+
+
+def _fits(entry: Any, record: dict) -> set[int]:
+    """The 1-based places of *record*'s handlers inside *entry* when it holds them beside
+    others (a user's), else an empty set; an entry equal to a record is the canonical
+    owner's to prove, never this fallback's."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return set()
+    handlers = entry["hooks"]
+    wanted = record.get("hooks")
+    shape = {k: v for k, v in entry.items() if k not in ("hooks", "_apm_source")}
+    if not isinstance(wanted, list) or len(wanted) >= len(handlers):
+        return set()
+    if {k: v for k, v in record.items() if k not in ("hooks", "_apm_source")} != shape:
+        return set()
+    places, free = set(), list(enumerate(handlers, 1))
+    for handler in wanted:
+        hit = next((j for j, h in free if h == handler), None)
+        if hit is None:
+            return set()
+        places.add(hit)
+        free = [(j, h) for j, h in free if j != hit]
+    return places
+
+
+def _left_empty(placed: list[str], top: Path, slug: str | None) -> list[str]:
+    """Folders APM made below *top* for *slug* (at or below its slug segment; anywhere below
+    *top* without one) that hold only *placed* files and such folders, deepest first;
+    never one the package ships."""
+    gone = set(placed)
+    folders = {
+        parent
+        for file in placed
+        for parent in Path(file).parents
+        if top in parent.parents and (slug is None or slug in parent.relative_to(top).parts)
+    }
+    emptied: list[Path] = []
+    for folder in sorted(folders, key=lambda d: len(d.parts), reverse=True):
+        if all(str(entry) in gone or entry in emptied for entry in folder.iterdir()):
+            emptied.append(folder)
+    return [str(folder) for folder in emptied]
 
 
 def uninstall_local_bundles(
@@ -395,6 +1284,7 @@ def uninstall_local_bundles(
             )
         sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
+    _refuse_unreachable_user_links(bundle_scope, [s for s in slugs if s in deployed], scope, logger)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
     from ...core.scope import is_user_scope
 
@@ -414,6 +1304,9 @@ def uninstall_local_bundles(
         _report_kept_hooks(logger, slug, ", ".join(paths))
     if in_use:
         sys.exit(1)
+    released = _report_shared_scripts(
+        bundle_scope, [s for s in slugs if s in deployed], deployed, logger
+    )
     if dry_run:
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
@@ -436,6 +1329,11 @@ def uninstall_local_bundles(
         )
         if retired.failed_paths:
             unconfirmed[slug] = retired.failed_paths
+    if released and not unconfirmed:
+        # The kept scripts no bundle runs become the user's (#7387): no lock row claims them.
+        from ...install.local_bundle_hook_trust import _drop_lock_rows
+
+        _drop_lock_rows(lock_dir, released)
     left = _owned(bundle_scope)
     for slug, paths in unconfirmed.items():
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))

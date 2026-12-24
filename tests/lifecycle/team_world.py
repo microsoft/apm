@@ -64,7 +64,8 @@ def _harnesses(harness: str | Iterable[str] | None) -> tuple[str, ...]:
 
 
 def _git_config(path: Path, name: str, base_config: str | None) -> None:
-    """A developer's global git config: the base world's rewrites plus an identity."""
+    """A developer's global git config: the base world's (or the isolated
+    environment's) config plus an identity."""
     inherited = Path(base_config).read_text(encoding="utf-8") if base_config else ""
     path.write_text(
         f"{inherited}\n[user]\n\tname = {name}\n\temail = {name}@team.invalid\n"
@@ -129,6 +130,17 @@ class Dev:
         self.git("commit", "--quiet", "-m", message)
         self.git("push", "--quiet", "origin", f"HEAD:{BRANCH}")
 
+    def converge(self) -> CommandResult:
+        """Install once more and push what that install converges on (D2): a harness
+        marker committed after the first install makes that harness the team's, so the
+        team's committed lock is the one this run records. Returns the run."""
+        result = self.apm("install")
+        assert result.returncode == 0, (self.name, result.stdout, result.stderr)
+        if self.status():
+            self.commit_push("team lock converged")
+        assert self.status() == [], (self.name, self.status(), result.stdout)
+        return result
+
     def pull(self) -> None:
         """Fast-forward this checkout to the shared remote."""
         self.git("pull", "--quiet", "--ff-only", "origin", BRANCH)
@@ -159,7 +171,7 @@ class Dev:
         """Write a project file (an author editing the shared project)."""
         path = self.project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # LF on every OS, as committed
         return path
 
     def __repr__(self) -> str:
@@ -204,10 +216,11 @@ class TeamWorld:
         self.devs[name] = Dev(self, name, _harnesses(harness))
         return self.devs[name]
 
-    def ci(self, name: str = "ci") -> Dev:
-        """The CI runner: ``CI=true``, an empty HOME, no harness."""
+    def ci(self, name: str = "ci", harness: str | Iterable[str] | None = None) -> Dev:
+        """The CI runner: ``CI=true``, an empty HOME, no harness. *harness* models a
+        self-hosted runner whose HOME has that harness installed."""
         assert name not in self.devs, f"developer {name!r} exists"
-        self.devs[name] = Dev(self, name, (), ci=True)
+        self.devs[name] = Dev(self, name, _harnesses(harness), ci=True)
         return self.devs[name]
 
     def lock_bytes(self, dev: Dev) -> bytes | None:
@@ -220,7 +233,7 @@ class TeamWorld:
             isolated = IsolatedApmEnvironment.create(root / "isolated", base_env=dict(os.environ))
             env = dict(isolated.subprocess_env())
             base_home = str(isolated.home)
-            base_git_config = None
+            base_git_config = env.get("GIT_CONFIG_GLOBAL")  # create's quiet git (#7035)
         else:
             env = dict(self.base.env)
             base_home = str(self.base.home)

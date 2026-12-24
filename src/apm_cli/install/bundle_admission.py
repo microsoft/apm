@@ -14,7 +14,9 @@ Each bundle format brings its own integrity check; the policy gate and the
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -178,18 +180,9 @@ def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
     one presents its names only; one it cannot read is refused with
     ``ValueError``, never judged as recording nothing.
     """
-    from ..models.dependency.reference import DependencyReference
     from ..policy.models import LocalBundleSubjects
 
-    names = {
-        str(value).strip()
-        for value in (bundle_info.package_id, bundle_info.plugin_json.get("name"))
-        if value and str(value).strip()
-    }
-    subjects = [
-        DependencyReference(repo_url=f"_local/{name}", is_local=True, source="local")
-        for name in sorted(names)
-    ]
+    subjects = bundle_name_subjects(bundle_info)
     root = bundle_info.source_dir
     try:
         locked = locked_package_refs(root / "apm.lock.yaml" if root is not None else None)
@@ -200,6 +193,164 @@ def bundle_policy_subjects(bundle_info: Any) -> LocalBundleSubjects:
             "and retry."
         ) from exc
     return LocalBundleSubjects(tuple(subjects), tuple(locked))
+
+
+def filter_bundle_services(
+    mcp_deps: list[Any],
+    lsp_deps: list[Any],
+    *,
+    bundle_info,
+    allow_executables: dict[str, dict[str, bool]] | None,
+    approval_key: str | None,
+    user_scope: bool,
+) -> tuple[list[Any], list[Any], list[str]]:
+    """The bundle's MCP and LSP servers trust admits, and the skip notices.
+
+    The notices are returned, not printed: a bundle the policy refuses is never
+    offered for approval (#7341).
+    """
+    notices: list[str] = []
+    kept = [
+        _filter_bundle_executables(
+            deps,
+            bundle_info=bundle_info,
+            allow_executables=allow_executables,
+            approval_key=approval_key,
+            exec_type=exec_type,
+            notices=notices,
+            user_scope=user_scope,
+        )
+        for deps, exec_type in ((mcp_deps, "mcp"), (lsp_deps, "lsp"))
+    ]
+    return kept[0], kept[1], notices
+
+
+def warn_all(logger, notices: list[str]) -> None:
+    for notice in notices:
+        logger.warning(notice)
+
+
+def _filter_bundle_executables(
+    dependencies: list[Any],
+    *,
+    bundle_info,
+    allow_executables: dict[str, dict[str, bool]] | None,
+    approval_key: str | None,
+    exec_type: str,
+    notices: list[str],
+    user_scope: bool,
+) -> list[Any]:
+    """Apply executable trust to the exact bundle artifact, never its claimed name.
+
+    The skip notice goes to *notices*; the caller prints it once policy admits
+    the bundle.
+    """
+    from ..security.executables import (
+        exec_map_authorizes_all,
+        local_bundle_approval_hint,
+        package_type_approved,
+    )
+
+    if not dependencies or exec_map_authorizes_all(allow_executables):
+        return dependencies
+    if approval_key is None:
+        raise ValueError("Local bundle executable approval requires an artifact digest")
+    if package_type_approved(allow_executables, (approval_key,), exec_type):
+        return dependencies
+    from .local_bundle_handler import bundle_denied_hint, bundle_type_denied
+
+    noun = "executable" if len(dependencies) == 1 else "executables"
+    lead = f"Skipped {len(dependencies)} bundle {exec_type.upper()} {noun} from {bundle_info.package_id}"
+    if bundle_type_denied(allow_executables, approval_key, exec_type):
+        notices.append(
+            f"{lead}: {bundle_denied_hint(approval_key, exec_type, user_scope=user_scope, allow_executables=allow_executables)}"
+        )
+    else:
+        notices.append(
+            f"{lead}. " + local_bundle_approval_hint(approval_key, exec_type, user_scope=user_scope)
+        )
+    return []
+
+
+def with_path_subject(subjects: LocalBundleSubjects, path: str) -> LocalBundleSubjects:
+    """*subjects* plus the bundle path as given, a deny-only name (#7341).
+
+    A bundle path declared in ``apm.yml`` is matched by that path; the same
+    path given to ``apm install [-g] <path>`` meets the same ``deny`` entry.
+    The stored approval record keeps :func:`bundle_policy_subjects` as built.
+    """
+    from ..models.dependency.reference import DependencyReference
+    from ..policy.models import LocalBundleSubjects
+
+    try:
+        reference = DependencyReference.parse(path)
+    except ValueError:
+        return subjects
+    if not reference.is_local:
+        return subjects
+    return LocalBundleSubjects((*subjects.names, reference), subjects.packages)
+
+
+def bundle_name_subjects(bundle_info: Any) -> list[DependencyReference]:
+    """The bundle itself as a local package, ``_local/<name>``, for its id and name.
+
+    The one builder of a local bundle's name subjects: an install of a bundle
+    path and a bundle declared in ``apm.yml`` present the same names (#7341).
+    """
+    from ..models.dependency.reference import DependencyReference
+
+    names = {
+        str(value).strip()
+        for value in (bundle_info.package_id, bundle_info.plugin_json.get("name"))
+        if value and str(value).strip()
+    }
+    return [
+        DependencyReference(repo_url=f"_local/{name}", is_local=True, source="local")
+        for name in sorted(names)
+    ]
+
+
+class BundleNameUnreadable(ValueError):
+    """A declared local bundle whose package name cannot be read for policy (#7341)."""
+
+
+def declared_bundle_name_subjects(
+    dep: Any, *, source_root: Path | None, user_scope: bool
+) -> list[DependencyReference]:
+    """The name subjects of the local bundle a root manifest entry points at (#7341).
+
+    Empty when *dep* is not a root-declared local path or the path holds no
+    bundle. These subjects meet ``dependencies.deny`` only, as the bundle's
+    names do on the path install. A bundle that cannot be read raises
+    :class:`BundleNameUnreadable`; the policy gate decides what that means.
+    """
+    import shutil
+
+    from ..agent_plugins.errors import AgentPluginError
+    from ..bundle.local_bundle import detect_local_bundle
+    from ..deps.path_anchoring import local_dep_base_dir
+
+    local_path = getattr(dep, "local_path", None)
+    if not getattr(dep, "is_local", False) or not local_path:
+        return []
+    if getattr(dep, "declaring_parent", None):
+        return []
+    base = local_dep_base_dir(
+        local_path, declaring_dir=None, source_root=source_root, user_scope=user_scope
+    )
+    if base is None:
+        return []
+    try:
+        info = detect_local_bundle(base / Path(local_path).expanduser())
+    except (AgentPluginError, OSError, ValueError) as exc:
+        raise BundleNameUnreadable(f"{local_path} ({exc})") from exc
+    if info is None:
+        return []
+    try:
+        return bundle_name_subjects(info)
+    finally:
+        if info.temp_dir is not None:
+            shutil.rmtree(info.temp_dir, ignore_errors=True)
 
 
 def locked_package_refs(path: Path | None) -> list[DependencyReference]:
@@ -388,46 +539,209 @@ def record_unpacked_files(output_dir: Path, files: Sequence[str], logger: Any) -
     lockfile.write(lockfile_path)
 
 
+def bundle_integrity_outcome(
+    bundle_info: Any, require_hashes: bool
+) -> tuple[str | None, str | None]:
+    """``(refusal, warning)`` of a plugin bundle's integrity check: one decision and
+    one text for every route a bundle is installed by (path argument or manifest)."""
+    if bundle_info.lockfile is None and require_hashes:
+        return (
+            "Bundle has no apm.lock.yaml, but org policy requires integrity hashes. "
+            "Repack it with the current APM version and retry."
+        ), None
+    if bundle_info.lockfile is None:
+        return None, (
+            "Bundle has no apm.lock.yaml -- skipping integrity check. "
+            "It was produced by an older APM version or by another tool; "
+            "repack it with 'apm pack' to embed an integrity manifest."
+        )
+    from ..bundle.local_bundle import verify_bundle_integrity
+
+    errors = verify_bundle_integrity(bundle_info.source_dir, bundle_info.lockfile)
+    if not errors:
+        return None, None
+    from ..core.remediation import BUNDLE_INTEGRITY_FAILED
+
+    refusal = "\n".join(
+        (
+            "Bundle integrity check failed:",
+            *(f"  {err}" for err in errors),
+            f"The bundle changed after it was packed. {BUNDLE_INTEGRITY_FAILED.sentence()}",
+        )
+    )
+    return refusal, None
+
+
+# The install run's org policy reader, published when resolve starts; none elsewhere.
+_RUN_POLICY: list = []
+# One integrity outcome per local bundle directory per run, whichever route judged it.
+_OUTCOMES: dict[str, tuple[str | None, str | None]] = {}
+_WARNED: set[str] = set()
+# Set by a cache-only replay: the audit reports a bundle's outcome, the replay does not.
+_MUTED: list[bool] = []
+
+
+def mute_bundle_warnings() -> None:
+    """Keep a replay of the install from printing bundle warnings."""
+    _MUTED[:] = [True]
+
+
+def use_run_policy(read: Callable[[], Any]) -> None:
+    """Start an install run: publish its org policy reader to the manifest route (read
+    once, lazily) and forget every earlier run's bundle outcome and warning."""
+    _OUTCOMES.clear()
+    _WARNED.clear()
+    _MUTED.clear()
+    cache: list = []
+
+    def once() -> Any:
+        if not cache:
+            cache.append(read())
+        return cache[0]
+
+    _RUN_POLICY[:] = [once]
+
+
+def _run_requires_hashes() -> bool:
+    from .integrity import require_hashes_enabled
+
+    policy = _RUN_POLICY[0]() if _RUN_POLICY else None
+    return require_hashes_enabled(policy.security.integrity if policy else None)
+
+
+def _bundle_key(source: Path) -> str:
+    return os.path.abspath(source)
+
+
+def declared_bundle_refusal(source: Path, *, warn: bool = True) -> str | None:
+    """The refusal of a local bundle a manifest declares, as the path argument gets it.
+
+    The directory is classified by :func:`detect_local_bundle`, the path route's
+    rule, and judged by :func:`bundle_integrity_outcome` under the run's policy,
+    once per directory per run. A warning is printed once per bundle when *warn*.
+    """
+    key = _bundle_key(source)
+    if key not in _OUTCOMES:
+        info, refusal = _classify_bundle(source)
+        _OUTCOMES[key] = (
+            (refusal, None)
+            if info is None
+            else bundle_integrity_outcome(info, _run_requires_hashes())
+        )
+    refusal, warning = _OUTCOMES[key]
+    if warning and warn and not _MUTED and key not in _WARNED:
+        from ..utils.console import _rich_warning
+
+        _WARNED.add(key)
+        _rich_warning(warning, symbol="warning")
+    return refusal
+
+
+@dataclass(frozen=True)
+class LocalBundleReport:
+    """What the audit's hash check finds in a lockfile's local rows (one owner, one text)."""
+
+    refusals: list[str]
+    unchecked: list[str]
+    summary: str | None
+
+
+def locked_local_bundle_report(
+    lockfile: Any, project_root: Path, *, require_hashes: bool
+) -> LocalBundleReport:
+    """Judge each locked local row as install judges it: a bundle by its packed manifest.
+
+    A row that cannot be resolved or classified is refused under required hashes.
+    *summary* names only what was checked; ``None`` when no row is local.
+    """
+    from ..deps.path_anchoring import (
+        LocalResolutionError,
+        build_local_parent_index,
+        resolve_local_dep_dir,
+    )
+
+    deps = lockfile.get_package_dependencies()
+    parent_index, resolved, local = build_local_parent_index(lockfile), {}, 0
+    refusals: list[str] = []
+    unchecked: list[str] = []
+    judged = 0
+    for dep in deps:
+        if not dep.is_local_source:
+            continue
+        local += 1
+        try:
+            source = resolve_local_dep_dir(
+                dep, lockfile, project_root, parent_index=parent_index, resolved_cache=resolved
+            )
+        except LocalResolutionError as exc:
+            refusals.append(f"Cannot resolve local dependency {dep.local_path!r}: {exc}")
+            continue
+        try:
+            source.stat()
+        except OSError as exc:
+            refusals.append(f"Cannot read local dependency {dep.local_path!r} at {source}: {exc}")
+            continue
+        info, refusal = _classify_bundle(source)
+        if info is not None:
+            judged += 1
+            refusal, warning = bundle_integrity_outcome(info, require_hashes)
+            if warning:
+                unchecked.append(f"{source}: no apm.lock.yaml, integrity not checked")
+        if refusal:
+            refusals.append(refusal)
+    if not local:
+        return LocalBundleReport(refusals if require_hashes else [], unchecked, None)
+    parts = []
+    if len(deps) > local:
+        parts.append("Remote locked dependencies carry required content hashes")
+    if judged:
+        parts.append(f"{judged} local bundle(s) match their packed manifests")
+    if local > judged:
+        parts.append(f"{local - judged} local package(s) are not hash-checked")
+    return LocalBundleReport(refusals if require_hashes else [], unchecked, "; ".join(parts))
+
+
+def _classify_bundle(source: Path) -> tuple[Any, str | None]:
+    """``(bundle info or None, refusal)``: the path route's directory rule, where a
+    directory it cannot read is refused rather than taken for a plain package."""
+    from ..agent_plugins.errors import AgentPluginError
+    from ..bundle.local_bundle import detect_local_bundle
+
+    try:
+        return (detect_local_bundle(source) if source.is_dir() else None), None
+    except (AgentPluginError, OSError, ValueError) as exc:
+        # plugin.json is the bundle's own metadata; anything else (its lock) comes from pack.
+        step = (
+            "Repair the bundle's plugin.json, then run the same install again."
+            if isinstance(exc, AgentPluginError)
+            else "Repack the bundle from its source, then run the same install again."
+        )
+        return None, f"Cannot read local bundle {source}: {exc}\n{step}"
+
+
 def plugin_bundle_integrity(bundle_info: Any, logger: Any) -> IntegrityCheck:
     """Integrity check for a plugin bundle: its ``pack.bundle_files`` manifest."""
 
     def check(require_hashes: bool) -> None:
-        from ..bundle.local_bundle import verify_bundle_integrity
+        from .errors import InstallFailureAlreadyRendered
 
-        if bundle_info.lockfile is None:
-            if require_hashes:
-                from .errors import InstallFailureAlreadyRendered
-
-                logger.error(
-                    "Bundle has no apm.lock.yaml, but org policy requires "
-                    "integrity hashes. Repack it with the current APM version "
-                    "and retry."
-                )
-                raise InstallFailureAlreadyRendered(
-                    "Org policy requires integrity hashes for this bundle"
-                )
-            logger.warning(
-                "Bundle has no apm.lock.yaml -- skipping integrity check. "
-                "It was produced by an older APM version or by another tool; "
-                "repack it with 'apm pack' to embed an integrity manifest."
-            )
+        refusal, warning = bundle_integrity_outcome(bundle_info, require_hashes)
+        if not bundle_info.is_archive:
+            key = _bundle_key(bundle_info.source_dir)
+            _OUTCOMES[key] = (refusal, warning)
+            if warning:
+                _WARNED.add(key)
+        if warning:
+            logger.warning(warning)
             return
-        errors = verify_bundle_integrity(bundle_info.source_dir, bundle_info.lockfile)
-        if errors:
-            from ..core.remediation import BUNDLE_INTEGRITY_FAILED
-            from .errors import InstallFailureAlreadyRendered
-
-            # One refusal, one stream: headline, reasons and remedy all on stderr.
-            logger.refusal(
-                "\n".join(
-                    (
-                        "Bundle integrity check failed:",
-                        *(f"  {err}" for err in errors),
-                        f"The bundle changed after it was packed. "
-                        f"{BUNDLE_INTEGRITY_FAILED.sentence()}",
-                    )
-                )
+        if refusal and bundle_info.lockfile is None:
+            logger.error(refusal)
+            raise InstallFailureAlreadyRendered(
+                "Org policy requires integrity hashes for this bundle"
             )
+        if refusal:
+            # One refusal, one stream: headline, reasons and remedy all on stderr.
+            logger.refusal(refusal)
             raise InstallFailureAlreadyRendered("Bundle integrity check failed")
         logger.verbose_detail("Bundle integrity verified")
 

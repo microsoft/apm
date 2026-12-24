@@ -25,6 +25,10 @@ per-file, not merged, hook deployment already tracked/cleaned via
 ``deployed_files``) are silently skipped -- only true merge-hook targets are
 acted on here.
 
+A user-scope config this APM_HOME holds no write receipt for (another home's, or
+an earlier release's) goes to ``hook_unrecorded_retire``: only entries the hook
+owner proves are this home's current install are removed there.
+
 ## Fail-closed partial-state handling
 
 This is stricter than ``_clean_apm_entries_from_json``'s best-effort posture
@@ -70,6 +74,9 @@ def reconcile_dropped_targets(
     from .targets import KNOWN_TARGETS, scoped_profile_or_none
 
     stats: dict[str, int] = {"files_removed": 0, "errors": 0}
+    # Two APM_HOMEs can share one HOME harness folder; a project has one installation,
+    # so the ownership guards below apply at user scope only (#7497).
+    own: list[frozenset[str] | None] = []  # read once, only when a hook file exists
     for name in dropped_target_names:
         config = retirement_hook_config(name)
         if config is None:
@@ -83,6 +90,32 @@ def reconcile_dropped_targets(
         target_dir = scoped.deploy_path(project_root)
         json_path = target_dir / config.config_filename
         sidecar_path = target_dir / _hi._APM_HOOKS_SIDECAR
+        if not json_path.exists() and not sidecar_path.exists():
+            continue  # nothing of this target's on disk, as on main
+        guarded = user_scope and not retired_hook_target(name)
+        if guarded and not own:
+            own.append(_own_markers(project_root, user_scope))
+        own_markers = own[0] if guarded else None
+        if guarded and not _wrote_here(json_path, sidecar_path):
+            # Another APM_HOME's hooks in a harness folder both homes reach (#7497), or
+            # an earlier release's without a receipt: only this home's proven ones go.
+            from .hook_unrecorded_retire import UNPROVEN, retire_unrecorded
+
+            errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
+            found = retire_unrecorded(
+                scoped, json_path, sidecar_path, own_markers, stats, project_root
+            )
+            if found == UNPROVEN:
+                _note_unproven(json_path, project_root, user_scope)
+            _name_kept_unreadable(stats, errors_before, refused_before, json_path)
+            _keep_shape(stats, json_path)
+            continue
+        if guarded and own_markers is None:
+            # No readable lockfile proves which entries are this home's: retire none.
+            shown = json_path if json_path.exists() else sidecar_path
+            _note_unproven(shown, project_root, user_scope)
+            _keep_shape(stats, json_path)
+            continue
 
         if not json_path.exists():
             if sidecar_path.exists():
@@ -93,6 +126,7 @@ def reconcile_dropped_targets(
             continue
         errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         before = {path: _bytes_or_none(path) for path in (json_path, sidecar_path)}
+        unrecorded: set[str] = set()
         try:
             if retired_hook_target(name):
                 _retire_claimed_bundles(project_root, scoped, sidecar_path, stats)
@@ -104,8 +138,18 @@ def reconcile_dropped_targets(
                 defaults=config.top_level_defaults,
                 root=project_root,
                 user_scope=target_user_scope(scoped),
-                shared=other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+                shared=_only_own_entries(
+                    other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
+                    own_markers,
+                    unrecorded,
+                ),
             )
+            if unrecorded:
+                _note_unrecorded(json_path, sorted(unrecorded), project_root, user_scope)
+                if stats["errors"] == errors_before and _retired_all_own(
+                    before[sidecar_path], own_markers
+                ):
+                    _forget_written(json_path, sidecar_path)
         except PathTraversalError as exc:
             if not retired_hook_target(name):
                 raise
@@ -119,22 +163,148 @@ def reconcile_dropped_targets(
         stats.setdefault("changed_paths", []).extend(
             path.as_posix() for path, old in before.items() if _bytes_or_none(path) != old
         )
-        # A parse refusal is reported once, as an install error (#5596).
-        refused = len(stats.get("refusals", [])) > refused_before
-        if stats["errors"] > errors_before:
-            if not refused:
-                _rich_warning(
-                    f"Hook config {json_path} is unreadable or malformed; left "
-                    f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
-                )
-            # Diagnostics only: the line above (or the install error) is the one the
-            # user sees; a WARNING could reach stderr again via logging's lastResort (I9).
-            _hi._log.debug(
-                "Dropped-target hook config %s is unreadable/malformed; "
-                "left unmodified for manual review.",
-                json_path,
-            )
+        _name_kept_unreadable(stats, errors_before, refused_before, json_path)
     return stats
+
+
+def _name_kept_unreadable(stats: dict, errors_before: int, refused_before: int, json_path) -> None:
+    # A parse refusal is reported once, as an install error (#5596).
+    refused = len(stats.get("refusals", [])) > refused_before
+    if stats["errors"] > errors_before:
+        if not refused:
+            _rich_warning(
+                f"Hook config {json_path} is unreadable or malformed; left "
+                f"unmodified. {HOOK_CONFIG_UNREADABLE.sentence()}"
+            )
+        # Diagnostics only: the line above (or the install error) is the one the
+        # user sees; a WARNING could reach stderr again via logging's lastResort (I9).
+        _hi._log.debug(
+            "Dropped-target hook config %s is unreadable/malformed; "
+            "left unmodified for manual review.",
+            json_path,
+        )
+
+
+def _wrote_here(json_path: Path, sidecar_path: Path) -> bool:
+    """Whether this APM_HOME's config-file receipts record writing either hook file.
+
+    A receipt the running command made first (an earlier step of this install wrote
+    the file) is no proof of an earlier write, so it does not count.
+    """
+    from .config_file_provenance import config_file_origin, first_recorded_this_command
+
+    return any(
+        config_file_origin(path) is not None and not first_recorded_this_command(path)
+        for path in (json_path, sidecar_path)
+    )
+
+
+def _own_markers(project_root: Path, user_scope: bool) -> frozenset[str] | None:
+    """The hook markers this installation's lockfile records (``None`` when unknown)."""
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+
+    from .hook_shared_scope import own_hook_markers
+
+    return own_hook_markers(get_apm_dir(InstallScope.USER) if user_scope else project_root)
+
+
+def _keep_shape(stats: dict, json_path: Path) -> None:
+    """A config this pass leaves in place reports no change, as one it read and kept."""
+    if json_path.exists():
+        stats.setdefault("changed_paths", [])
+
+
+def _note_unproven(path: Path, project_root: Path, user_scope: bool) -> None:
+    from apm_cli.core.remediation import kept_note
+
+    from .hook_config_io import shown_config_path
+
+    _rich_warning(
+        kept_note(
+            f"APM's hooks in {shown_config_path(path, project_root, user_scope=user_scope)}",
+            "no readable apm.lock.yaml proves which of them this installation wrote",
+            "Restore apm.lock.yaml, then run the install again.",
+        )
+    )
+
+
+def _retired_all_own(sidecar_bytes: bytes | None, own_markers: frozenset[str] | None) -> bool:
+    """Whether this pass retired every entry of this home's in the config (#7497).
+
+    True only when the sidecar held one this home's lockfile records (all of which a
+    clean pass retires) and no local-bundle record, which this pass never retires.
+    """
+    from .hook_ownership import is_local_bundle_hook_source
+
+    if not own_markers or sidecar_bytes is None:
+        return False
+    try:
+        sidecar = json.loads(sidecar_bytes)
+    except ValueError:
+        return False
+    markers = {
+        entry.get("_apm_source")
+        for entries in (sidecar.values() if isinstance(sidecar, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+        if isinstance(entry, dict)
+    }
+    if any(is_local_bundle_hook_source(marker) for marker in markers if marker):
+        return False
+    return bool(markers & own_markers)
+
+
+def _forget_written(json_path: Path, sidecar_path: Path) -> None:
+    """This home holds nothing in the config any more: forget having written it, so the
+    next install leaves the other home's entries there without naming them again."""
+    from .config_file_provenance import forget_config_file
+
+    for path in (json_path, sidecar_path):
+        forget_config_file(path)
+
+
+def _note_unrecorded(path: Path, markers: list[str], project_root: Path, user_scope: bool) -> None:
+    from apm_cli.core.remediation import kept_note
+
+    from .hook_config_io import shown_config_path
+
+    _rich_warning(
+        kept_note(
+            f"APM's hooks of {', '.join(markers)} in "
+            f"{shown_config_path(path, project_root, user_scope=user_scope)}",
+            "this installation's apm.lock.yaml records none of those packages, so APM "
+            "cannot prove they are this installation's",
+            "Remove those entries from that file yourself if no other APM_HOME installs "
+            "those packages.",
+        )
+    )
+
+
+def _only_own_entries(
+    shared, own_markers: frozenset[str] | None, unrecorded: set[str] | None = None
+):
+    """*shared* that also keeps every entry whose marker this lockfile does not record.
+
+    Two APM_HOMEs can write one harness folder; dropping a target in one of them
+    retires only that home's entries (#7497). Only a retired hook target (#6694)
+    reaches here without a readable lockfile; it keeps its own rule.
+    """
+    from dataclasses import replace
+
+    if own_markers is None:
+        return shared
+    other_keep = shared.root_keep
+
+    def keep(entry: object) -> bool:
+        if other_keep is not None and other_keep(entry):
+            return True
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        if not isinstance(marker, str) or marker in own_markers:
+            return False
+        if unrecorded is not None:
+            unrecorded.add(marker)
+        return True
+
+    return replace(shared, root_keep=keep)
 
 
 def _bytes_or_none(path: Path) -> bytes | None:
@@ -353,9 +523,7 @@ def _linked_kept_scripts(project_root: Path, resolved_targets, markers, scripts)
         project_root, resolved_targets, frozenset(markers)
     ):
         try:
-            hooks = read_hook_object(referent, regular_only=True, jsonc=config.jsonc).get(
-                config.event_container_key
-            )
+            hooks = read_hook_object(referent, regular_only=True).get(config.event_container_key)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
         for event, entries in (hooks if isinstance(hooks, dict) else {}).items():
@@ -494,13 +662,21 @@ def shared_edited_entry_lines(
 
     Taken before the cleanup rewrites the ownership record. The entry stays
     (it no longer matches its record), and the next step is about that entry,
-    never about the shared file the other scope still uses (R143a).
+    never about the shared file the other scope still uses (R143a). Copies
+    identical to a record that no record proves are counted and named in any
+    config, shared or not, and never called edited (R163b).
     """
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.core.scope import get_apm_home
 
-    from .cleanup_verdict import kept_file_line
-    from .hook_ownership import _content_key, _target_view, kept_unproven_entries, target_user_scope
+    from .cleanup_verdict import kept_file_line, kept_twin_entry_line
+    from .hook_ownership import (
+        _content_key,
+        _target_view,
+        edited_records,
+        kept_unproven_entries,
+        target_user_scope,
+    )
     from .hook_shared_scope import NO_SHARED_OWNER, other_scope_owner, removed_markers
 
     if markers is None:
@@ -512,7 +688,7 @@ def shared_edited_entry_lines(
             continue
         json_path = project_root / target.root_dir / config.config_filename
         shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
-        view = None if shared is NO_SHARED_OWNER else _target_view(project_root, target)
+        view = _target_view(project_root, target)
         if view is None:
             continue
         _sidecar_path, sidecar, hooks, shown = view
@@ -529,7 +705,121 @@ def shared_edited_entry_lines(
         if named := invocation_memo("hook-former-twins"):  # the twin owner named these (I9)
             kept = [(e, item) for e, item in kept if (shown, e, _content_key(item)) not in named]
         if recorded and kept:
-            lines.append(
-                kept_file_line(shown, "edited", predicted=predicted, shared_entry=recorded[0])
-            )
+            # Only a real lockfile of the other scope shares the file; an owner
+            # derived because both scopes resolve to one path does not (R163b).
+            other = shared.claims_file
+            edited = edited_records(hooks, sidecar, set(markers), kept)
+            if edited and shared is NO_SHARED_OWNER:
+                continue  # an unshared edit is refused before any change
+            if edited:
+                line = kept_file_line(
+                    shown,
+                    "edited",
+                    predicted=predicted,
+                    shared_entry=recorded[0],
+                    other_scope=other,
+                )
+            else:  # identical copies no record proves: never "edited", every copy counted (R163b)
+                # Only a copy of a record is the package's twin; a different entry in
+                # the same slot is not, and one no record names is unrecorded_twin_lines'.
+                record_keys = {
+                    (event, _content_key(record))
+                    for event, records in sidecar.items()
+                    for record in (records if isinstance(records, list) else ())
+                    if isinstance(record, dict) and record.get("_apm_source") in markers
+                }
+                copies = sum(
+                    1
+                    for event, entries in hooks.items()
+                    for entry in (entries if isinstance(entries, list) else ())
+                    if isinstance(entry, dict)
+                    and (event, entry) in kept
+                    and (event, _content_key(entry)) in record_keys
+                )
+                if not copies:
+                    continue
+                line = kept_twin_entry_line(
+                    shown, recorded[0], copies, predicted=predicted, other_scope=other
+                )
+            lines.append(line)
     return list(dict.fromkeys(lines))
+
+
+def unrecorded_twin_lines(package_info, project_root: Path, targets, *, user_scope: bool) -> list:
+    """``(config path, kept line)`` per merged config holding the package's hooks unrecorded.
+
+    Taken before uninstall deletes the package folder. Counted per entry: an
+    entry identical to one of the package's rendered hooks that no ownership
+    record (of any package) names stays, since nothing proves APM wrote it,
+    and it still runs. A recorded content is the cleanup's to report (R163b).
+    Any read error raises, so the caller names the package as unchecked.
+    """
+    from apm_cli.install.withheld_merged_hooks import _rendered_keys
+
+    from .cleanup_verdict import kept_twin_entry_line
+    from .hook_ownership import target_user_scope
+    from .hook_shared_scope import other_scope_owner
+
+    integrator = _hi.HookIntegrator()
+    name = integrator._get_package_name(package_info, project_root)
+    marker, legacy = integrator._get_hook_source_markers(package_info, project_root, name)
+    markers = (marker, *sorted(legacy))
+    lines = []
+    for target in targets or ():
+        config = _hi._MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
+        json_path = project_root / target.root_dir / config.config_filename if config else None
+        if json_path is None or not json_path.exists():
+            continue
+        try:
+            wanted = _rendered_keys(
+                integrator, package_info, name, target, config, project_root, user_scope
+            )
+        except (TypeError, AttributeError) as exc:
+            # A malformed hook source (``"hooks": null``, a non-string command).
+            raise ValueError(f"cannot render hook source: {exc}") from exc
+        shown = f"{target.root_dir}/{config.config_filename}"
+        if copies := _unrecorded_copies(json_path, config, wanted, integrator, (shown, markers)):
+            shared = other_scope_owner(target, json_path, user_scope=target_user_scope(target))
+            line = kept_twin_entry_line(
+                shown, marker, copies, predicted=False, other_scope=shared.claims_file
+            )
+            lines.append((json_path, line))
+    return lines
+
+
+def _unrecorded_copies(json_path: Path, config, wanted: dict, integrator, named_as) -> int:
+    """Unmarked entries of *json_path* in *wanted* whose content no sidecar record names.
+
+    An entry the cleanup's slot notice already named this command is not named twice (S27).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    from .hook_ownership import _user_entry_notice, read_hook_object
+
+    hooks = read_hook_object(json_path).get(config.event_container_key, {})
+    if not isinstance(hooks, dict) or not all(isinstance(e, list) for e in hooks.values()):
+        raise ValueError(f"{json_path.name}: '{config.event_container_key}' is not an event map")
+    sidecar_path = json_path.parent / _hi._APM_HOOKS_SIDECAR
+    # A malformed record proves nothing: skipping it can only name more copies.
+    sidecar = read_hook_object(sidecar_path, regular_only=True)
+    records = [
+        (event, record)
+        for event, items in sidecar.items()
+        for record in (items if isinstance(items, list) else ())
+        if isinstance(record, dict)
+    ]
+    recorded = {(event, integrator._hook_entry_content_key(record)) for event, record in records}
+    printed = invocation_memo("uninstall-user-hook-entries") or {}
+    shown, markers = named_as
+    return sum(
+        1
+        for event, entries in hooks.items()
+        for entry in entries
+        if isinstance(entry, dict)
+        and "_apm_source" not in entry
+        and (key := integrator._hook_entry_content_key(entry)) in wanted.get(event, ())
+        and (event, key) not in recorded
+        and not any(
+            _user_entry_notice([(event, entry)], owner, shown)[0] in printed for owner in markers
+        )
+    )

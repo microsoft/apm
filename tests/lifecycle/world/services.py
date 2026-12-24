@@ -105,8 +105,10 @@ POLICY_VARIANTS = (
     "cached_stale",
     "deny-all-deps",
     "deny-range-tags",
+    "deny-p-skill-tree",
     "mcp-deny-all",
     "allow-list",
+    "explicit-targets",
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
@@ -118,6 +120,7 @@ POLICY_VARIANTS = (
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
+    "deny-marketplaces",
 )
 DENIED_PACKAGE = "p-exec"
 # allow-list: only this package is allowed; ``**/`` also matches a bundle named after it.
@@ -127,12 +130,14 @@ ALLOWED_PACKAGE = "p-skill"
 # serves denies nothing.
 RECOMMENDED_ONLY = f"{ORG}/p-recommended"
 _CHAIN_PEER = "chain-cycle-peer"
+# Served beside the listed variants: a leaf whose shorthand extends: names deny-pkg.
+CHAIN_DENY = "chain-deny"
 # The directories holding the LSP config files an install writes (#4956).
 _LSP_GOVERNED = [".github", ".claude", "opencode.json"]
 
 
 def policy_org(variant: str) -> str:
-    if variant not in (*POLICY_VARIANTS, _CHAIN_PEER):
+    if variant not in (*POLICY_VARIANTS, _CHAIN_PEER, CHAIN_DENY):
         raise ValueError(f"unknown policy variant {variant!r}; known: {POLICY_VARIANTS}")
     return f"policy-{variant}"
 
@@ -156,12 +161,22 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
     base = {"version": "1.0", "enforcement": "block"}
     return {
         "allow": {"name": "allow", **base},
+        # J34 (iFood shape): the org requires a declared target set, which an empty
+        # team (targets: []) satisfies, and allows four harnesses.
+        "explicit-targets": {
+            "name": "explicit-targets",
+            **base,
+            "manifest": {"require_explicit_targets": True},
+            "compilation": {"target": {"allow": ["copilot", "claude", "cursor", "codex"]}},
+        },
         "deny-pkg": {
             "name": "deny-pkg",
             **base,
             "dependencies": {"deny": [f"**/{DENIED_PACKAGE}", f"{ORG}/{DENIED_PACKAGE}"]},
         },
         "exec-deny-all": {"name": "exec-deny-all", **base, "executables": {"deny_all": True}},
+        # No marketplace origin is allowed (marketplace.allow: []), Law C's control.
+        "deny-marketplaces": {"name": "deny-marketplaces", **base, "marketplace": {"allow": []}},
         "mcp-deny": {"name": "mcp-deny", **base, "mcp": {"deny": ["*"]}},
         # ``*`` stays within one segment (policy/matcher.py); ``**`` also denies
         # namespaced registry servers such as io.github.lifecycle/p-registry.
@@ -207,6 +222,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "deny-range-tags",
             **base,
             "dependencies": {"deny": ["**/g-tags"]},
+        },
+        # Denies p-skill and every subdirectory a catalog entry selects in it (#6332).
+        "deny-p-skill-tree": {
+            "name": "deny-p-skill-tree",
+            **base,
+            "dependencies": {"deny": ["**/p-skill", "**/p-skill/**"]},
         },
         "scripts-deny": {"name": "scripts-deny", **base, "manifest": {"scripts": "deny"}},
         "unmanaged-deny": {
@@ -291,6 +312,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "chain-cycle-peer",
             **base,
             "extends": f"{policy_org('chain-cycle')}/{POLICY_REPO}",
+        },
+        # A shorthand extends: on the leaf's own origin, port included (#7236).
+        CHAIN_DENY: {
+            "name": CHAIN_DENY,
+            **base,
+            "extends": f"{policy_org('deny-pkg')}/{POLICY_REPO}",
         },
     }
 

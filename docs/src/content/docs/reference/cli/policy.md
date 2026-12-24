@@ -72,7 +72,7 @@ The table and JSON renderers expose the same fields:
 | `cache_age_human` | Age of the cached policy entry, with stale / refresh-failure context. |
 | `schema_version` | JSON document version, `1` (JSON only). |
 | `cache_stale`, `cached`, `cache_age_seconds` | Raw cache state (JSON only). |
-| `layers` | Every composed policy layer, admin first: each row names the layer (`admin` for the machine policy file, `user key`, `project discovery` or `--policy`), its redacted source and its state (`found` when it loaded, else its outcome). Table row `Layers`; `none` when nothing composed. |
+| `layers` | Every composed policy layer, admin first: each row names the layer (`admin` for the machine policy file, `user key`, `project discovery` or `--policy`), its redacted source and its state (`found` when it loaded, else its outcome; a configured source that fails to load is listed with its failure). Table row `Layers`; `none` when nothing composed. |
 | `extends_chain` | Resolved `extends:` ancestors of the leaf policy. |
 | `rule_summary` | Human one-liners for non-empty rule axes. |
 | `rule_counts` | Per-axis integer counts. `-1` means "no opinion" (allow-list omitted); `0` means "explicitly empty". JSON only. |
@@ -147,6 +147,7 @@ Sample table output:
 ```
 APM Policy Status
 -----------------
+  Scope            project
   Outcome          found
   Source           org:acme-corp/apm-policies
   Enforcement      block

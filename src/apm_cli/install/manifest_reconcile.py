@@ -24,6 +24,7 @@ Both import :func:`union_preserving` so the behaviour stays identical.
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from functools import partial
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.scope import manifest_file
 
 from . import target_governance as governance
+from .helpers.dropped_targets import dropped_target_of, released_team_edits
 from .helpers.reconciliation_scope import (
     _has_gated_resolver,
     _is_manifest_target,
@@ -96,8 +98,9 @@ def merge_hook_config_projection_specs(
         root = str(getattr(target, "root_dir", "") or "").rstrip("/")
         if config is None or not root:
             continue
-        specs[f"{root}/{config.config_filename}"] = (
-            f"{root}/{_hi._APM_HOOKS_SIDECAR}",
+        # A root of "." (an external root compared in place, #7543) adds no prefix.
+        specs[posixpath.normpath(f"{root}/{config.config_filename}")] = (
+            posixpath.normpath(f"{root}/{_hi._APM_HOOKS_SIDECAR}"),
             config.event_container_key,
         )
     return specs
@@ -640,11 +643,13 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
             return files, hashes, ledger
         return files, hashes
 
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import remove_stale_deployed_files
 
+    keep = frozenset() if user_scope else cleanup_keeps(project_root, list(dropped))  # t5a
     cleanup = remove_stale_deployed_files(
-        dropped,
+        [rel for rel in dropped if rel not in keep],
         project_root,
         dep_key=dep_key,
         targets=None,
@@ -659,6 +664,8 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     )
     if on_cleanup is not None:
         on_cleanup(cleanup)
+    released = released_team_edits(cleanup, active_targets, declared_targets, desired_owners)
+    released = frozenset() if user_scope else released
     # Orphan candidates (unlike the classic dropped set) can still be present in
     # `files`; a proven deletion must therefore also retract the value from the
     # returned manifest and hashes so the lockfile row and disk state agree.
@@ -668,6 +675,8 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
         for path in deleted:
             hashes.pop(path, None)
     for path in cleanup.retained:
+        if path in released:
+            continue
         if path not in files:
             files.append(path)
         if path in prior_hashes:
@@ -675,7 +684,7 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     if cleanup.retained and prior_ledger is not None:
         from apm_cli.core.deployment_state import DeploymentLedger
 
-        retained_values = set(cleanup.retained)
+        retained_values = set(cleanup.retained) - released
         records = dict(ledger.records)
         records.update(
             {
@@ -692,38 +701,6 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     return files, hashes
 
 
-def _dropped_target_of(
-    *,
-    active_targets: Iterable[TargetProfile],
-    declared_targets: Iterable[TargetProfile] | None,
-    user_scope: bool,
-) -> Callable[[str], str | None]:
-    """Return a classifier naming the undeclared known target that governs a path.
-
-    The single dropped-target predicate: contraction deletes these rows, and
-    ``--frozen`` refuses before any write when the lock still records one (#4517).
-    """
-    allowed = [*active_targets, *(declared_targets or [])]
-    allowed_prefixes, allowed_schemes = install_governance(allowed)
-    dropped = [
-        (profile.name, *install_governance([profile]))
-        for profile in _scoped_known_targets_for_reconciliation(
-            user_scope=user_scope, active_targets=active_targets, declared_targets=declared_targets
-        ).values()
-        if governance.target_retired(profile.name, active_targets=(), declared_targets=allowed)
-    ]
-
-    def classify(path: str) -> str | None:
-        if is_governed_by_install(path, allowed_prefixes, allowed_schemes):
-            return None
-        for name, prefixes, schemes in dropped:
-            if is_governed_by_install(path, prefixes, schemes):
-                return name
-        return None
-
-    return classify
-
-
 def dropped_target_files(
     project_root: Path,
     lockfile: LockFile,
@@ -735,7 +712,7 @@ def dropped_target_files(
     declared = declared_target_profiles(project_root, user_scope=user_scope)
     if declared is None:
         return {}
-    classify = _dropped_target_of(
+    classify = dropped_target_of(
         active_targets=(), declared_targets=declared, user_scope=user_scope
     )
     recorded = [
@@ -800,7 +777,7 @@ def reconcile_target_deployed_files(
         if selected_owner_removal
         else None
     )
-    dropped_target = _dropped_target_of(
+    dropped_target = dropped_target_of(
         active_targets=active_targets, declared_targets=declared_targets, user_scope=user_scope
     )
 

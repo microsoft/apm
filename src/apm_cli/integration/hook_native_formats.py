@@ -134,104 +134,6 @@ def warn_skipped_antigravity_entry(
     )
 
 
-# https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks#tool-names-you-can-match
-DEVIN_TOOL_NAMES: frozenset[str] = frozenset(
-    {
-        "read",
-        "write",
-        "edit",
-        "apply_patch",
-        "notebook_read",
-        "notebook_edit",
-        "grep",
-        "glob",
-        "exec",
-        "get_output",
-        "write_to_process",
-        "kill_shell",
-        "webfetch",
-        "ask_user_question",
-        "todo_write",
-        "exit_plan_mode",
-        "skill",
-        "run_subagent",
-        "read_subagent",
-        "request_scope",
-        "mcp_list_servers",
-        "mcp_list_tools",
-        "mcp_call_tool",
-        "mcp_read_resource",
-    }
-)
-
-# Faithful Claude Code -> Devin tool matcher equivalents.
-_DEVIN_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
-    "Bash": ("exec",),
-    "Read": ("read",),
-    "Write": ("write",),
-    "Edit": ("edit",),
-    "MultiEdit": ("edit",),
-    "NotebookRead": ("notebook_read",),
-    "NotebookEdit": ("notebook_edit",),
-    "Grep": ("grep",),
-    "Glob": ("glob",),
-    "WebFetch": ("webfetch",),
-    "AskUserQuestion": ("ask_user_question",),
-    "TodoWrite": ("todo_write",),
-    "ExitPlanMode": ("exit_plan_mode",),
-    "Skill": ("skill",),
-    "Task": ("run_subagent",),
-    "Agent": ("run_subagent",),
-}
-
-_DEVIN_TOOL_EVENTS: frozenset[str] = frozenset({"PreToolUse", "PostToolUse", "PermissionRequest"})
-
-DEVIN_HOOKS_DOC = "https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks#using-the-matcher"
-
-
-_DEVIN_BARE_TOOL_LIST_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\|[A-Za-z_][A-Za-z0-9_]*)*$")
-
-
-def _devin_matcher(matcher: object) -> str | None:
-    """Translate portable Claude tool names to Devin names while preserving native regexes.
-
-    Only bare tool names or simple ``|``-alternations of bare tool names are
-    translated or refused. Regexes containing grouping, anchors, character
-    classes, escapes, or quantifiers (such as ``(?i:read|EXEC)`` or
-    ``^mcp__github__.*``) are preserved verbatim.
-    """
-    if matcher is not None and not isinstance(matcher, str):
-        raise HookContractError("Devin matcher must be a string")
-    if matcher in (None, "", "*", ".*"):
-        return matcher
-    if not _DEVIN_BARE_TOOL_LIST_RE.fullmatch(matcher):
-        return matcher
-    parts = matcher.split("|")
-    translated: list[str] = []
-    for part in parts:
-        if part in _DEVIN_CLAUDE_TOOLS:
-            translated.extend(_DEVIN_CLAUDE_TOOLS[part])
-        elif part in DEVIN_TOOL_NAMES or part.startswith("mcp__"):
-            translated.append(part)
-        else:
-            raise HookContractError(f"no documented Devin tool for {part!r}")
-    return "|".join(dict.fromkeys(translated))
-
-
-def warn_skipped_devin_entry(package: str, hook_file: str, event: str, matcher: object) -> None:
-    """Announce one refused Devin hook entry whose foreign tool matcher cannot be mapped."""
-    from apm_cli.utils.console import _rich_warning
-
-    _rich_warning(
-        f"Hook entry not supported by Devin: package '{printable_ascii_text(package)}' "
-        f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
-        f"{printable_ascii_text(str(matcher))!r} names no documented Devin tool, so "
-        "this entry was not added to .devin/config.json. Other entries and targets are "
-        f"unaffected. See {DEVIN_HOOKS_DOC}",
-        symbol="warning",
-    )
-
-
 # https://cursor.com/docs/hooks (native events, not case-derived aliases).
 CURSOR_NATIVE_EVENTS = frozenset(
     {
@@ -344,25 +246,38 @@ def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | 
         "Bash": "Shell",
         "Read": "Read",
         "Edit": "Write",
+        "MultiEdit": "Write",
         "Write": "Write",
         "Grep": "Grep",
         "Task": "Task",
         "WebFetch": "WebFetch",
         "WebSearch": "WebSearch",
     }
-    if any(name not in mapping for name in names):
+    unmapped = [name for name in names if name not in mapping]
+    if unmapped:
         if all(name.strip() in mapping for name in names):
             raise HookContractError(
                 "Claude matcher alternatives contain whitespace; use literal alternatives "
                 "such as 'Bash|Read' instead of 'Bash | Read'"
             )
+        tools = [
+            name
+            for name in unmapped
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and not name.startswith("mcp__")
+        ]
+        if len(tools) == len(unmapped):
+            raise HookContractError(
+                f"Cursor cannot preserve this Claude matcher: no Cursor tool for "
+                f"{', '.join(repr(name) for name in tools)}; Claude tool names Cursor can "
+                f"translate: {', '.join(mapping)}"
+            )
         raise HookContractError(
             "Cursor cannot preserve this Claude matcher; regex, Glob and server-qualified "
             "MCP translations are not supported"
         )
-    # Cursor combines file creation and editing under Write. Mapping either
-    # Claude tool alone would broaden the original restriction.
-    if set(names) & {"Edit", "Write"} and not {"Edit", "Write"} <= set(names):
+    # Cursor combines file creation and editing under Write. Mapping a Claude
+    # file tool without both Edit and Write would broaden the original restriction.
+    if set(names) & {"Edit", "MultiEdit", "Write"} and not {"Edit", "Write"} <= set(names):
         raise HookContractError("Cursor Write requires both Claude Edit and Write alternatives")
     return "|".join(dict.fromkeys(mapping[name] for name in names))
 
@@ -560,7 +475,6 @@ def inspect_native_hooks(
         "claude_hooks",
         "cursor_hooks",
         "codex_hooks",
-        "devin_hooks",
         "gemini_hooks",
         "antigravity_hooks",
         "windsurf_hooks",
@@ -695,12 +609,46 @@ def _copilot_keys_to_gemini(hook: dict) -> None:
     hook.update(rendered)
 
 
-def _to_gemini_hook_entries(entries: list) -> list:
+_GEMINI_TOOL_EVENTS: frozenset[str] = frozenset({"BeforeTool", "AfterTool"})
+
+# Claude tool names mapped to Gemini CLI tools, as Gemini CLI's own hook migration maps them
+# (TOOL_NAME_MAPPING and transformMatcher):
+#   https://github.com/google-gemini/gemini-cli/blob/v0.70.0/packages/cli/src/commands/hooks/migrate.ts
+_GEMINI_CLAUDE_TOOLS: dict[str, str] = {
+    "Bash": "run_shell_command",
+    "Edit": "replace",
+    "Read": "read_file",
+    "Write": "write_file",
+    "Glob": "glob",
+    "Grep": "grep",
+    "LS": "ls",
+}
+
+
+def _gemini_matcher(matcher: object) -> object:
+    """Translate Claude tool-name alternatives to Gemini CLI names; keep every other one.
+
+    Each alternative is translated in place and none is dropped, so a matcher
+    outside the mapping is written exactly as authored.
+    """
+    if not isinstance(matcher, str):
+        return matcher
+    return "|".join(_GEMINI_CLAUDE_TOOLS.get(name, name) for name in matcher.split("|"))
+
+
+def _to_gemini_hook_entries(entries: list, event_name: str = "") -> list:
     """Render portable bindings in Gemini's nested millisecond schema."""
-    return _render_nested_document(
-        _entries_to_ir(entries),
-        timeout_milliseconds=True,
-    )
+    document = _entries_to_ir(entries, event_name)
+    if event_name in _GEMINI_TOOL_EVENTS:
+        document = HookDocument(
+            tuple(
+                binding
+                if "raw_entry" in binding.metadata
+                else replace(binding, matcher=_gemini_matcher(binding.matcher))
+                for binding in document.bindings
+            )
+        )
+    return _render_nested_document(document, timeout_milliseconds=True)
 
 
 def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
@@ -710,6 +658,9 @@ def _legacy_hook_entries(entries: list, target: str, event: str = "") -> list:
         return _render_nested_document(
             _entries_to_ir(entries, event), timeout_milliseconds=False, default_matcher="*"
         )
+    if target == "gemini":
+        # Through 1.0.0 Gemini matchers kept the Claude tool names untranslated (#7270).
+        return _render_nested_document(_entries_to_ir(entries), timeout_milliseconds=True)
     if target == "claude":
         return _to_claude_hook_entries(entries, default_handler_type=False)
     if target == "codex":
@@ -933,21 +884,6 @@ KIRO_HOOK_EVENTS: frozenset[str] = frozenset(
 ANTIGRAVITY_HOOK_EVENTS: frozenset[str] = frozenset(
     {"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
 )
-# https://docs.devin.ai/cli/extensibility/hooks/overview ("Hook Events").
-DEVIN_HOOK_EVENTS: frozenset[str] = frozenset(
-    {
-        "PreToolUse",
-        "PostToolUse",
-        "PermissionRequest",
-        "UserPromptSubmit",
-        "Stop",
-        "PreCompact",
-        "PostCompaction",
-        "SessionStart",
-        "SessionTitle",
-        "SessionEnd",
-    }
-)
 # Harnesses whose written events are limited to their documented list (the 1.0 hook
 # event contract, #6644): any other event is skipped, with one notice per event per
 # install, instead of written as a key the harness never runs. Claude and Cursor
@@ -959,7 +895,6 @@ DOCUMENTED_HOOK_EVENTS: dict[str, tuple[frozenset[str], str]] = {
         "https://docs.github.com/en/copilot/reference/hooks-reference",
     ),
     "codex": (CODEX_HOOK_EVENTS, "https://developers.openai.com/codex/hooks"),
-    "devin": (DEVIN_HOOK_EVENTS, "https://docs.devin.ai/cli/extensibility/hooks/overview"),
     "kiro": (KIRO_HOOK_EVENTS, "https://kiro.dev/docs/hooks/types/"),
     "antigravity": (ANTIGRAVITY_HOOK_EVENTS, "https://antigravity.google/docs/hooks"),
 }
@@ -1001,7 +936,6 @@ _EVENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _OBJECT_ENTRY_TARGETS: dict[str, str] = {
     "claude": "Claude Code",
     "codex": "Codex",
-    "devin": "Devin",
     "gemini": "Gemini CLI",
     "antigravity": "Antigravity",
     "windsurf": "Windsurf",
@@ -1100,6 +1034,20 @@ def representable_hooks(
         if kept or not entries:
             result[raw_event] = kept
     return result, dropped
+
+
+def copilot_hook_text(payload: dict, event_map: dict[str, str]) -> str:
+    """The text a Copilot hook file holds for *payload*, rendered without diagnostics.
+
+    The same steps ``HookIntegrator.integrate_package_hooks`` applies before it
+    writes the file, on a copy of *payload* (#7229).
+    """
+    document = copy.deepcopy(payload)
+    hooks, _ = representable_hooks(document, "copilot", event_map)
+    if isinstance(hooks, dict):
+        document["hooks"] = copilot_events(hooks, event_map, [])
+    document.setdefault("version", 1)
+    return json.dumps(document, indent=2) + "\n"
 
 
 def copilot_events(
@@ -1235,39 +1183,6 @@ def validate_copilot_payload(payload: dict) -> list[str]:
                     f"hook event {event!r} entry {index} must be a flat handler, not a hooks group"
                 )
     return errors
-
-
-def _to_devin_hook_entries(
-    entries: list,
-    event_name: str = "",
-    warn_for: tuple[str, str] | None = None,
-    *,
-    default_handler_type: bool = True,
-) -> list:
-    """Render portable bindings in Devin's nested matcher schema.
-
-    Translates documented portable Claude tool matchers (e.g. ``Bash`` -> ``exec``),
-    preserves native Devin tool names and regexes, and skips foreign tool matchers
-    that have no faithful Devin equivalent.
-    """
-    if default_handler_type:
-        entries = [_with_default_command_type(entry) for entry in entries]
-    document = _entries_to_ir(entries, event_name)
-    kept: list = []
-    translate_matcher = not event_name or event_name in _DEVIN_TOOL_EVENTS
-    for binding in document.bindings:
-        if "raw_entry" in binding.metadata or not translate_matcher:
-            kept.append(binding)
-            continue
-        try:
-            kept.append(replace(binding, matcher=_devin_matcher(binding.matcher)))
-        except HookContractError:
-            if warn_for is not None:
-                warn_skipped_devin_entry(*warn_for, event_name, binding.matcher)
-    return _render_nested_document(
-        HookDocument(tuple(kept)),
-        timeout_milliseconds=False,
-    )
 
 
 def _to_codex_hook_entries(entries: list, *, default_handler_type: bool = True) -> list:

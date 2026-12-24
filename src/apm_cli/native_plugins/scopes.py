@@ -18,6 +18,7 @@ User scope keeps per-machine files and an absolute path.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 from collections.abc import Collection
@@ -86,6 +87,99 @@ def record_harnesses(package_type: str | None, marketplace_path: str) -> frozens
         agent_plugin=package_type == AGENT_PLUGIN_TYPE,
         user_scope=not is_project_path(marketplace_path),
     )
+
+
+def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
+    """The routing owner's answer for one locked row (#6825 review): ``loads_whole``
+    on the targets install deploys it to, resolved through the same
+    ``resolve_effective_package_targets`` install uses, never every workspace target.
+
+    A parked whole plugin has no ``native_plugin`` record (that records deployed
+    ownership): its route is decided as install decided it, by
+    ``native_claude_harnesses`` on the same package, selection, targets and scope.
+
+    cost: none with a record; otherwise one plugin-manifest probe per locked row.
+    """
+    from apm_cli.claude_plugins.admission import loads_whole, native_claude_harnesses
+    from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.install.target_filter import resolve_effective_package_targets
+
+    selection = effective_dependency_selection(dep.to_dependency_ref())
+    effective = resolve_effective_package_targets(
+        list(targets or ()),
+        effective_dependency_selection(dep.to_dependency_ref()).target_subset,
+        package_info,
+        None,
+        key,
+    )
+    record = getattr(dep, "native_plugin", None)
+    if record is not None:
+        harnesses = record_harnesses(dep.package_type, record.marketplace_path)
+    elif package_info is None or not getattr(package_info, "install_path", None):
+        return False
+    else:
+        harnesses = native_claude_harnesses(
+            package_info,
+            targets=list(effective.targets),
+            scope=_install_scope_of(package_info),
+            # The skill selection install judged, per-target pairing included (#6825).
+            skill_subset=native_skill_selection(
+                selection.skill_subset, selection.skill_pairing, effective.targets
+            ),
+        )
+    return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
+
+
+def native_skill_selection(skill_subset: Any, skill_pairing: Any, targets: Any) -> Any:
+    """The skill selection a whole-plugin load must honor, for install and replay alike.
+
+    A per-target pairing (req-rs-018) can restrict one target while the flat
+    subset is ``None`` (all); a native load cannot honor that, so any target
+    restriction counts as a selection.
+    """
+    if skill_pairing is None:
+        return skill_subset
+    restricted = {
+        skill
+        for target in targets
+        if skill_pairing.selects_target(target.name)
+        for skill in skill_pairing.skills_for_target(target.name) or ()
+    }
+    return tuple(sorted(restricted)) or skill_subset
+
+
+def _install_scope_of(package_info: Any) -> Any:
+    """The scope whose ``apm_modules`` holds *package_info*: user scope when it is under
+    ``$APM_HOME``'s modules, else ``None`` (project). A replay (``apm install -g``,
+    ``apm audit -g --ci``) judges a record-less row with that scope's harnesses.
+
+    cost: no filesystem call per row (a lexical prefix test); the user modules
+    directory is resolved once per spelling, so a resolved install path matches too.
+    """
+    import os
+
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+
+    try:
+        installed = os.path.normpath(os.path.abspath(package_info.install_path))
+        roots = _user_modules_spellings(str(get_modules_dir(InstallScope.USER)))
+    except (OSError, ValueError):
+        return None
+    if any(installed == root or installed.startswith(root + os.sep) for root in roots):
+        return InstallScope.USER
+    return None
+
+
+@functools.lru_cache(maxsize=8)
+def _user_modules_spellings(user_modules: str) -> tuple[str, ...]:
+    import os
+
+    spelled = os.path.normpath(os.path.abspath(user_modules))
+    try:
+        resolved = os.path.normpath(os.path.realpath(user_modules))
+    except OSError:
+        return (spelled,)
+    return tuple(dict.fromkeys((spelled, resolved)))
 
 
 def native_source_current(locked: Any, source_root: Path) -> bool:

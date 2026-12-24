@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.lifecycle import driver
 from tests.lifecycle.commit_oracle import (
+    CHECKED,
     assert_deployed_bytes_are_the_locked_commits,
     commit_mismatches,
 )
@@ -166,6 +168,15 @@ EXPECTED_DELTAS: dict[str, tuple[tuple[str, str], ...]] = {
     for name in ("remote-diamond", "frozen-replay")
 }
 _DROPPED = re.compile(r"^\s*resolved_(at|by):.*\n", re.MULTILINE)
+# The CLI that wrote a lock (main's golden vs this run's version) is metadata, not
+# graph state: each side must carry exactly one top-level apm_version line.
+_APM_VERSION = re.compile(r"^apm_version: .*$", re.MULTILINE)
+
+
+def _graph_only(lock: str) -> str:
+    masked, count = _APM_VERSION.subn("apm_version: <APM>", lock)
+    assert count == 1, lock
+    return masked
 
 
 def _normalized(lock: str, labels: dict[str, str]) -> str:
@@ -222,7 +233,7 @@ def test_restart_reselection_changes_nothing_main_installs(lifecycle_world, name
     for old, new in EXPECTED_DELTAS.get(name, ()):
         assert expected.count(old) == 1, (name, old)
         expected = expected.replace(old, new)
-    assert lock == expected
+    assert _graph_only(lock) == _graph_only(expected)
 
 
 def test_mains_old_diamond_lock_replays_frozen_without_re_resolution(lifecycle_world) -> None:
@@ -389,6 +400,63 @@ def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
     assert commit_mismatches(lifecycle_world) == problems
 
 
+def test_the_commit_oracle_reads_a_scenario_s_own_roots(lifecycle_world, tmp_path: Path) -> None:
+    """Negative control (Copilot _kit:856): a user-scope scenario keeps its lock and its
+    deployed files outside the project. With the planted mismatch moved to such roots,
+    the oracle reads them and names it; the project's default roots, now empty, would
+    have checked nothing."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    key = ".agents/skills/g-tags/SKILL.md"
+    deployed = lifecycle_world.project / key
+    deployed.write_text(deployed.read_text(encoding="ascii").replace("v1.9.0", "v1.4.2"), "ascii")
+    manifest_root, deploy_root = tmp_path / "manifest", tmp_path / "deploy"
+    manifest_root.mkdir()
+    deploy_root.mkdir()
+    shutil.move(lifecycle_world.project / "apm.lock.yaml", manifest_root / "apm.lock.yaml")
+    shutil.move(lifecycle_world.project / ".agents", deploy_root / ".agents")
+    roots = {"manifest_root": manifest_root, "deploy_root": deploy_root}
+
+    problems = commit_mismatches(lifecycle_world, **roots)
+
+    assert len(problems) == 1 and key in problems[0], problems
+    assert commit_mismatches(lifecycle_world) == []  # the project's roots hold nothing
+    # (a) No lock and no receipt for these roots: the skills there are a user's own.
+    lock = (manifest_root / "apm.lock.yaml").read_bytes()
+    (manifest_root / "apm.lock.yaml").unlink()
+    assert commit_mismatches(lifecycle_world, **roots) == []
+    (manifest_root / "apm.lock.yaml").write_bytes(lock)
+    (manifest_root / "apm.lock.yaml").write_text("{not: [yaml\n", encoding="utf-8")
+    problems = commit_mismatches(lifecycle_world, **roots)
+    assert len(problems) == 1 and "cannot be read" in problems[0], problems
+
+
+def test_the_commit_oracle_fails_apm_s_skills_left_without_a_lock(lifecycle_world) -> None:
+    """Negative control (QL r9, false credit): after a correct install the lock is
+    gone while a deployment receipt still records g-tags' skill. APM deployed those
+    bytes and no lock speaks for them: the oracle fails instead of passing them as a
+    user's own; declared as a user step's write, they pass."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    (lifecycle_world.project / "apm.lock.yaml").unlink()
+    key = ".agents/skills/g-tags/SKILL.md"
+
+    problems = commit_mismatches(lifecycle_world)
+
+    assert any(p.startswith(key) and "deployed by APM but no lock" in p for p in problems), problems
+    deployed = lifecycle_world.project / key
+    users = {
+        path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (lifecycle_world.project / ".agents/skills").rglob("*")
+        if path.is_file()
+    }
+    assert commit_mismatches(lifecycle_world, users) == [], deployed
+
+
 def test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks(lifecycle_world) -> None:
     """Negative control (Copilot commit_oracle:54): a deployed file the lock records for
     g-tags that its locked commit does not hold (a stale file a deploy left behind) is
@@ -410,6 +478,72 @@ def test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks(lifecycl
 
     assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
     assert stale in problems[0] and "absent from the locked commit" in problems[0], problems
+
+
+def test_the_commit_oracle_catches_a_whole_skill_the_locked_commit_dropped(
+    lifecycle_world,
+) -> None:
+    """Negative control (Copilot commit_oracle:70): the locked g-tags commit keeps its
+    g-tags skill but has no g-gone skill at all, while the lock still lists a deployed
+    g-gone file for it (a stale deploy of a removed skill). The package's source layout
+    is known from the skill it keeps, so the missing skill is reported, not skipped."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    assert commit_mismatches(lifecycle_world) == []
+    stale = ".agents/skills/g-gone/SKILL.md"
+    (lifecycle_world.project / stale).parent.mkdir(parents=True)
+    (lifecycle_world.project / stale).write_text("a removed skill\n", encoding="ascii")
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    text = lock_path.read_text(encoding="utf-8")
+    listed = "- .agents/skills/g-tags/SKILL.md\n"
+    assert text.count(listed) == 1, text
+    lock_path.write_text(text.replace(listed, f"{listed}  - {stale}\n"), encoding="utf-8")
+
+    problems = commit_mismatches(lifecycle_world)
+
+    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
+    assert stale in problems[0] and "absent from the locked commit" in problems[0], problems
+
+
+@pytest.mark.parametrize("virtual", ["plugins/g-vdemo", "skills/g-vdemo"])
+def test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path(
+    lifecycle_world, virtual: str
+) -> None:
+    """Negative control (Copilot commit_oracle:65): a virtual package's files live below
+    its locked ``virtual_path``, not at the repository root: a plugin folder with its own
+    ``skills/`` layout, or a skill folder itself. A fresh deploy is compared there (no
+    mismatch, at least one check); stale bytes planted in it are reported, never skipped
+    as unverifiable."""
+    use_policy(lifecycle_world, "allow")
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    repository = factory.create("g-virt")
+    plugin = skill_package(LocalPackageFactory(lifecycle_world.root / "g-vdemo-src"), "g-vdemo")
+    if virtual.startswith("plugins/"):
+        shutil.copytree(plugin, repository.worktree / virtual)
+    else:
+        shutil.copytree(plugin / "skills" / "g-vdemo", repository.worktree / virtual)
+    (repository.worktree / "README.md").write_text("Plugins live below plugins/.\n", "ascii")
+    factory.tag(repository, "v1.0.0", factory.commit(repository, message="g-virt v1.0.0"))
+    serve_repository(lifecycle_world, "lifecycle/g-virt", repository.origin)
+    result = driver.run(lifecycle_world, ("install", f"lifecycle/g-virt/{virtual}#v1.0.0"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    lock = (lifecycle_world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert f"virtual_path: {virtual}" in lock, lock
+    key = ".agents/skills/g-vdemo/SKILL.md"
+    deployed = lifecycle_world.project / key
+    assert deployed.read_text(encoding="ascii").endswith("Use g-vdemo.\n")
+    before = CHECKED[0]
+
+    assert commit_mismatches(lifecycle_world) == []
+    assert CHECKED[0] > before, "the fresh virtual package was never compared"
+
+    deployed.write_text("---\nname: g-vdemo\n---\n\nStale bytes.\n", encoding="ascii")
+    problems = commit_mismatches(lifecycle_world)
+
+    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-virt "), problems
+    assert key in problems[0] and "is not the locked commit" in problems[0], problems
 
 
 def test_a_restart_drops_a_pick_made_under_a_discarded_range(lifecycle_world) -> None:
@@ -501,6 +635,32 @@ def test_a_targeted_update_replays_an_unselected_diamond_offline(lifecycle_world
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags") == before
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_targeted_update_drops_the_update_scope_a_restart_discards(lifecycle_world) -> None:
+    """F-6803 (Copilot range_selection:90): roots g-a ``>=1.0.0``, g-p and g-c. g-a@2
+    requires g-c, so ``apm update lifecycle/g-a`` adds g-c to the update scope while
+    expanding g-a@2; g-p's ``<2.0.0`` then restarts to g-a@1, which needs no g-c. The
+    surviving pass's scope is g-a's own subtree: g-c, a root the update did not name,
+    replays its lock row although its repository is unreachable."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-c", {"v1.0.0": ()}, labels)
+    _repo(lifecycle_world, "g-a", {"v1.0.0": (), "v2.0.0": ("lifecycle/g-c#v1.0.0",)}, labels)
+    _repo(lifecycle_world, "g-p", {"v1.0.0": ("lifecycle/g-a#<2.0.0",)}, labels)
+    use_policy(lifecycle_world, "allow")
+    install = ("install", "lifecycle/g-a#>=1.0.0", "lifecycle/g-p#v1.0.0", "lifecycle/g-c#v1.0.0")
+    first = driver.run(lifecycle_world, install)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    before = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-c")
+    lifecycle_world.services.unserve("lifecycle/g-c")
+
+    result = driver.run(lifecycle_world, ("update", "lifecycle/g-a", "--yes"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-c") == before
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 
@@ -688,6 +848,85 @@ def test_an_update_follows_a_moved_tag_to_the_commit_it_fetches(lifecycle_world)
     deployed = lifecycle_world.project / ".agents" / "skills" / "g-t" / "SKILL.md"
     assert deployed.read_text(encoding="ascii") == moved_body, output
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_remote_path_refusal_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
+    """F-6803-stale-remote-local-refusal (Copilot range_selection:97): roots g-p then g-x
+    ``>=1.0.0``; g-p requires g-x ``<2.0.0``; g-x@2 declares a ``path:`` dependency that
+    escapes its repository, which is refused. The restart to dependency-free g-x@1.4.2
+    discards that edge, so its refusal belongs to the abandoned pass: the install
+    succeeds and deploys g-x v1.4.2."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-x", {"v1.4.2": (), "v2.0.0": ("../outside",)}, labels)
+    _repo(lifecycle_world, "g-p", {"v1.0.0": ("lifecycle/g-x#<2.0.0",)}, labels)
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-p#v1.0.0", "lifecycle/g-x#>=1.0.0")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    # The abandoned pass's refusal is never printed (Copilot range_selection:99).
+    assert "Refusing to install local_path dependency" not in output, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-x" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-x v1.4.2.\n"), output
+    assert "outside" not in (lifecycle_world.project / "apm.lock.yaml").read_text()
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_remote_path_refusal_on_the_final_selection_still_refuses(lifecycle_world) -> None:
+    """Negative control for F-6803-stale-remote-local-refusal: with no restart, g-x@2 is
+    the final selection and its ``path:`` dependency escapes the repository, so the
+    install is refused, names the path, and writes no lockfile."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-x", {"v1.4.2": (), "v2.0.0": ("../outside",)}, labels)
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(lifecycle_world, ("install", "lifecycle/g-x#>=1.0.0"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "Refusing to install local_path dependency '../outside'" in output, output
+    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), output
+
+
+def test_a_literal_row_replays_under_admitting_ranges_without_the_network(
+    lifecycle_world,
+) -> None:
+    """F-6803-literal-row-replay-gate (Copilot ref_reuse:582): a literal ``v1.9.0`` lock
+    row records no ``resolved_tag``, no ``constraint`` and its manifest's ``version``
+    (1.0.0). When the manifest then reaches g-tags only through ``^1.2.0`` and
+    ``>=1.2.0 <2.0.0``, both admit the locked v1.9.0 at its commit, so the installed copy
+    replays: with g-tags unreachable and no git cache, the install still succeeds."""
+    labels: dict[str, str] = {}
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    use_policy(lifecycle_world, "allow")
+    first = driver.run(lifecycle_world, ("install", "lifecycle/g-tags#v1.9.0"))
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    v19 = next(sha for sha, label in labels.items() if label == "g-tags:v1.9.0")
+    row = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags")
+    assert "resolved_ref: v1.9.0" in row and "version: 1.0.0" in row, row
+    assert "resolved_tag" not in row and "constraint" not in row, row
+    # The manifest now reaches g-tags only through the diamond; its literal row stays.
+    manifest = lifecycle_world.project / "apm.yml"
+    text = manifest.read_text(encoding="utf-8")
+    (line,) = [entry for entry in text.splitlines() if "lifecycle/g-tags#v1.9.0" in entry]
+    indent = line[: line.index("-")]
+    diamond = "\n".join(f"{indent}- {ref}" for ref in install[1:])
+    manifest.write_text(text.replace(line, diamond), encoding="utf-8")
+    lifecycle_world.services.unserve("lifecycle/g-tags")
+    shutil.rmtree(lifecycle_world.env["APM_CACHE_DIR"], ignore_errors=True)
+
+    result = driver.run(lifecycle_world, ("install",))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    row = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags")
+    assert f"resolved_commit: {v19}" in row, row
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-tags" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-tags v1.9.0.\n"), output
 
 
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:

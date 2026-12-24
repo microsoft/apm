@@ -7,6 +7,14 @@ sidebar:
 
 Editor's draft, not a published version, no guarantee.
 
+> **OpenAPM 1.0.0 is published** at [/apm/specs/openapm-v100/](/apm/specs/openapm-v100/)
+> (exact URL `/spec/v1.0.0`). It was cut on 2026-12-18 from OpenAPM v0.1 and the
+> amendments this page marks adopted for 1.0.0, plus 0.1.87, 0.1.89, 0.1.91,
+> 0.1.92, 0.1.94 to 0.1.96, 0.1.99, 0.1.100, 0.1.103, 0.1.104, 0.1.105, 0.1.107 and 0.1.108 (see the 1.0.0 row of its
+> Appendix D). 0.1.88, 0.1.97 and 0.1.98 were not adopted. The entries below are
+> kept as the record of that cut. New amendments are numbered against the next
+> version and published only in a later version.
+
 This page collects amendments proposed after OpenAPM v0.1 was frozen. Under
 the versioning decision on issue #6299
 (https://github.com/microsoft/apm/issues/6299#issuecomment-7741872899),
@@ -27,6 +35,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.87 | #5772 | Substantive, not behavior-neutral (Section 9.2) | req-mf-005, req-tg-008, req-tg-001 (verdicts only, no text change) | Proposed, not adopted |
 | 0.1.88 | #5542 | Additive: optional policy field `mcp.require_pinned_version` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
 | 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-030](#req-mf-030) (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002), [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) and Section 8.4 | Proposed, not adopted; amendment-ahead in APM |
+| 0.1.90 | [#4864](https://github.com/microsoft/apm/issues/4864) | Informative note (pre-1.0 bug fix) | None | Proposed in [#6655](https://github.com/microsoft/apm/pull/6655); accepted by the editor, 2026-12-15 |
 | 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
@@ -37,7 +46,11 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.98 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: composition order of the 0.1.97 layer and a path rule for an optional block) | 0.1.97's machine policy statement (composition beneath every source); Section 6.3.5 `unmanaged_files.directories` (client roots outside the scope root); [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) text unchanged | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
-| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place; its Cycles rule revised after adoption, #6891, PR #6908); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.103 | #6616 (#5955) | Substantive, not behavior-neutral (Section 9.2) | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in place: the team target set of a project without `targets:`) | Adopted for OpenAPM 1.0.0 final by maintainer decision (D2), 2026-12-17; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.104 | #3110 | Substantive, not behavior-neutral (Section 9.2) | [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) (clause (d) revised in place), [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) (revised in place); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-17, on the CEO ruling relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056); no Section 9.3 panel (review panels are not run before 1.0) |
+| 0.1.105 | #6981 (epic #6609) | Substantive clarification of a proposed requirement (Section 9.2); no requirement ID, keyword or statement count changes | [req-mf-030](#req-mf-030) as proposed by 0.1.89 (one sentence appended; clarifies req-mf-030 as proposed by 0.1.89) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-17, together with 0.1.89; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.107 | PR #7005 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (clause (a) revised in place; the Section 6.3.1 `deny` row); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
 
 ## Amendment text
 
@@ -366,6 +379,28 @@ and the validator paragraph reads:
 |---------|------|--------|
 | 0.1.89 (proposed) | 2026-12-15 | Amendment for accepted issue #6615 (scope record https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966; part of epic #6609, team model: the lockfile is the team's, your harness is yours). Pending editor decision; the number is provisional. Added [req-mf-030](#req-mf-030) (Section 4.2.1, consumer MUST, one statement with lettered clauses): `targets: []` in a project manifest is a declared, empty team target set; the team commits no harness files and every harness is the individual developer's own. (a) It is never read as an omitted field (no team target from auto-detection, `all` or `minimal`); an absent field keeps its auto-detection meaning and null stays invalid. (b) The lockfile adds no deployed harness output record (`deployed_files`, `local_deployed_files`, `deployed_file_hashes`, `local_deployed_file_hashes`, `native_plugin`) and omits such a field when empty; `mcp_servers`, `mcp_configs` and `target_subset` stay resolution and integrity state. (c) Prior records are preserved unchanged (paths with hash entries, `native_plugin` byte for byte) under the [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) indeterminate branch, and merge-hook state under [req-lk-021](/apm/specs/openapm-v01/#req-lk-021); nothing is deployed, restored, natively activated or enabled as team output from a prior record, and a preserved file is deleted or modified only by the migration or by removal of its dependency. (d) The conforming migration is the explicit, user-invoked operation that removes the last declared team target, or the recorded team targets of a manifest that already declares the empty list: it deletes only files the [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) evidence proves unchanged, keeps and names edited ones, retires merge-hook state and drops every harness output record. (e) Personal output stays out of the lockfile and is written only to an untracked path excluded by a rule that is not itself version-controlled, else withheld with a diagnostic naming the path. (f) Nothing is natively activated at project scope; a plugin's content for a developer-selected harness is personal output under (e). (g) A user-scope `targets: []` is rejected before any write. Revised [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Section 8.5.3) in place: an empty `targets:` list is no longer rejected in a dependency package's declaration and adds no package-side restriction there, for a project that declares the empty list its term (a) is the set of harnesses the developer selects under clause (e), and for the legacy hook filename inference it counts as no explicit field; a null or empty-string `targets:` value and an empty singular `target:` stay rejected. In-place back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002) and [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) point to clauses (c), (d) and (f), req-tg-011 retiring a prior team registration only under clause (d) or req-lk-024; the req-na-002 back-reference states that clause (f) forbids project-scope native activation and that a prior `native_plugin` record and the files it names stay project files, and req-na-002, req-na-003 and req-na-004 are otherwise unchanged. The Section 8.4 opening sentence names `targets:` and states that auto-detection selects no team target for a declared empty list (clause (a)), a harness detected in the developer's environment being personal output under clause (e). The Section 4.2 field table drops the non-empty constraint on `targets`, and Appendix A selects a distinct manifest resource, `manifest-v0.1.89.schema.json` (the 0.1.48 contract without `minItems` on the `targets` list), named in its validator paragraph and in E.5; the v0.1, 0.1.41 and 0.1.48 resources keep their IDs and bytes and still reject the empty list. This change is not in the Section 9.2 non-breaking list: it relaxes a fail-closed rejection and adds a consumer MUST; it is proposed within the v0.1 working draft before 1.0 under Section 9.3, and the version skew (consumers built to the earlier text, APM releases before the one that ships this amendment, refuse a project or dependency that declares the empty list, before any write) is named by the Section 4.2.1 compatibility note. Appendix C, Sections 4.9 and 11.3.2, the requirements manifest and conformance coverage are updated; the statement count rises to 154 (149 MUST, 5 SHOULD). `lockfile_version` is unchanged. |
 
+### 0.1.90: a kept MCP entry's write hash stays as a pending removal
+
+Scope record: https://github.com/microsoft/apm/issues/4864#issuecomment-7742754702.
+Revises the informative MCP destination note in
+[Section 4.2.1](/apm/specs/openapm-v01/#421-target) of OpenAPM v0.1. After
+its sentence "A consumer that wrote entries to a retired destination is expected
+to remove only the entries it can show it wrote, in the sense of req-mf-026, and
+to report the rest.", add:
+
+> When a consumer stops selecting a server for a target and keeps that target's
+> entry because it differs from what the consumer wrote there, it is expected to
+> keep the native write hash it recorded for that entry in the lockfile, outside
+> the target's selections, as a pending removal: any later complete install, on
+> any machine, may then remove the entry once it matches that hash again, and
+> keeps and reports it until then. The pending removal is judged by that recorded
+> hash only, never by a render of the current declaration. A consumer that does
+> not recognise such a record leaves the entry unchanged.
+
+The record reuses the existing per-entry ownership rows; no lockfile key or field
+is added. Appendix C, schema bytes and `lockfile_version` are unchanged. No
+requirement ID, keyword or statement count changes.
+
 ### 0.1.91 (errata): Section 8.3 shared-skill note
 
 Replaces this informative paragraph after
@@ -448,7 +483,7 @@ described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 ### 0.1.93 (proposed): req-mf-016 local-path trust model
 
 Proposed amendment for accepted issue #2818 (scope record
-https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
+https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821).
 Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
 2026-12-16. Review panels are not run before 1.0, so no Section 9.3
 panel or public comment period was held for it. OpenAPM v0.1 keeps the
@@ -919,7 +954,7 @@ scheduled". This entry schedules the removal:
   emitted the deprecation warning in at least two shipped minor releases
   before the removing release, as the #6299 deprecation rule requires.
   Informative: the APM CLI already warns that `target:` "will be removed
-  in v0.43.0 or later (not before 2027-02-17)".
+  in v2.0.0 or later (not before 2027-02-17)".
 - The legacy aliases in Section 4.2.1 are unchanged by this entry.
 
 Class: deprecation notice (Section 9.5). No v0.1 byte, requirement ID,
@@ -1092,6 +1127,15 @@ succeed, and a lockfile row may have its `resolved_by`, `constraint` or
 `depth` repaired. It removes nothing and makes no succeeding install
 fail, so the Section 9.5 migration window does not apply.
 
+Revision after adoption (#6891, PR #6908): the **Cycles** rule moves from
+the final pass's traversal to the final selection. A cycle reached only
+through a losing duplicate's subtree, whose release is not selected, no
+longer refuses; a cycle among the selected releases' edges still does.
+This relaxes the MUST: an install that refused only on such a cycle may
+now succeed, and no succeeding install fails, so it stays additive under
+Section 9.2 and the Section 9.5 migration window does not apply. The
+statement count is unchanged.
+
 Determinism check, done by the editor in place of the panel: (a) for a
 fresh resolution (no lockfile), or for identical lockfile state, and for
 a given root manifest (with its declaration order), release manifests and
@@ -1153,17 +1197,14 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    closed; checking exclusions as edges are dequeued is a possible
 >    additive loosening after 1.0.
 >
->    **Cycles.** Cycle detection applies to the traversal, not to the
->    final selection: when the final pass's traversal reaches, along any
->    chain it builds (including the subtree of a node for an edge to an
->    identity whose selection another edge's node wins), an identity
->    already on that chain, the consumer MUST refuse the install with a
->    diagnostic naming the cycle, even when the final resolution is
->    acyclic. The traversal does not expand an identity already selected,
->    so the consumer MUST also refuse when the final pass's edges among the
->    selected releases form a cycle, as when two root-declared identities
->    each require the other although no chain repeats an identity. A cycle
->    that appears only in an earlier pass does not refuse.
+>    **Cycles.** Cycle detection applies to the final selection: when the
+>    final pass's edges among the selected releases form a cycle, the
+>    consumer MUST refuse the install with a diagnostic naming the cycle,
+>    including when two root-declared identities each require the other.
+>    A cycle that appears only in an earlier pass, or only in the subtree
+>    of a node for an edge to an identity whose selection another edge's
+>    node wins (a losing duplicate, whose release is not selected), does
+>    not refuse.
 >
 >    **Literal requirements.** An edge that names a tag or a commit
 >    instead of a range is a literal requirement on the identity; once
@@ -1430,21 +1471,217 @@ clause (1) Replay defines, and a difference that clause permits in
 `resolved_by`, `constraint` or `depth` MUST NOT trigger re-resolution."
 The rest of each requirement is unchanged.
 
-## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
+### 0.1.103: req-tg-001 team target set inferred from git (#6616)
+
+For pull request #6616 (issue #5955, maintainer decision D2). It revises
+[req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (Section 8.4, consumer,
+MUST) in place for a project that declares neither `targets:` nor
+`target:`. Class: substantive under Section 9.2: such a project's team
+target set no longer comes from the registered detection predicates alone.
+The statement count is unchanged.
+
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-17 (D2). Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. If #6616 does not land,
+this amendment is withdrawn and its number is never reused.
+
+Add to req-tg-001:
+
+> When a project manifest declares neither `targets:` nor `target:`, the
+> project is a git working copy and the install is at project scope, the
+> consumer MUST derive the team target set from what the project already
+> shares through git, instead of from auto-detection: every target the
+> project-scope deployment records of the committed lockfile name (the
+> lockfile at `HEAD`; the working-tree lockfile only while `HEAD` holds
+> none), plus every target whose registered detection predicate fires on
+> a root marker that git tracks. A marker git does not track never adds a
+> team target, and a target a committed lockfile records is never dropped.
+> An empty derived set is authoritative: no team target is selected from
+> auto-detection or a configured default. When these inputs exist but
+> cannot be read (git cannot run or report what it tracks, or the
+> committed lockfile cannot be parsed), the consumer MUST NOT guess a
+> team set: it selects as if this paragraph did not apply, deploys no
+> personal target, and says so. While no lockfile exists in the working
+> copy or at `HEAD`, targets the user names explicitly for the install
+> are the team set. Outside a git working copy, and whenever `targets:`
+> or `target:` is declared (`targets: []` included), selection is
+> unchanged.
+
+**Requirement-level revision history.** req-tg-001 (Section 8.4,
+consumer, MUST): for a project without `targets:` or `target:` in a git
+working copy, the team target set is derived from the committed
+lockfile's records and git-tracked root markers, not from auto-detection.
+Keyword, section and conformance class are unchanged; no normative
+statement is added (the count stays as in OpenAPM v0.1). Recorded in
+Appendix D at the cut.
+
+Version skew: a consumer built to v0.1 auto-detects from the registered
+predicates; for a project whose committed lockfile and tracked markers
+name the same harnesses that detection finds, both select the same team.
+
+### 0.1.104: archive links within the archive are materialized as copies (#3110)
+
+Amendment for issue #3110 (scope record
+https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056), by
+editor decision on the CEO ruling of 2026-12-17 that #3110 parity is in 1.0,
+relayed by the Regent. Status: adopted for OpenAPM 1.0.0 final. Review panels
+are not run before 1.0, so no Section 9.3 panel or public comment period was
+held for it. OpenAPM v0.1 keeps its bytes; the OpenAPM 1.0.0 cut carries this
+text. Under Section 9.2 it changes evaluations defined by normative
+statements, so it is an amendment, not errata: an archive refused only for
+in-tree links is now extracted with copies, and escaping, absolute, dangling
+and cyclic links still fail closed. No requirement ID, keyword or statement
+count changes.
+
+**Section 10.5, [req-sc-004](/apm/specs/openapm-v01/#req-sc-004)**, clause (d) reads, at the cut:
+
+(d) extraction MUST refuse any entry whose path would traverse
+outside the destination, any absolute path and any duplicate entry
+path (see also [req-sc-002](/apm/specs/openapm-v01/#req-sc-002)), and MUST NOT create a
+symbolic or hard link: a link entry whose target resolves, within
+the archive's root, to a regular file or directory entry of the same
+archive (a directory implied by another entry's path, as in a `zip`
+without directory entries, counts as an entry) is materialized as a
+copy of that content at the link's path (a directory link expanded
+recursively), and a link whose target is absolute (it starts with
+`/`, or has a drive or UNC prefix such as `C:` or `\\server\share`),
+resolves outside the archive's root, names no entry of the archive,
+or forms a cycle MUST be refused. A consumer MAY also refuse, as
+unresolvable, a link chain longer than 40 hops, a link whose
+materialization would write more than 100,000 entries, link text
+longer than 4,096 bytes, or a target containing `:` or `\`, which
+is not portable to every host. When only a subdirectory of the archive is
+extracted, a link entry outside that subdirectory is not extracted
+and creates nothing, while its path is still checked as above. The
+caps in (b) and (c) count materialized content: each copy adds its
+bytes to the uncompressed size and its entries to the entry count.
+Materialized copies are regular files of the package tree, for
+its `content_hash` ([req-lk-016](/apm/specs/openapm-v01/#req-lk-016)) and for
+[req-sc-015](/apm/specs/openapm-v01/#req-sc-015), as on the git route. The same limit set, (b) through (d), applies identically to
+`tar.gz` and `zip`. Violations MUST fail
+closed, and no entry of a violating archive may remain extracted.
+
+**Section 10.9, [req-sc-002](/apm/specs/openapm-v01/#req-sc-002)** reads, at the cut:
+
+**[req-sc-002]** A conforming **consumer** implementation MUST
+reject any archive entry whose extracted path would contain `..`
+segments or would be absolute, and any symbolic or hard link entry
+that [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) clause (d) does not materialize as a
+copy. Extraction MUST fail closed on such an entry before writing
+it; link entries are resolved together, so the diagnostic names the
+first failing link in path order rather than archive order. Partial
+extractions MUST be cleaned up. The archive container, size, and
+entry-count limits of [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) MUST be enforced
+in addition.
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.104 | 2026-12-17 | Amendment for issue #3110 (registry archive links), by editor decision on the CEO ruling of 2026-12-17 that #3110 parity is in 1.0 ("a spec change before we tag 1.0 is ok ... as long as symlinks are contained within the archive, same as when we are not in a proxy"), relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056). Revised [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) (Section 10.5, consumer MUST) clause (d) in place: extraction never creates a symbolic or hard link; a link entry whose target resolves, within the archive's root, to a regular file or directory entry of the same archive is materialized as a copy of that content at the link's path, a directory link expanded recursively (links contained within the archive, as on the non-proxy route, whose copies are regular files of the package tree for its `content_hash` ([req-lk-016](/apm/specs/openapm-v01/#req-lk-016)) and for [req-sc-015](/apm/specs/openapm-v01/#req-sc-015)), for both `tar.gz` and `zip`, and a link whose target is absolute, resolves outside the archive's root, names no entry of the archive, or forms a cycle is refused and fails closed with nothing extracted (absolute includes drive and UNC prefixes; an implied parent directory counts as an entry; a consumer MAY refuse beyond 40 hops, 100,000 materialized entries, 4,096 bytes of link text, or a target containing `:` or `\`). When only a subdirectory of the archive is extracted, a link entry outside it is not extracted and creates nothing, its path still checked. The (b) size and (c) entry caps count materialized content. Revised [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) (Section 10.9, consumer MUST) in place to match: it refuses a link entry only when req-sc-004 clause (d) does not materialize it. Under Section 9.2 this changes evaluations defined by normative statements, so it is an amendment, not errata: an archive refused only for in-tree links is now extracted with copies, and a consumer that still refuses it no longer conforms; escaping, absolute, dangling and cyclic links still fail closed. Adopted into 1.0.0 on 2026-12-17 by editor decision, without the Section 9.3 reviewer-panel approval and public comment period (precedents 0.1.70 and 0.1.86). No statement added; the count remains 153 (148 MUST, 5 SHOULD). |
+
+### 0.1.105: `AGENTS.md` content stays team content under an empty `targets:` list
+
+Amendment for issue #6981 (scope record
+https://github.com/microsoft/apm/issues/6981#issuecomment-7831882433; part of
+epic #6609). Status: adopted for OpenAPM 1.0.0 final by maintainer decision
+of 2026-12-17, together with 0.1.89. Review panels are not run before 1.0,
+so no Section 9.3 panel or public comment period was held for it. It
+appends one sentence to [req-mf-030](#req-mf-030) as 0.1.89 proposes it, in this
+draft only: OpenAPM v0.1 keeps its bytes, and the cut that adopts 0.1.89 carries
+this sentence with it. No requirement ID, keyword or statement count changes.
+
+**Section 4.2.1, [req-mf-030](#req-mf-030)**, gains this sentence after clause (g):
+
+The consumer-owned content of the project-root `AGENTS.md` (the whole file
+when the consumer generated it, otherwise the section between its start and
+end markers) is harness-neutral team content, not deployed harness output:
+under the empty list, a compile the developer does not restrict to a harness
+(no `--target`) MUST write it to the project root as team content, and
+clauses (b) and (e) do not apply to it, while every harness-native file stays
+personal output under clause (e).
+
+> **Rationale (non-normative).** The consumer-owned `AGENTS.md` content is
+> derived only from the project's instruction sources (its own and its declared
+> dependencies'), is the same for every developer and is read by more than one
+> harness, so it is shared project content like `apm.yml`. Harness-native files
+> are the output of a harness the developer selects, so under the empty list
+> install and frozen install still deploy none as team output (clauses (b) and
+> (e)).
+
+> **Note (non-normative).** A hand-written `AGENTS.md` without markers holds
+> no consumer-owned content, so this sentence never lets a consumer overwrite
+> it. The content does not depend on `--target` or on the developer's local
+> harness folders, so two teammates compiling from the same sources produce
+> the same bytes.
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.105 | 2026-12-17 | Amendment for accepted issue #6981 (part of epic #6609). Adopted for OpenAPM 1.0.0 final by maintainer decision, together with 0.1.89; no Section 9.3 panel (review panels are not run before 1.0). Appended one sentence to [req-mf-030](#req-mf-030): under `targets: []`, the consumer-owned content of the project-root `AGENTS.md` is harness-neutral team content that a compile without `--target` MUST write; harness-native files stay personal output under clause (e). No requirement ID, keyword or statement count changes. |
+
+### 0.1.107: a policy `deny` also matches the repository coordinate of a virtual-path package
+
+Amendment from PR #7005. Status: adopted for OpenAPM 1.0.0 final by editor
+decision of 2026-12-18. Review panels are not run before 1.0, so no Section
+9.3 panel or public comment period was held for it. OpenAPM v0.1 keeps its
+bytes; the OpenAPM 1.0.0 cut carries this text. No requirement ID, keyword or
+statement count changes.
+
+**Section 6.3.1, [req-pl-018](/apm/specs/openapm-v01/#req-pl-018)**, clause (a) reads, at the cut:
+
+(a) The match subject is the canonical dependency package path, which
+omits the host: its repository coordinate plus any virtual
+in-repository path, with any `#` reference suffix excluded. For a
+`dependencies.deny` pattern, a package at a virtual in-repository path
+has a second match subject, its repository coordinate alone, and the
+pattern matches when it matches either subject, so a deny naming a
+repository denies every package in it. A `dependencies.allow` pattern
+has the full package path as its only match subject. A
+host-qualified pattern additionally constrains the host under clause
+(g); a hostless `allow` or `deny` pattern matches the path on every
+host, and a `require` entry is host-bound under clause (g). A registry
+name is never part of this match subject and is compared literally
+wherever it appears in policy operands. This
+statement governs glob matching for `dependencies.allow` and
+`dependencies.deny`, plus exact identity matching for
+`dependencies.require`. A `require` entry is exact: `*` characters
+are literal, and its package portion is the text before the first
+`#`. Apart from the second `deny` match subject above, this statement
+changes case treatment only; it does not change which subject string
+is matched. Normalization under this statement
+applies at match time only. Policy-chain intersection, union, and
+deduplication under [Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules)
+compare authored entries byte-exactly.
+
+**Section 6.3.1**, the `dependencies` field table's `deny` row reads, at the cut:
+
+| Field                  | Semantic |
+|------------------------|----------|
+| `deny`                 | Always wins over `allow`; a package at a virtual path is also matched by its repository coordinate per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) clause (a); host-qualified pattern matching per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) clause (g); case treatment per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018). |
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.107 | 2026-12-18 | Policy `deny` also matches the repository coordinate of a virtual-path package. Revised [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (Section 6.3.1, governance MUST) clause (a) in place: a `dependencies.deny` pattern also matches a package at a virtual in-repository path by its repository coordinate alone, so a deny naming a repository denies every package in it; a `dependencies.allow` pattern still matches the full package path only. The Section 6.3.1 `deny` row cites the new subject. Adopted into OpenAPM 1.0.0 on 2026-12-18 by editor decision (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
+
+## OpenAPM 1.0.0 cut: migration ledger (final)
 
 The #6299 decision
 (https://github.com/microsoft/apm/issues/6299#issuecomment-7762143608)
 requires each release cut to carry a migration ledger covering every
-requirement ID. The first 1.0.0 release candidate is **rc.2**. It is
-planned to adopt 0.1.89 (`targets: []`), which the published
-`manifest-1.0.0-rc.1.schema.json` rejects. Under the [rc.1 note below](#openapm-100-rc1-notes), that
-resource stays published but is not listed in the cut, its `$id` is never
-reassigned, and rc.2 publishes `manifest-1.0.0-rc.2.schema.json` instead.
-This seed lists all 153 OpenAPM v0.1 requirements, req-mf-030 (the new
-requirement that proposed amendment 0.1.89 adds) and req-sid-001 to
-req-sid-003 (proposed amendment 0.1.100). The IDs are provisional; if an
-amendment is withdrawn, its IDs are retired and never reassigned. The
-editor completes the ledger before the cut.
+requirement ID. This ledger began as the rc.2 seed and is final at the
+OpenAPM 1.0.0 cut (v1.0.0, 2026-12-18). It lists all 153 OpenAPM v0.1
+requirements and the five requirements 1.0.0 adds (req-mf-030, req-tg-019
+and req-sid-001 to req-sid-003): 158 rows, one per requirement in
+[`openapm-v1.0.0.requirements.yml`](/apm/specs/manifests/openapm-v1.0.0.requirements.yml).
+No v0.1 requirement is withdrawn. The rc.1 and rc.2 resources stay
+published as recorded in the release ledger
+(`tests/spec_conformance/release_ledger.json`); neither is a cut of this
+ledger. Changes after the cut are numbered against the next version and
+are not recorded here.
 
 The table below is the canonical form of this ledger. Its Disposition
 values are the closed vocabulary defined in the legend. Rows follow
@@ -1479,6 +1716,14 @@ recorded on that row.
   row resolves at the cut to exactly one of carried unchanged, carried;
   verdict note, revised, held for its Section 9.3 panel, experimental
   appendix or withdrawn.
+- **Revised at the cut:** no amendment changes its text, but the 1.0.0
+  cut does: the compatibility guarantee replaces wording that promised a
+  change in a later minor (req-lk-006, req-lk-016, req-lk-018), the cut
+  states a decided exemption (req-rs-015, #5021), or a cut review fold
+  removes a contradiction (req-pl-005, empty security lists).
+- Not a revision: the cut replaces "v0.1" with "1.0.0" and "v0.2" with
+  "a later version" in requirement text, and drops informative editorial
+  notes (req-tg-004, req-pr-008); those rows stay carried unchanged.
 - **Withdrawn:** the requirement is retired at the cut; its ID is never
   reassigned.
 - **Held for its Section 9.3 panel:** a row whose scope record demanded
@@ -1584,29 +1829,23 @@ adopted in 1.0.0".
   closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
   closed), the clause (e) diagnostic and its non-zero exit on a refused
   local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
-  disclosure, so they carry no deviation text. Each conformance gap still
-  open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  disclosure, and PR #6818 (landed) made a frozen install compare a
+  parent-pinned same-repository child's locked commit with its parent's
+  (clause (e)(2)), so they carry no deviation text. Each conformance gap
+  still open at the cut is listed as: "APM does not yet meet req-mf-016 as
   amended by 0.1.93:" followed by the open items among these:
-  - a frozen install does not compare a parent-pinned same-repository
-    child's locked commit with its parent's (clause (e)(2)), until PR
-    #6818 lands.
+  - a frozen install does not recompute a local entry's anchor from its
+    `local_path` and the source directory of its `declaring_parent` (or the
+    root manifest directory when that field is absent), or fail closed,
+    naming the entry, when the anchor cannot be recomputed or differs from
+    the recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in
+    #7048.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
   followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
-    (e)(3));
-  - frozen anchor recompute (clause (h)).
-
-req-mf-030 (0.1.89) is partial for a different reason: APM falls short of
-the amendment's own text rather than shipping ahead of it. If 0.1.89 is
-adopted before #6885 lands, the conformance statement carries this
-deviation text: "APM does not meet req-mf-030 clause (e) for compile
-output: under an empty team (`targets: []`), `apm compile --local-only`
-for a harness the developer selects writes `CLAUDE.md` or `AGENTS.md` to a
-path version control can stage." The strict known failure
-`tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable`
-pins the gap until the fix (#6885) lands.
+    (e)(3)).
 
 OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
 req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
@@ -1617,24 +1856,24 @@ dropped, and the row carries no deviation.
 
 Dispositions assume every amendment listed in a row is adopted at the
 cut. If one is withdrawn, the editor recomputes that row as if the
-amendment did not exist. In the "Amendments after the freeze" column,
-"pending registry entry (PR #N)" means the amendment's row and text land
-with that PR, which flips the cell to the plain number. It is a
-qualifier, not a disposition.
+amendment did not exist. Every "pending registry entry" qualifier in the "Amendments after the
+freeze" column resolved at the cut; the cells carry the plain amendment
+number.
 
-Seed totals:
+Final totals:
 
 | Disposition | Rows |
 |---|---:|
-| carried unchanged | 131 |
+| carried unchanged | 121 |
 | to settle | 0 |
-| revised | 13 |
+| revised | 19 |
 | revised; to settle | 0 |
-| carried; verdict note | 5 |
+| carried; verdict note | 4 |
 | held for its Section 9.3 panel | 0 |
+| revised at the cut | 5 |
 | experimental appendix | 4 |
-| new | 4 |
-| Total | 157 |
+| new | 5 |
+| Total | 158 |
 
 | Requirement | Keyword | Section | Class | Amendments after the freeze | v0.1 PROPOSED rows naming it | Disposition in the cut |
 |---|---|---|---|---|---|---|
@@ -1675,7 +1914,7 @@ Seed totals:
 | [req-lk-003](/apm/specs/openapm-v01/#req-lk-003) | MUST | 5.2 | consumer | - | 0.1.81 (adopted) | carried unchanged |
 | [req-lk-004](/apm/specs/openapm-v01/#req-lk-004) | MUST | 5.4 | consumer | - | 0.1.68 (adopted; its bare-hex tolerance is a deprecation, removable at 2.0) | carried unchanged |
 | [req-lk-005](/apm/specs/openapm-v01/#req-lk-005) | MUST | 5.5 | consumer | - | - | carried unchanged |
-| [req-lk-006](/apm/specs/openapm-v01/#req-lk-006) | MUST | 5.5 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | carried unchanged |
+| [req-lk-006](/apm/specs/openapm-v01/#req-lk-006) | MUST | 5.5 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | revised at the cut |
 | [req-lk-007](/apm/specs/openapm-v01/#req-lk-007) | SHOULD | 5.5 | consumer | - | - | carried unchanged |
 | [req-lk-008](/apm/specs/openapm-v01/#req-lk-008) | MUST | 5.6 | consumer | - | - | carried unchanged |
 | [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) | MUST | 5.6 | consumer | 0.1.101: revised MUST, multi-chain replay | - | revised |
@@ -1685,22 +1924,22 @@ Seed totals:
 | [req-lk-013](/apm/specs/openapm-v01/#req-lk-013) | MUST | 5.2 | consumer | - | - | carried unchanged |
 | [req-lk-014](/apm/specs/openapm-v01/#req-lk-014) | MUST | 5.2 | consumer | - | - | carried unchanged |
 | [req-lk-015](/apm/specs/openapm-v01/#req-lk-015) | MUST | 5.6.4 | consumer | - | - | carried unchanged |
-| [req-lk-016](/apm/specs/openapm-v01/#req-lk-016) | MUST | 5.2 | consumer | - | 0.1.68 (adopted; its bare-hex tolerance is a deprecation, removable at 2.0), 0.1.77 (adopted) | carried unchanged |
+| [req-lk-016](/apm/specs/openapm-v01/#req-lk-016) | MUST | 5.2 | consumer | - | 0.1.68 (adopted; its bare-hex tolerance is a deprecation, removable at 2.0), 0.1.77 (adopted) | revised at the cut |
 | [req-lk-017](/apm/specs/openapm-v01/#req-lk-017) | MUST | 5.2 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | carried unchanged |
-| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) | SHOULD | 5.5 | consumer | - | - | carried unchanged |
+| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) | SHOULD | 5.5 | consumer | - | - | revised at the cut |
 | [req-lk-019](/apm/specs/openapm-v01/#req-lk-019) | MUST | 5.2 | consumer | - | - | carried unchanged |
-| [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) | MUST | 5.2 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | - | revised |
-| [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) | MUST | 5.2 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | - | revised |
+| [req-lk-020](/apm/specs/openapm-v01/#req-lk-020) | MUST | 5.2 | consumer | 0.1.89: back-reference | - | revised |
+| [req-lk-021](/apm/specs/openapm-v01/#req-lk-021) | MUST | 5.2 | consumer | 0.1.89: back-reference | - | revised |
 | [req-lk-022](/apm/specs/openapm-v01/#req-lk-022) | MUST | 5.2 | consumer | - | - | carried unchanged |
 | [req-lk-023](/apm/specs/openapm-v01/#req-lk-023) | MUST | 5.2.1 | consumer | - | 0.1.52 (adopted) | carried unchanged |
 | [req-lk-024](/apm/specs/openapm-v01/#req-lk-024) | MUST | 5.2 | consumer | - | 0.1.77 (adopted), 0.1.84 (adopted) | carried unchanged |
 | [req-lk-025](/apm/specs/openapm-v01/#req-lk-025) | MUST | 5.2 | consumer | - | 0.1.83 (adopted) | carried unchanged |
-| [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) | MUST | 6.1 | governance | 0.1.95 pending registry entry (PR #6659): revised | 0.1.55 (adopted), 0.1.85 (adopted) | revised |
+| [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) | MUST | 6.1 | governance | 0.1.95: revised | 0.1.55 (adopted), 0.1.85 (adopted) | revised |
 | [req-pl-002](/apm/specs/openapm-v01/#req-pl-002) | MUST | 6.2 | governance | - | - | carried unchanged |
 | [req-pl-003](/apm/specs/openapm-v01/#req-pl-003) | MUST | 6.4 | governance | - | - | carried unchanged |
 | [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) | MUST | 6.4 | governance | - | - | carried unchanged |
-| [req-pl-005](/apm/specs/openapm-v01/#req-pl-005) | MUST | 6.5 | governance | - | - | carried unchanged |
-| [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) | MUST | 6.4 | governance | - | - | carried unchanged |
+| [req-pl-005](/apm/specs/openapm-v01/#req-pl-005) | MUST | 6.5 | governance | 1.0.0 cut (review fold: empty security lists) | - | revised at the cut |
+| [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) | MUST | 6.4 | governance | 0.1.108: revised, `unmanaged_files.exclude` row | - | revised |
 | [req-pl-007](/apm/specs/openapm-v01/#req-pl-007) | MUST | 6.3.1 | governance | - | - | carried unchanged |
 | [req-pl-008](/apm/specs/openapm-v01/#req-pl-008) | MUST | 6.3.1 | governance | - | - | carried unchanged |
 | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | MUST | 6.6 | governance | 0.1.92 (revised) | - | revised |
@@ -1709,15 +1948,15 @@ Seed totals:
 | [req-pl-012](/apm/specs/openapm-v01/#req-pl-012) | MUST | 6.1.1 | governance | - | - | carried unchanged |
 | [req-pl-013](/apm/specs/openapm-v01/#req-pl-013) | MUST | 6.8 | governance | - | - | carried unchanged |
 | [req-pl-014](/apm/specs/openapm-v01/#req-pl-014) | MUST | 6.8 | governance | - | - | carried unchanged |
-| [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) | MUST | 6.3.5 | governance | - | - | carried unchanged |
+| [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) | MUST | 6.3.5 | governance | 0.1.108: revised, clauses (a) and (c) | - | revised |
 | [req-pl-016](/apm/specs/openapm-v01/#req-pl-016) | MUST | 6.8 | governance | - | - | carried unchanged |
 | [req-pl-017](/apm/specs/openapm-v01/#req-pl-017) | MUST | 6.8 | governance | - | - | carried unchanged |
-| [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) | MUST | 6.3.1 | governance | - | 0.1.59 (adopted), 0.1.67 (adopted), 0.1.82 (adopted) | carried unchanged |
+| [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) | MUST | 6.3.1 | governance | 0.1.107: revised, clause (a) | 0.1.59 (adopted), 0.1.67 (adopted), 0.1.82 (adopted) | revised |
 | [req-pl-019](/apm/specs/openapm-v01/#req-pl-019) | MUST | 6.8.1 | governance | - | 0.1.42 (adopted) | carried unchanged |
 | [req-pl-020](/apm/specs/openapm-v01/#req-pl-020) | MUST | 6.8.1 | governance | - | 0.1.42 (adopted) | carried unchanged |
 | [req-pl-021](/apm/specs/openapm-v01/#req-pl-021) | MUST | 6.1 | governance | - | 0.1.55 (adopted), 0.1.85 (adopted) | carried unchanged |
-| [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | - | 0.1.85 (adopted) | carried unchanged |
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised MUST, clauses 1 and 2; Cycles evidence (PR #6803): an earlier-pass-only cycle does not refuse, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_the_cross_required_ab_graph_installs_a_consistent_pair[a-first]`; a cycle in a losing duplicate's subtree refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install`; self-edge seed `@example(world=_AB)` of `tests/unit/deps/test_range_restart_differential.py::test_the_resolver_matches_the_adopted_restart_text`; a cycle among root-declared identities refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_among_root_declared_identities_refuses_the_install`. Literal-only evidence: agreeing literals on one untagged commit install, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_only_diamond_on_one_untagged_commit_installs`; on one non-semver tag, with no tag listing, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_identical_requirements_need_no_remote_check`; different commits fail closed, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_conflicting_commit_requirements_fail_with_both_chains` | - | revised |
+| [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | 0.1.108: clarified, clause (a) | 0.1.85 (adopted) | revised |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised MUST, clauses 1 and 2; Cycles evidence (PR #6803): an earlier-pass-only cycle does not refuse, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_the_cross_required_ab_graph_installs_a_consistent_pair[a-first]`; a cycle only in a losing duplicate's subtree does not refuse, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_only_in_a_losing_duplicate_no_longer_refuses` (PR #6908); a cycle in the selected graph refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_in_the_selected_graph_refuses` (PR #6908); self-edge seed `@example(world=_AB)` of `tests/unit/deps/test_range_restart_differential.py::test_the_resolver_matches_the_adopted_restart_text`; a cycle among root-declared identities refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_among_root_declared_identities_refuses_the_install`. Literal-only evidence: agreeing literals on one untagged commit install, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_only_diamond_on_one_untagged_commit_installs`; on one non-semver tag, with no tag listing, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_identical_requirements_need_no_remote_check`; different commits fail closed, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_conflicting_commit_requirements_fail_with_both_chains` | - | revised |
 | [req-rs-002](/apm/specs/openapm-v01/#req-rs-002) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-003](/apm/specs/openapm-v01/#req-rs-003) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | 0.1.101: revised MUST, multi-chain replay | 0.1.79 (adopted) | revised |
@@ -1731,7 +1970,7 @@ Seed totals:
 | [req-rs-012](/apm/specs/openapm-v01/#req-rs-012) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-013](/apm/specs/openapm-v01/#req-rs-013) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-014](/apm/specs/openapm-v01/#req-rs-014) | MUST | 7.3.1 | consumer | - | - | carried unchanged |
-| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | MUST | 7.5 | consumer | - | 0.1.79 (adopted; PARTIAL in rc.2: an explicit proxy route is exempt from reachability verification, decided on #5021 and documented by #6057; the 1.0.0 final text states it) | carried; verdict note |
+| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | MUST | 7.5 | consumer | - | 0.1.79 (adopted; PARTIAL in rc.2: an explicit proxy route is exempt from reachability verification, decided on #5021 and documented by #6057; the 1.0.0 final text states it) | revised at the cut |
 | [req-rs-016](/apm/specs/openapm-v01/#req-rs-016) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-017](/apm/specs/openapm-v01/#req-rs-017) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-018](/apm/specs/openapm-v01/#req-rs-018) | MUST | 7.4.1 | consumer | - | 0.1.60 (adopted) | carried unchanged |
@@ -1740,17 +1979,17 @@ Seed totals:
 | [req-pr-003](/apm/specs/openapm-v01/#req-pr-003) | MUST | 8.3 | consumer | - | - | carried unchanged |
 | [req-pr-004](/apm/specs/openapm-v01/#req-pr-004) | MUST | 7.8 | producer | - | - | carried unchanged |
 | [req-pr-005](/apm/specs/openapm-v01/#req-pr-005) | SHOULD | 7.8 | producer | - | - | carried unchanged |
-| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 pending registry entry (PR #6608): revised | 0.1.45 (adopted) | revised |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94: revised; 0.1.103 (adopted, PR #6616): revised | 0.1.45 (adopted) | revised |
 | [req-tg-002](/apm/specs/openapm-v01/#req-tg-002) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-003](/apm/specs/openapm-v01/#req-tg-003) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-004](/apm/specs/openapm-v01/#req-tg-004) | MUST | 4.2.1 | consumer | - | - | carried unchanged |
 | [req-tg-005](/apm/specs/openapm-v01/#req-tg-005) | MUST | 8.5 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | carried unchanged |
 | [req-tg-006](/apm/specs/openapm-v01/#req-tg-006) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-007](/apm/specs/openapm-v01/#req-tg-007) | MUST | 8.5 | consumer | - | - | carried unchanged |
-| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised; 0.1.99 (deprecation; text change no earlier than 2.0.0 and not before the later of 2027-02-17 and 90 days after 1.0.0, none in 1.0.0) | - | revised |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89: revised; 0.1.99 (deprecation; text change no earlier than 2.0.0 and not before the later of 2027-02-17 and 90 days after 1.0.0, none in 1.0.0) | - | revised |
 | [req-tg-009](/apm/specs/openapm-v01/#req-tg-009) | MUST | 8.5.1 | consumer | - | - | carried unchanged |
 | [req-tg-010](/apm/specs/openapm-v01/#req-tg-010) | MUST | 8.5.4 | consumer | - | - | carried unchanged |
-| [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference (reconciliation, PR #6805) | - | revised |
+| [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | 0.1.89: back-reference (reconciliation, PR #6805) | - | revised |
 | [req-tg-012](/apm/specs/openapm-v01/#req-tg-012) | MUST | 8.5.6 | consumer | - | - | carried unchanged |
 | [req-tg-013](/apm/specs/openapm-v01/#req-tg-013) | MUST | 8.5.7 | consumer | - | 0.1.74 (adopted) | carried unchanged |
 | [req-tg-014](/apm/specs/openapm-v01/#req-tg-014) | MUST | 8.5.8 | consumer | - | - | carried unchanged |
@@ -1759,7 +1998,7 @@ Seed totals:
 | [req-tg-017](/apm/specs/openapm-v01/#req-tg-017) | MUST | 8.5.9 | consumer | - | 0.1.44 (adopted) | carried unchanged |
 | [req-tg-018](/apm/specs/openapm-v01/#req-tg-018) | MUST | 8.5.10 | consumer | - | 0.1.58 (adopted) | carried unchanged |
 | [req-na-001](/apm/specs/openapm-v01/#req-na-001) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
-| [req-na-002](/apm/specs/openapm-v01/#req-na-002) | MUST | 8.5.11 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference | 0.1.66 (adopted), 0.1.74 (adopted) | revised |
+| [req-na-002](/apm/specs/openapm-v01/#req-na-002) | MUST | 8.5.11 | consumer | 0.1.89: back-reference | 0.1.66 (adopted), 0.1.74 (adopted) | revised |
 | [req-na-003](/apm/specs/openapm-v01/#req-na-003) | MUST | 8.5.11 | consumer | - | - | carried unchanged |
 | [req-na-004](/apm/specs/openapm-v01/#req-na-004) | MUST | 8.5.11 | consumer | - | 0.1.66 (adopted), 0.1.74 (adopted) | carried unchanged |
 | [req-na-005](/apm/specs/openapm-v01/#req-na-005) | MUST | 8.5.11 | consumer | - | 0.1.66 (adopted), 0.1.74 (adopted) | carried unchanged |
@@ -1769,9 +2008,9 @@ Seed totals:
 | [req-pr-007](/apm/specs/openapm-v01/#req-pr-007) | MUST | 8.1 | consumer | - | - | carried unchanged |
 | [req-pr-008](/apm/specs/openapm-v01/#req-pr-008) | MUST | 8.3.1 | consumer | - | 0.1.53 (adopted) | carried unchanged |
 | [req-sc-001](/apm/specs/openapm-v01/#req-sc-001) | MUST | 10.4 | consumer | - | - | carried unchanged |
-| [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) | MUST | 10.9 | consumer | - | - | carried unchanged |
+| [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) | MUST | 10.9 | consumer | 0.1.104: revised | 0.1.104 (adopted) | revised |
 | [req-sc-003](/apm/specs/openapm-v01/#req-sc-003) | MUST | 10.3 | consumer | - | - | carried unchanged |
-| [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) | MUST | 10.5 | consumer | - | - | carried unchanged |
+| [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) | MUST | 10.5 | consumer | 0.1.104: revised, clause (d) | 0.1.104 (adopted) | revised |
 | [req-sc-005](/apm/specs/openapm-v01/#req-sc-005) | MUST | 10.3 | consumer | - | - | carried unchanged |
 | [req-sc-006](/apm/specs/openapm-v01/#req-sc-006) | MUST | 4.2.3 | consumer | - | - | carried unchanged |
 | [req-sc-007](/apm/specs/openapm-v01/#req-sc-007) | MUST | 10.3 | consumer | - | - | carried unchanged |
@@ -1791,7 +2030,8 @@ Seed totals:
 | [req-rpl-002](/apm/specs/openapm-v01/#req-rpl-002) | MUST | 4.8.1 | consumer | - | 0.1.54 (experimental appendix), 0.1.67 (adopted) | experimental appendix |
 | [req-rpl-003](/apm/specs/openapm-v01/#req-rpl-003) | MUST | 4.8.1 | consumer | - | 0.1.54 (experimental appendix) | experimental appendix |
 | [req-rpl-004](/apm/specs/openapm-v01/#req-rpl-004) | MUST | 4.8.1 | consumer | - | 0.1.54 (experimental appendix) | experimental appendix |
-| req-mf-030 (new) | MUST | 4.2.1 | consumer | 0.1.89 pending registry entry (PR #6613): new | - | new |
+| [req-mf-030](/apm/specs/openapm-v100/#req-mf-030) (new) | MUST | 4.2.1 | consumer | 0.1.89: new; 0.1.105: one sentence appended | - | new |
+| [req-tg-019](/apm/specs/openapm-v100/#req-tg-019) (new) | MUST | 8.4 | consumer | 0.1.94: new | - | new |
 | [req-sid-001](#req-sid-001) (new) | MUST | 9.6 | consumer, governance | 0.1.100: new | - | new |
 | [req-sid-002](#req-sid-002) (new) | MUST | 9.6 | consumer, governance | 0.1.100: new | - | new |
 | [req-sid-003](#req-sid-003) (new) | SHOULD | 9.6 | consumer, governance | 0.1.100: new | - | new |
@@ -2155,12 +2395,10 @@ awaiting merge, or open. The last column says whether the row holds the
 | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
 | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
 | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; final-cut fallback deviation text in its 0.1.94 entry (218bc4cb) | Open | y until #6613 lands with the fallback text (text needed) |
-| req-mf-030 (new, 0.1.89) | Fix #6885: clause (e) is unmet for compile output, since under `targets: []` `apm compile --local-only --target claude` writes a stageable `CLAUDE.md`, and `AGENTS.md` has the same gap; pinned by the strict known failure `tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable` (PR #6613) | Open; milestone pending the maintainer's call (1.0.x recommended) | n once its deviation text (under "Final-cut deviation texts") is carried; y only if the maintainer puts #6885 in 1.0.0 |
+| req-mf-030 (new, 0.1.89) | Fix #6885 (PR #6761): under `targets: []`, `apm compile --local-only` for a harness the developer selects no longer writes `CLAUDE.md` or `AGENTS.md` to a path version control can stage, so clause (e) is met for compile output; the former strict known failure `tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable` is a passing cell | Lands in 1.0.0 | n |
 | [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n (a SHOULD, outside the no-unexplained-partial rule) |
 
-Every MUST row now has a fix or a deviation-text PR. req-mf-030's fix
-#6885 has no milestone yet, and its deviation text is stated under
-"Final-cut deviation texts" above. "Approved,
+Every MUST row now has a fix or a deviation-text PR. "Approved,
 awaiting merge" means review is complete; "landed" means the change is
 on main.
 
@@ -2177,7 +2415,68 @@ folded in from PR #6759, which closes unmerged):
 |--------|-------|-------|--------------------------|--------|
 | 0.1.48 | #3223 | Substantive, not behavior-neutral (Section 9.2): structural validator outcomes change; prose requirement text unchanged | [req-mf-011](/apm/specs/openapm-v01/#req-mf-011), [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) (validator outcomes only) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text folded from PR #6759) |
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text PR #4660; record https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821) |
-| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text PR #6799; record https://github.com/microsoft/apm/issues/6797#issuecomment-7781387133) |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place; its Cycles rule revised after adoption, #6891, PR #6908); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text PR #6799; record https://github.com/microsoft/apm/issues/6797#issuecomment-7781387133) |
 
 Each amendment's Appendix D row cites the same decision in place of a
 panel approval.
+
+### 0.1.108: unmanaged-file exclusions never suppress an ancestor layer's finding (#7084)
+
+Amendment for issue #7084 (scope record
+https://github.com/microsoft/apm/issues/7084#issuecomment-7845466003; maintainer
+decision, option B). Status: adopted for OpenAPM 1.0.0 final, before the tag.
+Review panels are not run before 1.0, so no Section 9.3 panel or public comment
+period was held for it. OpenAPM v0.1 keeps its bytes; the OpenAPM 1.0.0 cut
+carries this text. Class: substantive, not behavior-neutral (Section 9.2): it
+changes a specified evaluation. A child or explicit policy's
+`unmanaged_files.exclude` entries no longer suppress an ancestor layer's
+unmanaged-file finding; an ancestor's own exclusions still suppress, and a
+single-layer policy is unchanged. No requirement ID, keyword or statement
+count changes.
+
+Registry row:
+
+| Number | Issue | Class | Requirement IDs affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 0.1.108 | #7084 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) (`unmanaged_files.exclude` row), [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) (clauses (a) and (c) revised in place), [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) (clause (a) clarified); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
+
+**Section 6.4, [req-pl-006](/apm/specs/openapm-v01/#req-pl-006)**, the `unmanaged_files.exclude` row reads, at the cut:
+
+| Field family                          | Merge rule |
+|---------------------------------------|------------|
+| `unmanaged_files.exclude`             | Union, deduplicated (byte-exact on each pattern's UTF-8 string), parent order preserved (additive: a child adds exclusions and cannot clear a parent's; `null` and `[]` both preserve the parent list). The union does not relax an ancestor: [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clause (c) also evaluates every layer the policy extends under that layer's own effective unmanaged policy, so a child's exclusions never suppress an ancestor's finding. |
+
+**Section 6.3.5, [req-pl-015](/apm/specs/openapm-v01/#req-pl-015)**, clause (a) reads, at the cut:
+
+(a) It MUST surface every file under a managed primitive target
+directory that is neither recorded in `apm.lock.yaml` nor excluded
+under clause (c).
+
+Clause (c) reads, at the cut:
+
+(c) Each layer of the policy chain, from the root policy to the
+effective policy, is evaluated under its own effective unmanaged
+policy: its `unmanaged_files.action` escalated stricter-wins over
+itself and every layer it extends, and its `unmanaged_files.directories`
+and `unmanaged_files.exclude` each the union over itself and every
+layer it extends ([Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules)). An
+explicit policy source ([req-pl-022](/apm/specs/openapm-v01/#req-pl-022)) is a layer that
+extends the discovered effective policy. A path matched by a layer's
+effective exclusions MUST NOT be surfaced for that layer, even when it
+also matches a deny pattern. A path is excluded only when every layer
+whose effective action is not `ignore` and whose effective directories
+cover it excludes it; otherwise it MUST be surfaced, and its result is
+the most severe effective action among the layers that surface it. For
+a policy with a single layer this is the evaluation of its own
+`unmanaged_files` block.
+
+and its closing paragraph's "remains governed by `unmanaged_files.action`
+per the merge table in Section 6.4" reads "audit result remains governed by the effective `unmanaged_files.action` of the layers that surface it, per clause (c) and [Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules), so req-pl-015 is not an enforcement claim."
+
+**Section 6.1, [req-pl-022](/apm/specs/openapm-v01/#req-pl-022)** clause (a) reads "...can add constraints but never relax, remove, or replace a discovered one (its `unmanaged_files.exclude` entries never suppress a discovered layer's unmanaged finding, per [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clause (c));".
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.108 | 2026-12-18 | Amendment for issue #7084 (maintainer decision, option B). Revised the [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) `unmanaged_files.exclude` merge row and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clauses (a) and (c) (Section 6.3.5, governance MUST) in place, and clarified [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) clause (a): every layer of the policy chain, an explicit policy source included, is also evaluated under its own effective unmanaged policy (action stricter-wins, directories and exclusions unioned over itself and the layers it extends); a path is excluded only when every covering layer with a non-`ignore` action excludes it, and its result is the most severe action among the layers that surface it. A child's exclusions never suppress an ancestor's finding; a single-layer policy is unchanged. Adopted into OpenAPM 1.0.0 on 2026-12-18 (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |

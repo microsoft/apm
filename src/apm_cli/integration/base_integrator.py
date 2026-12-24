@@ -7,6 +7,7 @@ import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
@@ -15,16 +16,17 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.compilation.link_resolver import UnifiedLinkResolver
 from apm_cli.core.deployment_state import MaterializationResult
 from apm_cli.core.remediation import LOCAL_FILE_UNMANAGED
-from apm_cli.core.scope import is_user_scope_source_root
+from apm_cli.core.scope import is_user_scope_source_root, links_at_user_scope
 from apm_cli.integration import write_seam
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-from apm_cli.utils.console import _rich_warning
+from apm_cli.utils.console import _rich_info, _rich_warning
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     escapes_through_user_link,
     has_symlink_component,
+    logical_home_path,
 )
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
@@ -33,6 +35,10 @@ from apm_cli.utils.sealed_files import member_digest
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
     from apm_cli.integration.cleanup import DeploymentEvidence
+
+
+# The survivor rebuild in scope (BaseIntegrator.survivor_ownership), else None.
+_SURVIVOR_OWNS: ContextVar[Callable[[str], bool] | None] = ContextVar("survivor_owns", default=None)
 
 
 def discover_primitives(*args: Any, **kwargs: Any) -> Any:
@@ -104,9 +110,32 @@ def _managed_absolute_target_root(
                 hooks_file = resolved_root / Path(target_profile.hooks_config_display).name
                 if resolved == hooks_file.resolve():
                     return resolved_root
+            if _within_relocated_hook_scripts(resolved, target_profile, deploy_root):
+                return resolved_root
     except (ValueError, OSError):
         return None
     return None
+
+
+def _within_relocated_hook_scripts(resolved: Path, target: Any, deploy_root: Path) -> bool:
+    """Whether *resolved* lies under the hook scripts folder install -g deploys to a
+    relocated user root (``CODEX_HOME`` outside HOME, #7545).
+
+    Install contains a relocated target's hook bundle by
+    :func:`~apm_cli.integration.hook_bundle.hook_containment_root` and copies scripts
+    below :func:`~apm_cli.integration.hook_command_paths.hook_scripts_parent`; a target
+    whose hooks mapping has no subdir (Codex) is otherwise never contained.
+    """
+    from apm_cli.integration.hook_bundle import hook_containment_root
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    if hook_containment_root(target, Path()) != deploy_root:
+        return False
+    scripts = Path(hook_scripts_parent(target.name, str(deploy_root))).resolve()
+    try:
+        return ensure_path_within(resolved, scripts) != scripts
+    except PathTraversalError:
+        return False
 
 
 class _SymlinkRaceError(OSError):
@@ -207,24 +236,30 @@ def untrusted_baseline_message(
     )
 
 
-def kept_edit_message(entry: str, *, user_scope: bool, proven_edit: bool) -> str:
+def kept_edit_message(
+    entry: str, *, user_scope: bool, proven_edit: bool, command: str | None = None
+) -> str:
     """Name a managed file install kept, and the runnable way past it.
 
     *proven_edit* means the file differs from the bytes APM recorded deploying;
     otherwise no receipt or locked render proves APM wrote it (#4360).
+    *command* is the install that restores this file when a plain one would
+    not (a copy in a target or layout outside this run, #6979).
     """
     from apm_cli.core import remediation
 
     # Restore, or keep the edit by exporting it; never a --force overwrite,
     # which would also deploy despite critical security findings (RA-008).
+    restore = remediation.KEPT_FILE_RESTORE.with_command(
+        command or ("apm install -g" if user_scope else remediation.KEPT_FILE_RESTORE.command)
+    )
     if user_scope:
         # export-patch reads the project lock only; user scope can only restore.
-        restore = remediation.KEPT_FILE_RESTORE.with_command("apm install -g")
         return remediation.kept_file_message(entry, _kept_reason(proven_edit), restore)
     return remediation.kept_file_message(
         entry,
         _kept_reason(proven_edit),
-        remediation.KEPT_FILE_RESTORE,
+        restore,
         remediation.LOCAL_EDITS_EXPORT,
     )
 
@@ -275,6 +310,21 @@ def _matches_sealed(target: Path, source: Path) -> bool:
         return target.is_file() and target.read_bytes() == verified_bytes(source)
     except OSError:
         return False
+
+
+def _user_link_row(target_path: Path) -> str | None:
+    """The lock row of an existing *target_path* reached through a followed -g user link.
+
+    The collision key resolves the link (``dots/claude/agents/x.md``, or an absolute
+    path for a link outside HOME) while the row keeps the user's spelling below the
+    user-scope deploy root (``.claude/agents/x.md``, #5578). Asking the row's own owner
+    means APM's file is never judged the user's and then cleaned as stale (#7410 R2).
+    ``None`` without such a link.
+    """
+    from apm_cli.core.scope import InstallScope, get_deploy_root
+    from apm_cli.install.deployed_paths import user_link_relpath
+
+    return user_link_relpath(target_path, get_deploy_root(InstallScope.USER))
 
 
 class _AnchoredKeys:
@@ -389,9 +439,15 @@ class BaseIntegrator:
                 or not). Integrators never write through a linked
                 destination, regardless of ``force`` or ownership.
         """
-        if target_path.is_symlink():
-            raise PathTraversalError(
-                f"Refusing deployment through a symlinked destination: {rel_path}. "
+        verdict = BaseIntegrator.collision_verdict(target_path, rel_path, managed_files, force)
+        if verdict == "refuse":
+            # Name the link itself, absolute, and where it points: the user replaces the link.
+            link = os.path.abspath(target_path)
+            pointed = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
+            from apm_cli.utils.path_security import LinkedDestinationError
+
+            raise LinkedDestinationError(
+                f"Refusing deployment through a symlinked destination: {link} -> {pointed}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )
         from apm_cli.core.deployment_personal import (
@@ -411,24 +467,48 @@ class BaseIntegrator:
                 unexcludable
             )
             return True
-        if managed_files is None:
-            managed_files = set()
-        # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
-        managed = rel_key in managed_files
+        managed = rel_key in (managed_files or set()) or BaseIntegrator.survivor_owns(rel_key)
         exclude_before_write([(rel_key, target_path)])  # excluded before written (FPpIu)
         if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
             return True
-        if not target_path.exists():
-            return False
-        if managed:
-            return False
-        if force:
-            from apm_cli.core.deployment_personal import personal_force_replaced
+        if verdict == "write":
+            if force and not managed and target_path.exists():
+                from apm_cli.core.deployment_personal import personal_force_replaced
 
-            if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
-                diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(replaced)
+                if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
+                    diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(
+                        replaced
+                    )
             return False
+        if diagnostics is not None:
+            diagnostics.skip(rel_path)
+        else:
+            _rich_warning(
+                f"Skipping {rel_path} -- local file exists (not managed by APM). "
+                f"{LOCAL_FILE_UNMANAGED.sentence()}"
+            )
+        return True
+
+    @staticmethod
+    def collision_verdict(
+        target_path: Path, rel_path: str, managed_files: set[str] | None, force: bool
+    ) -> str:
+        """The one collision decision: ``"refuse"``, ``"skip"`` or ``"write"``.
+
+        Pure (path metadata only), so a preview asks the very predicate the writers
+        act on (#6927 Fkvwl). A linked destination is refused; an existing file no
+        managed key (or managed case/normalization alias) names is the user's and is
+        skipped unless *force*.
+        """
+        if target_path.is_symlink():
+            return "refuse"
+        managed_files = set() if managed_files is None else managed_files
+        rel_key = rel_path.replace("\\", "/")
+        if not target_path.exists() or rel_key in managed_files or force:
+            return "write"
+        if BaseIntegrator.survivor_owns(rel_key) or _user_link_row(target_path) in managed_files:
+            return "write"
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
         anchor = rel_key[: len(PurePath(rel_key).anchor)]
@@ -444,20 +524,9 @@ class BaseIntegrator:
             alias = stored_alias(target_path.parents[len(rel_parts) - 1], rel_key, managed_files)
         else:
             alias = None
-        if alias is not None:
-            # A managed file renamed upstream only by case/normalization is
-            # still APM-owned on case-insensitive filesystems: its stored
-            # spelling is the managed key (set lookups, no inventory scan).
-            return False
-
-        if diagnostics is not None:
-            diagnostics.skip(rel_path)
-        else:
-            _rich_warning(
-                f"Skipping {rel_path} -- local file exists (not managed by APM). "
-                f"{LOCAL_FILE_UNMANAGED.sentence()}"
-            )
-        return True
+        # A managed file renamed upstream only by case/normalization is still
+        # APM-owned on case-insensitive filesystems (set lookups, no inventory scan).
+        return "write" if alias is not None else "skip"
 
     @staticmethod
     def keeps_tracked(
@@ -535,6 +604,43 @@ class BaseIntegrator:
             )
             write_seam.mkdir(root, parents=True, exist_ok=True)
             yield root, is_primary, root_targets[resolved]
+
+    @staticmethod
+    @contextmanager
+    def survivor_ownership(lockfile, dep_key: str, deploy_root: Path) -> Iterator[None]:
+        """Scope one survivor's rebuild (uninstall, prune) so its own files are its own.
+
+        Removing one package keeps a survivor's files (a gated hook, a canvas); the
+        rebuild then meets them on disk. Judged with no managed set, each was reported
+        as a local file not managed by APM, with a hint to move it aside. Inside this
+        scope a collision consults :meth:`survivor_owns`, which hashes only that path:
+        it is the survivor's when its bytes match the lock's recorded hash, so an edited
+        file stays the user's and is never overwritten. No collision, no hashing.
+        """
+        locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+        recorded = dict(getattr(locked, "deployed_file_hashes", None) or {})
+        verdicts: dict[str, bool] = {}
+
+        def owns(rel_key: str) -> bool:
+            if rel_key not in verdicts:
+                from apm_cli.install.phases.lockfile import compute_deployed_hashes
+
+                digest = recorded.get(rel_key)
+                current = compute_deployed_hashes([rel_key], deploy_root) if digest else {}
+                verdicts[rel_key] = digest is not None and current.get(rel_key) == digest
+            return verdicts[rel_key]
+
+        token = _SURVIVOR_OWNS.set(owns if recorded else None)
+        try:
+            yield
+        finally:
+            _SURVIVOR_OWNS.reset(token)
+
+    @staticmethod
+    def survivor_owns(rel_path: str) -> bool:
+        """Whether the survivor being rebuilt owns *rel_path* with its recorded bytes."""
+        owns = _SURVIVOR_OWNS.get()
+        return owns is not None and owns(rel_path.replace("\\", "/"))
 
     @staticmethod
     def normalize_managed_files(managed_files: set[str] | None) -> set[str] | None:
@@ -1016,7 +1122,7 @@ class BaseIntegrator:
         already match the file (not *contested*) loses it silently: it never reports a
         path the winner holds, so a named install never moves the recorded owner (#6693).
         """
-        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
+        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claims_message
         from apm_cli.utils.diagnostics import printable_ascii_text
 
         gate = getattr(self, "_overwrite_gate", None)
@@ -1028,15 +1134,17 @@ class BaseIntegrator:
             return False
         if not contested:
             return True
-        message = lost_claim_message(
-            printable_ascii_text(rel_path),
-            printable_ascii_text(winner),
-            printable_ascii_text(gate.owner),
-        )
+        # Group on the raw path and owner keys; sanitized text is for display only, so two
+        # owners that print alike stay two skipped packages (#7075 review).
+        path = printable_ascii_text(rel_path)
         if diagnostics is not None:
-            diagnostics.warn(message)
+            diagnostics.same_name_grouped(
+                f"same-name:{rel_path}",
+                gate.owner,
+                lambda losers: lost_claims_message(path, winner, losers),
+            )
         else:
-            _rich_warning(message)
+            _rich_info(lost_claims_message(path, winner, [gate.owner])[0])
         return True
 
     def _check_adopt_or_skip(
@@ -1089,6 +1197,9 @@ class BaseIntegrator:
             is ``True`` only when the existing file already matched the
             deployed content and has been silently adopted.
         """
+        # A file reached through a followed -g user link is claimed by the lock row's
+        # spelling, for the collision check and the overwrite evidence alike (#7597).
+        rel_path = _user_link_row(target_path) or rel_path
         identical = (
             self.is_content_identical_to_text(
                 target_path,
@@ -1335,18 +1446,33 @@ class BaseIntegrator:
             return False
         target = project_root / rel_path
         try:
+            logical_root: Path | None = None
             if has_symlink_component(project_root, target.parent):
-                return False
+                logical_root = logical_home_path(project_root, allow_home=True)
+                if logical_root is None or has_symlink_component(
+                    logical_root, (logical_root / rel_path).parent
+                ):
+                    return False
+                project_root = logical_root
+                target = project_root / rel_path
             root = resolved_project_root or resolve_path(project_root)
             containment_target = target.parent if allow_final_symlink else target
             resolved = resolve_path(containment_target)
-            if not is_within(resolved, root) and not escapes_through_user_link(
+            if is_within(resolved, root) or escapes_through_user_link(
                 containment_target, resolved, root
             ):
-                return False
+                return True
+            if logical_root is None and (
+                (logical_root := logical_home_path(project_root, allow_home=True)) is not None
+            ):
+                rebased = logical_root / rel_path
+                rebased_target = rebased.parent if allow_final_symlink else rebased
+                return not has_symlink_component(
+                    logical_root, rebased.parent
+                ) and escapes_through_user_link(rebased_target, resolved, root)
         except (ValueError, OSError):
             return False
-        return True
+        return False
 
     @staticmethod
     def resolve_deploy_path(
@@ -1582,7 +1708,8 @@ class BaseIntegrator:
             try:
                 if d.exists() and not any(d.iterdir()):
                     write_seam.rmdir(d)
-            except OSError:
+            except (OSError, PathTraversalError):
+                # An empty directory the delete policy refuses to reach stays where it is.
                 pass
 
     # ------------------------------------------------------------------
@@ -1632,6 +1759,7 @@ class BaseIntegrator:
         from apm_cli.utils.realpath import resolve_path
 
         self.link_resolver = UnifiedLinkResolver(project_root)
+        self.link_resolver.user_scope = links_at_user_scope() or self.install_user_scope()
         self._link_scope = (target, skill_pairing, skill_targets) if target is not None else None
         try:
             install_path = Path(package_info.install_path)

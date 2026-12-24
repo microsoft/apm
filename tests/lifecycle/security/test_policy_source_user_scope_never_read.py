@@ -10,6 +10,7 @@ control) is fetched, cached and enforced.
 
 from __future__ import annotations
 
+import re
 from urllib.parse import urlparse
 
 import pytest
@@ -65,6 +66,15 @@ def _output(result) -> str:
     return result.stdout + result.stderr
 
 
+def _source_host_mentions(text: str) -> list[str]:
+    """Each place *text* names SOURCE_HOST: a URL whose parsed hostname is it, or
+    the bare host as an exact token (never a substring match)."""
+    urls = [tok.strip("()[]<>'\",;") for tok in text.split() if "://" in tok]
+    hosts = [urlparse(u).hostname for u in urls]
+    tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]", text)
+    return [h for h in hosts if h == SOURCE_HOST] + [t for t in tokens if t == SOURCE_HOST]
+
+
 @pytest.mark.parametrize(("scope", "reads"), [("project", True), ("user", False)])
 def test_a_user_scope_install_never_reads_a_selected_url(
     lifecycle_world: World, scope: str, reads: bool
@@ -89,5 +99,6 @@ def test_a_user_scope_install_never_reads_a_selected_url(
         # #3703: one notice names the ignored variable, never its value (QL rule (e)).
         lines = [line for line in _output(result).splitlines() if "APM_POLICY_SOURCE" in line]
         assert [" ".join(line.split()) for line in lines] == [_NOTICE], _output(result)
-        for marker in ("deny-everything", "Policy:", url, SOURCE_HOST):
+        assert _source_host_mentions(_output(result)) == [], _output(result)
+        for marker in ("deny-everything", "Policy:"):
             assert marker not in _output(result), _output(result)

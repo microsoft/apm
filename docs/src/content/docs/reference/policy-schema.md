@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-> **Normative reference:** this page documents the v0.2 working-draft policy schema as enforced by the current CLI. The normative, ratified contract for v0.1 is defined in [OpenAPM v0.1, Section 6 (Policy)](/apm/specs/openapm-v01/) and published as JSON Schema at [`policy-v0.1.schema.json`](/apm/specs/schemas/policy-v0.1.schema.json).
+> **Contract:** this page states the `apm-policy.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 The `apm-policy.yml` schema. One file per org or repo. Loaded by `apm install`, `apm audit --ci`, `apm policy status`, and the install preflight before any package is written to disk.
 
@@ -40,7 +40,9 @@ Discovery order, in priority:
 2. `APM_POLICY_SOURCE`: a local file or `https://` URL that replaces git-remote discovery for project-scope install, update, audit and policy status. `apm audit --ci --policy <ref>` replaces it for that audit; `apm install --policy` and `apm update --policy` add a tighter policy on top of it. `apm audit --ci --policy org` replaces it with git-remote discovery and fails closed (exit 1) when discovery resolves no org policy. Without `APM_POLICY_SOURCE`, `--policy org` is plain discovery: `policy.fetch_failure_default` decides fetch failures, and `absent`, `no_git_remote` and `empty` pass through.
 3. Auto-discovery from the project's git remote -- checks the org policy repo cascade (`.github-private`, `.github`, `.apm`, `_apm`; Azure DevOps uses repository `apm-policy` in project `apm`, then falls back to legacy `_apm/_apm` only after a 404). When no candidate has a policy, the install proceeds silently; `apm policy status` reports outcome `absent` (see [output fields](../cli/policy/#output-fields)). On GitHub, if `.github-private` returned 404, the status adds a hint that the credential may lack read access, because GitHub also answers 404 for private repositories you cannot read. Offline, an unreachable earlier candidate does not hide a policy cached from a later one: a cached policy up to 7 days old is applied, and output names it as stale. An authentication error still fails closed.
 
-User scope (`-g`) resolves no org policy: it has no git remote, and it ignores `APM_POLICY_SOURCE`.
+User scope (`-g`) has no git remote and ignores `APM_POLICY_SOURCE`: `apm install`, `update` and `uninstall` with `-g` enforce the policy named by `apm config set policy-source <file|https-url>`.
+
+An administrator's machine policy file (`/etc/apm/policy.yml`; macOS `/Library/Application Support/apm/policy.yml`; Windows `%ProgramData%\apm\policy.yml`) sits beneath every policy at user and project scope; other policies only tighten it, and `required: true` in it refuses `--no-policy` and `APM_POLICY_DISABLE=1`. `apm policy status` lists each layer.
 
 The `<ref>` accepts:
 
@@ -207,7 +209,7 @@ Diagnostic shape (ASCII-only, ``[x]`` for block, ``[!]`` for warn):
 
 A range is classified as the author wrote it: `fourth/lib#^1.2.0` stays `OK` after the install selects `v1.4.0` for it, and `acme/lib#main` stays `FAIL` whatever commit it resolves to. The package name used for `{name}-v{version}` and `{name}--v{version}` tags is the final path segment of a subdirectory dependency, otherwise the repository name. An exact `name@X.Y.Z` or `@scope/name@X.Y.Z` tag (optional `v`, semver prerelease/build allowed, at most one scope segment) counts for any name, because monorepo tags often name the published package rather than the directory. `release@next`, `feature/x@1.2.3`, `name@^1.2.0` and `name@1.x` are not exact releases and still fail. The check judges declared release intent, not immutability: a tag can be moved. Replaying a committed lockfile with `apm install --frozen` installs the locked commit; [`security.integrity.require_hashes`](#integrity-and-drift-enforcement) only requires every locked entry to carry a content hash, so an update can still record a moved tag's new commit.
 
-Patterns are matched against `<owner>/<repo>` (hostless, any host) or `<host>/<owner>/<repo>` (that host only; see [Allow-list semantics](#allow-list-semantics)). Wildcards via shell-style globs, e.g. `contoso/*`.
+Patterns are matched against `<owner>/<repo>` (hostless, any host) or `<host>/<owner>/<repo>` (that host only; see [Allow-list semantics](#allow-list-semantics)). Wildcards via shell-style globs, e.g. `contoso/*`. For a package at a subpath of a repository (`<owner>/<repo>/<path>`), a `deny` pattern matches either the repository or the full path, so denying a repository denies every package in it; an `allow` pattern matches the full path only (use `<owner>/<repo>/**` to allow the packages under a repository).
 
 `require` entries are exact and name one host. A hostless entry names the default host (`GITHUB_HOST`, else `github.com`); a package on any other host (GitLab, GHES, Gitea) must be written with its host:
 
@@ -248,16 +250,18 @@ An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is r
 | Field                  | Type                  | Default | Notes                                                                          |
 |------------------------|-----------------------|---------|--------------------------------------------------------------------------------|
 | `target.allow`         | list or null          | `null`  | Allowed targets, e.g. `copilot`, `claude`. Aliases resolve (`vscode` is `copilot`); `all` allows every target. |
-| `target.enforce`       | string or null        | `null`  | If set, the target selection must include this target.                         |
+| `target.enforce`       | string or null        | `null`  | If set, the target selection must include this target. An `apm.yml` that declares `targets: []` fails it (`apm audit --ci`, and `apm install` under `enforcement: block`; remedy `apm targets add <X>`); no `targets:` key is judged as before. Personal harnesses are judged by `target.allow` only. |
 | `strategy.enforce`     | enum or null          | `null`  | `distributed` / `single-file`. Pins the compilation strategy.                  |
 | `source_attribution`   | boolean               | `false` | Require source-attribution headers in compiled outputs.                        |
+
+Under `enforcement: block`, a detected or saved [personal harness](../cli/targets/#personal-harnesses---local) that `target.allow` refuses is not deployed (one `[!]` line names it) and the team install proceeds; a harness named with `--target` or `--runtime` refuses the install.
 
 ## manifest
 
 | Field                       | Type                    | Default | Notes                                                                  |
 |-----------------------------|-------------------------|---------|------------------------------------------------------------------------|
 | `required_fields`           | list of strings         | `[]`    | Top-level keys every `apm.yml` must declare (e.g. `description`, `license`). |
-| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `--mcp` and local bundles included; `-g` resolves no org policy) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
+| `scripts`                   | enum                    | `allow` | `allow` / `deny` -- whether `scripts:` blocks are permitted. `apm install` refuses (`block`) a `scripts:` block in the manifest it installs (`--root`, `--mcp` and local bundles included) before fetching or writing anything, or warns (`warn`); `apm audit --ci` fails it too. `apm run` does not consult it. |
 | `content_types`             | object or null          | `null`  | `{allow: [...]}`. Restricts primitive content types (e.g. `skill`, `prompt`). |
 | `require_explicit_includes` | boolean                 | `false` | When `true`, manifests must declare an explicit `includes:` list rather than rely on directory globs. |
 | `require_explicit_targets`  | boolean                 | `false` | When `true`, `apm audit --ci` fails (`explicit-targets`) unless the consumer `apm.yml` declares a valid `targets:` (including an explicit empty list, the team that commits no harness files) or `target:` (list or CSV). A missing declaration or legacy `all` fails; harness marker directories, a saved `apm config` target and lockfile targets do not count. Audit-time only: `apm install` and `apm compile` still autodetect. `required_fields: [targets]` checks only that the key is present. |
@@ -395,9 +399,11 @@ closed. APM never applies the weaker subset that happened to resolve.
 
 A child can add restrictions but never remove a parent's. A child `[]` on a
 `deny` or `require` list adds nothing and does not clear the inherited
-entries. One field widens instead: `unmanaged_files.exclude` entries are
-unioned, so a child can exclude more paths from the parent's
-unmanaged-files check.
+entries. `unmanaged_files.exclude` entries are unioned into the merged rule,
+but each policy in the chain is still checked with its own exclusions: a
+child's exclusion never hides a file the parent's check flags. A file is
+reported with the strictest action among the policies that flag it. Put an
+exclusion the whole chain needs in the parent policy.
 
 | Field family                | Merge rule                                                                       |
 |-----------------------------|----------------------------------------------------------------------------------|
@@ -416,7 +422,7 @@ unmanaged-files check.
 | `mcp.require_pinned_version` | Logical OR -- once a parent enables it, child cannot relax.                     |
 | `manifest.scripts`          | Stricter wins (`deny` > `allow`).                                                |
 | `unmanaged_files.action`    | Stricter wins (`deny` > `warn` > `ignore`).                                      |
-| `unmanaged_files.exclude`   | Union, deduplicated; additive-only. `null` and `[]` both preserve the parent list; a child cannot clear an inherited `exclude`. |
+| `unmanaged_files.exclude`   | Union, deduplicated; `null` and `[]` both preserve the parent list. A child's entries never suppress a file the parent's own check flags. |
 | `security.audit.on_install` | Stricter wins (`block` > `warn` > `off`). `null` is transparent.                 |
 | `security.audit.external`   | Union, deduplicated. `null` is transparent.                                      |
 | `security.audit.scanners`   | Union of scanner names; per scanner `allow_args` is AND-merged (any ancestor `false` wins -- tightening). `null` is transparent.                  |

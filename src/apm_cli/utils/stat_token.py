@@ -66,7 +66,16 @@ def racy_window_ns(stamp: tuple[int, ...], *, host_clock: bool = False) -> int:
 def clock_is_host(path: str | os.PathLike) -> bool:
     """Whether this host's clock stamps the filesystem holding *path*: an allowlist
     of local filesystems (Linux ``statfs`` type, macOS ``MNT_LOCAL``). Anything
-    else, or any failure to tell, is False and keeps the full window."""
+    else, Windows included, or any failure to tell, is False and keeps the full window."""
+    return os.name != "nt" and filesystem_is_local(path)
+
+
+def filesystem_is_local(path: str | os.PathLike) -> bool:
+    """Whether *path*'s filesystem is this host's own, so its clock stamps it: the
+    POSIX allowlist above, or a fixed or RAM drive on Windows (never a network,
+    removable or UNC one). Any failure to tell is False."""
+    if os.name == "nt":
+        return _windows_local_drive(path)
     if sys.platform.startswith("linux"):
         offset, size, local = 0, _c_long_size(), _HOST_CLOCK_FS.__contains__
     elif sys.platform == "darwin":
@@ -87,6 +96,17 @@ def clock_is_host(path: str | os.PathLike) -> bool:
     except (AttributeError, OSError, TypeError, ValueError):
         return False
     return local(int.from_bytes(buffer.raw[offset : offset + size], sys.byteorder))
+
+
+def _windows_local_drive(path: str | os.PathLike) -> bool:
+    try:
+        import ctypes
+
+        root = os.path.splitdrive(os.path.abspath(os.fspath(path)))[0] + "\\"
+        # DRIVE_FIXED (3) or DRIVE_RAMDISK (6).
+        return ctypes.windll.kernel32.GetDriveTypeW(root) in (3, 6)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
 
 
 def _c_long_size() -> int:

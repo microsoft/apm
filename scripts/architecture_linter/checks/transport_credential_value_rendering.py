@@ -232,7 +232,7 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/core/script_executors.py",
         (
-            "return mask_known_values(text, credential_env_values(os.environ))",
+            "return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))",
             "_redact_url_credentials = redact_url_userinfo",
         ),
     ),
@@ -369,8 +369,10 @@ _HOOK_COMMAND_READERS = frozenset(
 # reader fails until it is listed here, as one or the other.
 _HOOK_DISPLAY_SITES: frozenset[tuple[str, str]] = frozenset(
     {
+        ("src/apm_cli/integration/hook_unrecorded_retire.py", "_name"),
         ("src/apm_cli/hook_contract.py", "summarize_hook_command"),
         ("src/apm_cli/integration/hook_ownership.py", "_commands_suffix"),
+        ("src/apm_cli/integration/hook_source_cleanup.py", "_name_leaf_entry"),
         ("src/apm_cli/security/trust.py", "_hook_lines"),
     }
 )
@@ -380,9 +382,10 @@ _HOOK_COMMAND_NON_DISPLAY: frozenset[tuple[str, str]] = frozenset(
         ("src/apm_cli/hook_contract.py", "_command_declarations"),
         ("src/apm_cli/hook_contract.py", "parse_hook_source"),
         ("src/apm_cli/hook_contract.py", "walk_hook_commands"),
-        ("src/apm_cli/install/hook_script_refs.py", "_every_command_field"),
+        ("src/apm_cli/install/hook_script_refs.py", "every_hook_command_field"),
         ("src/apm_cli/install/local_bundle_hook_configs.py", "set_aside_running_entries"),
         ("src/apm_cli/install/local_bundle_hook_cwd.py", "_handler_cwds"),
+        ("src/apm_cli/install/local_bundle_hook_entries.py", "bundle_script_runner.commands"),
         ("src/apm_cli/install/local_bundle_hook_entries.py", "hook_entry_commands"),
         ("src/apm_cli/install/unlocked_hook_entries.py", "_surviving_commands"),
         ("src/apm_cli/integration/hook_candidate_scope.py", "runs_another_owners_script"),

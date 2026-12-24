@@ -317,13 +317,10 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     view = prepared.current_view
     if ctx.dry_run and view is not None and ctx.logger is not None:
         from apm_cli.install.errors import policy_transitive_refusals
+        from apm_cli.policy.install_preflight import preview_transitive_refusals
 
-        # The real install stops here (refuse_policy_transitive); preview it.
-        for name in policy_transitive_refusals(view):
-            ctx.logger.warning(
-                f"Would be blocked by policy: {name} -- transitive server not in "
-                "mcp.allow (mcp.trust_transitive: false)"
-            )
+        # The real install stops here (refuse_policy_transitive); preview it as refused.
+        preview_transitive_refusals(ctx.logger, policy_transitive_refusals(view))
     ctx.preview_mcp_dependencies = tuple(prepared.dependencies)
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
@@ -463,6 +460,10 @@ def refuse_denied_install_entry(
         )
     # Two local sources on one slot refuse before the scripts gate discovers policy (#6544).
     reject_manifest_file_before_write(get_manifest_path(scope), scope)
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this scope's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(get_manifest_path(scope).parent, no_policy=no_policy)
     refuse_denied_manifest_scripts(
         get_manifest_path(scope), no_policy=no_policy, dry_run=dry_run, logger=logger
     )
@@ -690,7 +691,7 @@ def _refuse_native_mcp_collisions(
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
     from apm_cli.install.mcp.collision_preflight import refuse_projected_mcp_collisions
-    from apm_cli.install.overlay_services import service_preflight_decision
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
     from apm_cli.install.service import InstallService
 
     filters = ctx.lsp_preflight
@@ -717,7 +718,8 @@ def _refuse_native_mcp_collisions(
         user_scope=is_user_scope(ctx.scope),
         logger=ctx.logger,
         replay_claims=InstallService.frozen_disposition(ctx).withhold_lockfile_writes,
-        runtime=filters.runtime,
+        # The MCP write's own runtime filter (Copilot service_integration:104).
+        runtime=team_service_runtime(filters.runtime, ctx.target_decision, decision),
         exclude=filters.exclude,
         apm_config=lsp_target_config(ctx.apm_package),
         explicit_target=decision.value,
@@ -984,7 +986,9 @@ def _report_install_policy_checks(
     severity = "block" if policy.enforcement == "block" else "warn"
     if logger is not None:
         for check in failed:
-            emit_check_violations(logger, check, severity=severity, source=source)
+            # A refusal only a parent floor denies names that policy (#7091).
+            named = getattr(check, "rule_source", None) or source
+            emit_check_violations(logger, check, severity=severity, source=named)
     if severity == "block":
         from apm_cli.install.errors import InstallFailureAlreadyRendered
 

@@ -29,10 +29,14 @@ deploy root.  Source helpers (:func:`get_source_root`,
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import functools
 import os
+from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -117,6 +121,53 @@ class InstallScope(Enum):
 def is_user_scope(scope: object) -> bool:
     """Return whether *scope* is the canonical user installation scope."""
     return scope is InstallScope.USER
+
+
+# The scope a running integration renders links for, and its link-path memo (#7410).
+_USER_SCOPE_LINKS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "apm_user_scope_links", default=False
+)
+_LINK_PATHS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "apm_link_paths", default=None
+)
+
+
+@contextlib.contextmanager
+def links_for_scope(user_scope: bool):
+    """Integrate with links rendered for *user_scope*, the install's authoritative scope;
+    real paths the link rule resolves are memoized for this integration only."""
+    scope_token = _USER_SCOPE_LINKS.set(bool(user_scope))
+    paths_token = _LINK_PATHS.set({})
+    try:
+        yield
+    finally:
+        _LINK_PATHS.reset(paths_token)
+        _USER_SCOPE_LINKS.reset(scope_token)
+
+
+def links_for_install_scope(integrate):
+    """Decorate an integration entry so it renders links for the scope it deploys at:
+    its ``scope`` keyword, or a user-scope replay (``native_claude_user_scope``)."""
+
+    @functools.wraps(integrate)
+    def integrate_at_scope(*args, **kwargs):
+        user_scope = is_user_scope(kwargs.get("scope")) or bool(
+            kwargs.get("native_claude_user_scope")
+        )
+        with links_for_scope(user_scope):
+            return integrate(*args, **kwargs)
+
+    return integrate_at_scope
+
+
+def links_at_user_scope() -> bool:
+    """The scope the running integration renders links for (project outside one)."""
+    return _USER_SCOPE_LINKS.get()
+
+
+def link_paths_cache() -> dict[str, Any] | None:
+    """The running integration's real-path memo for link text, or None outside one."""
+    return _LINK_PATHS.get()
 
 
 # ---------------------------------------------------------------------------
@@ -477,15 +528,18 @@ def manifest_referent_workspace(folder: Path) -> Path | None:
     return None if referent == Path(os.path.realpath(manifest.parent)) else referent
 
 
-def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
-    """Whether an invocation may read the user workspace, from its raw arguments (#6649).
+# The parameter names a command's -g/--global flag parses to: the one list of them.
+USER_SCOPE_FLAGS = ("global_", "global", "global_scope")
 
-    The gate's pre-check runs before anything is parsed, so this over-approximates
-    ``install.unfinished_install.candidate_workspaces``: ``-g``/``--global`` (or a short
-    cluster holding ``g``), ``--all``, and the commands that read it without ``-g``
-    (``list`` outside CI, ``lifecycle``, ``approve``, ``deny``, and ``compile``, whose
-    pre-compile scripts read the user apm.yml). A project-only command never probes
-    APM home.
+
+def reads_user_workspace(verb: str | None, params: Mapping[str, Any] | None) -> bool:
+    """Whether an invocation may read the user workspace (#6649), from its parameters as
+    Click parsed them for the invoked command: ``-g``/``--global`` or ``--all``, and the
+    commands that read it without ``-g`` (``list`` outside CI, ``lifecycle``, ``approve``,
+    ``deny``, and ``compile``, whose pre-compile scripts read the user apm.yml). A token
+    after ``--``, an option's value or a group's flag never counts, so ``apm list -- -g``
+    in CI reads no APM home (#6342 review). ``None``: Click cannot parse the arguments
+    and the command reads nothing. A project-only command never probes APM home.
     """
     if verb in ("lifecycle", "approve", "deny", "compile"):
         return True
@@ -494,10 +548,9 @@ def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
 
         if not is_ci():
             return True
-    for arg in raw_args:  # past a "--" too: it may be an option's value (``--file --``)
-        if arg in ("--global", "--all") or (arg[:1] == "-" and arg[1:2] != "-" and "g" in arg):
-            return True
-    return False
+    if params is None:
+        return False
+    return any(params.get(flag) for flag in USER_SCOPE_FLAGS) or bool(params.get("show_all"))
 
 
 def workspace_marked(workspace: Path) -> bool:
@@ -515,3 +568,20 @@ def workspace_marked(workspace: Path) -> bool:
         return is_link_stat(status) or status_or_none(modules / UNFINISHED_MARKER) is not None
     except OSError:
         return True  # it cannot be ruled out: the reader stops on what it can read
+
+
+def invocation_user_scope() -> bool:
+    """Whether the running ``apm`` command was invoked at user scope (``-g``).
+
+    Read from the Click invocation, so a refusal raised below a command that
+    does not thread its scope still renders the remedy for that scope. Outside
+    a Click invocation (library use) the scope is the project.
+    """
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    while ctx is not None:
+        if ctx.params.get("global_"):
+            return True
+        ctx = ctx.parent
+    return False

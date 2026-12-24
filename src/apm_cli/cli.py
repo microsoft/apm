@@ -13,7 +13,7 @@ import os
 import signal
 import sys
 import threading
-import warnings
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import click
@@ -568,9 +568,14 @@ def cli(ctx, verbose: bool) -> None:
 
     ctx.with_resource(invocation_scope())
     ctx.obj["verbose"] = verbose
-    from apm_cli.core.output_mode import configure_output_mode, detect_output_mode
+    from apm_cli.core.output_mode import (
+        configure_output_mode,
+        detect_output_mode,
+        value_options,
+    )
 
-    output_mode = detect_output_mode(ctx.meta.get("apm_raw_args", sys.argv[1:]))
+    raw_argv = ctx.meta.get("apm_raw_args", sys.argv[1:])
+    output_mode = detect_output_mode(raw_argv, takes_value=value_options(ctx, raw_argv))
     configure_output_mode(output_mode)
     ctx.obj["output_mode"] = output_mode
 
@@ -578,14 +583,6 @@ def cli(ctx, verbose: bool) -> None:
         # Upgrade to DEBUG when the flag is set; env-var path runs in main().
         _configure_logging(verbose=True)
     log_tls_trust_status()
-
-    # Suppress only the agents-target deprecation warning so CLI users see
-    # the formatted logger.warning() in the install phase, not a double print.
-    # Scoped to AgentsTargetDeprecationWarning to avoid masking future
-    # DeprecationWarnings from apm_cli modules.
-    from apm_cli.core.target_detection import AgentsTargetDeprecationWarning
-
-    warnings.filterwarnings("ignore", category=AgentsTargetDeprecationWarning)
 
     # Check for updates only for known commands; skip on invalid input to fail fast.
     # Offline verbs (discovery, the read-only inventory) must not initialize
@@ -659,7 +656,9 @@ class _Invocation(NamedTuple):
 def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
     if ctx.invoked_subcommand in ("install", "update") and "--dry-run" not in raw_args:
         return  # as _stops: they replay the record; never import their module here (#6649)
-    if not _may_read_marked(ctx.invoked_subcommand, raw_args, cwd):
+    if not _may_read_marked(
+        ctx.invoked_subcommand, raw_args, cwd, parse=lambda: _parse_invocation(ctx, raw_args)
+    ):
         return
     invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
     stops = _stops(invocation)
@@ -679,7 +678,12 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
     ctx.exit(1)
 
 
-def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
+def _may_read_marked(
+    verb: str | None,
+    raw_args: list[str],
+    cwd: str,
+    parse: Callable[[], _Invocation | None] | None = None,
+) -> bool:
     """Whether a workspace this invocation may read is marked, before anything is parsed or
     the marker owners are imported (#6649): the current folder, the user workspace only
     when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
@@ -692,7 +696,9 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     command, which never probes APM home, 1-2 more with the user workspace, one realpath
     more per ``--root``; bounded by the folders the command names (the cwd and each
     explicit ``--root``), never per package. ``lock`` and ``update --dry-run`` take the
-    full check instead; so does ``unpack``, at the cost of one Click parse."""
+    full check instead; so does ``unpack``, at the cost of one Click parse. The user
+    workspace is decided from Click's parse (*parse*, else the root group's), taken only
+    when a token could name ``-g``/``--global``/``--all`` (#6342 review)."""
     if verb in ("lock", "update", "unpack"):
         return True
     import os
@@ -706,7 +712,11 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     )
 
     roots = [Path(cwd)]
-    if reads_user_workspace(verb, raw_args):
+    params: dict[str, Any] | None = {}
+    if _may_name_user_scope(raw_args):  # only a cost filter: Click decides
+        invocation = parse() if parse is not None else _parse_invocation_of(verb, raw_args)
+        params = None if invocation is None else invocation.params
+    if reads_user_workspace(verb, params):
         roots.append(get_apm_home())  # the user workspace is APM home (get_apm_dir)
     for at, arg in enumerate(raw_args):
         given = None
@@ -718,6 +728,19 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
             roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
     linked = [manifest_referent_workspace(root) for root in roots]  # the user's apm.yml too
     return any(workspace_marked(root) for root in [*roots, *filter(None, linked)])
+
+
+def _may_name_user_scope(raw_args: list[str]) -> bool:
+    """Whether any token looks like ``-g``/``--global``/``--all`` (a short cluster with ``g``)."""
+    return any(
+        arg in ("--global", "--all") or (arg[:1] == "-" and arg[1:2] != "-" and "g" in arg)
+        for arg in raw_args
+    )
+
+
+def _parse_invocation_of(verb: str | None, args: list[str]) -> _Invocation | None:
+    """:func:`_parse_invocation` for *verb* and its own *args*, from the root group."""
+    return _parse_invocation(click.Context(cli, info_name="apm"), [verb or "", *args])
 
 
 def _stops(invocation: _Invocation) -> bool | None:
@@ -733,7 +756,9 @@ def _stops(invocation: _Invocation) -> bool | None:
         return None
     if path[0] == "config" and path[1:]:  # its subcommands read APM's global settings only
         return None
-    if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
+    # These entries replay the record; a dry run never does. uninstall too (G8 D, #6966):
+    # a kill before its lockfile commit leaves the record, and its rerun must converge.
+    if path[0] in ("install", "update", "uninstall"):
         return True if params.get("dry_run") else None
     if path[0] == "audit":  # audit reports, unless ``--strip`` rewrites files
         return bool(params.get("strip")) and not params.get("dry_run")
@@ -798,8 +823,9 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
             if opts.get("help"):
                 return _Invocation(tuple(path), {}, help=True)
             exposed = {param.name for param in command.get_params(local) if param.expose_value}
-            # The values as given: no option callback runs, no path is resolved here.
-            params.update({key: value for key, value in opts.items() if key in exposed})
+            # The values as given: no option callback runs, no path is resolved here. Only
+            # the invoked command's own: a group's -g/--root never reaches its subcommand.
+            params = {key: value for key, value in opts.items() if key in exposed}
             if not isinstance(command, click.Group) or not rest:
                 break
             name, sub, args = command.resolve_command(local, rest)
@@ -981,6 +1007,20 @@ def _configure_encoding() -> None:
             _warn_encoding_issue(current_cp)
 
 
+def _stop_credential_children() -> None:
+    """Stop every live git credential tree (worker threads' too) before an interrupt unwinds.
+
+    Those children run in their own sessions, so the terminal's Ctrl+C never
+    reaches them (#5490). The owner is consulted only once loaded: a run that
+    started no credential child has nothing to stop.
+    """
+    owner = sys.modules.get("apm_cli.core.token_manager")
+    # Mid-import the helper may not exist yet: nothing to stop, never raise here.
+    stop = getattr(owner, "stop_live_credential_children", None)
+    if stop is not None:
+        stop()
+
+
 def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     """Treat SIGTERM like Ctrl+C so rollback, residue reporting and reaping run.
 
@@ -989,13 +1029,8 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     point if Python drops this one inside a finalizer (#6457).
     """
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    try:
-        from apm_cli.core.termination import request_termination  # loaded on the first SIGTERM
-    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
-        # On the package, never __main__ (python -m apm_cli.cli): the owner adopts it.
-        sys.modules["apm_cli"]._sigterm_before_owner = True
-        raise KeyboardInterrupt from None
-    request_termination()
+    _stop_credential_children()
+    _record_interrupt()
 
 
 def _interrupt_on_sigint(signum: int, frame: object) -> None:
@@ -1005,14 +1040,29 @@ def _interrupt_on_sigint(signum: int, frame: object) -> None:
     lockfile in agreement and exits interrupted. Python's handler is restored first, so a
     second Ctrl+C stops at once (#6519).
     """
+    _stop_credential_children()
     termination = sys.modules.get("apm_cli.core.termination")  # loaded by any write scope
     # Mid-import the accessor may not exist yet: nothing durable happened, interrupt at once.
     durable = getattr(termination, "commit_durable", None)
     if durable is None or not durable():
-        signal.default_int_handler(signum, frame)
+        # Recorded like SIGTERM, so an interrupt Python drops inside a weakref callback
+        # or finalizer is raised again at the next safe point (#7235).
+        _record_interrupt()
         return
     signal.signal(signal.SIGINT, signal.default_int_handler)
     termination.request_termination()
+
+
+def _record_interrupt() -> None:
+    """Record an interrupt request (SIGTERM, or Ctrl+C before a commit) and raise
+    ``KeyboardInterrupt`` unless the owner defers it."""
+    try:
+        from apm_cli.core.termination import request_termination  # loaded on first use
+    except ImportError:  # it landed mid-import of the owner: nothing durable happened yet
+        # On the package, never __main__ (python -m apm_cli.cli): the owner adopts it.
+        sys.modules["apm_cli"]._sigterm_before_owner = True
+        raise KeyboardInterrupt from None
+    request_termination()
 
 
 def _raise_deferred_termination() -> None:
@@ -1027,13 +1077,19 @@ def _raise_deferred_termination() -> None:
 def _route_sigterm_to_interrupt() -> None:
     """Install :func:`_interrupt_on_sigterm` and :func:`_interrupt_on_sigint` (main thread).
 
-    Ctrl+C is routed only while Python's own handler holds it: an ignored SIGINT
-    (a background job) stays ignored.
+    Ctrl+C is routed only while Python's own handler, or the entrypoint's early one
+    (#7274), holds it: an ignored SIGINT (a background job) stays ignored.
     """
+    early = getattr(sys.modules.get("apm_cli.entrypoint"), "_early_interrupt", None)
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
-        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        current = signal.getsignal(signal.SIGINT)
+        if current is signal.default_int_handler or (early is not None and current is early):
             signal.signal(signal.SIGINT, _interrupt_on_sigint)
+            # The one dropped-interrupt policy, the entrypoint's (sys only, installed first).
+            from apm_cli.entrypoint import _quiet_dropped_interrupt
+
+            sys.unraisablehook = _quiet_dropped_interrupt
 
 
 @contextlib.contextmanager

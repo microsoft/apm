@@ -59,7 +59,9 @@ def warn_unmanaged_files(
     logger: Any, policy: Any, check: Any, *, source: str | None = None
 ) -> None:
     """Report a passing ``unmanaged_files: warn`` result, which blocks nothing."""
-    if logger is None or policy.unmanaged_files.effective_action != "warn":
+    # Routed by the result (#7084): a deny chain whose parent floor warns still warns.
+    hits = getattr(check, "rule_hits", ()) or ()
+    if logger is None or not check.passed or not any(h.entry == "warn" for h in hits):
         return
     from apm_cli.policy.install_preflight import emit_passed_check_warnings
 

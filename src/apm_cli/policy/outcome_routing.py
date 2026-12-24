@@ -483,6 +483,14 @@ def _report_miss_neutrally(logger, *, outcome: str, source: str = "", error=None
         message = (
             f"Org policy not applied (outcome={outcome}, source={source or 'unknown'}){detail}"
         )
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # One miss is reported once per command, however many trust readers resolve it (I9).
+    reported = invocation_memo("policy-miss-reported")
+    if reported is not None:
+        if message in reported:
+            return
+        reported[message] = True
     _rich_warning(message, symbol="warning")
 
 
@@ -661,7 +669,7 @@ def _route_unavailable_source(
 def _block_on_explicit_source(
     unavailable: PolicyFetchResult, *, logger, raise_blocking_errors: bool
 ) -> None:
-    """Fail closed on a named ``--policy`` source that did not load (#1925)."""
+    """Fail closed on a named or selected source that did not load (#1925, #5547)."""
     source = unavailable.source or "unknown"
     error = unavailable.error or unavailable.fetch_error or unavailable.outcome
     from .admin_source import admin_failure_line, is_admin_source, refusal_remedy
@@ -677,9 +685,12 @@ def _block_on_explicit_source(
     if logger is not None:
         logger.policy_source_unavailable(source=source, error=error, blocking=True, explicit=True)
     if raise_blocking_errors:
+        from .selected_source import explicit_source_kind
+
+        reason = str(error).removesuffix(".")
         raise PolicyViolationError(
             f"Install blocked: explicit policy source {source} could not be loaded "
-            f"({error}); a named --policy source must load whatever "
+            f"({reason}); {explicit_source_kind(source)} must load whatever "
             "policy.fetch_failure_default says",
             policy_source=source,
         )
@@ -731,4 +742,9 @@ def layer_state(result: PolicyFetchResult) -> str:
     """One policy layer's ``apm policy status`` state: ``found`` when it loaded, else its outcome."""
     if result.policy is not None and result.outcome in ("found", "empty"):
         return "found"
+    if result.explicit and result.policy is None:
+        # A named source that failed: its routed failure, never a bare "absent".
+        failed = [part for part in result.unavailable_sources or () if part.explicit]
+        if failed:
+            return failed[0].outcome
     return result.outcome

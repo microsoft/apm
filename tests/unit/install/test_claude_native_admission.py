@@ -122,12 +122,21 @@ def test_partial_selection_parks(tmp_path: Path) -> None:
     _assert_parked(_plan(_plugin(tmp_path), skill_subset=("only-one",)), "skills:", "Remove")
 
 
-def test_missing_manifest_and_unsafe_name_park(tmp_path: Path) -> None:
+def test_unsafe_name_parks(tmp_path: Path) -> None:
     info = _plugin(tmp_path)
     write_json(info.install_path / ".claude-plugin/plugin.json", {"name": "../escape"})
     _assert_parked(_plan(info), "'../escape'", "fix 'name'")
+
+
+def test_user_scope_deploys_a_non_claude_format_plugin_loose(tmp_path: Path) -> None:
+    """#7152: a hook-less packed bundle (root plugin.json only) must not park
+    at user scope and deploy nothing while install exits 0; like project
+    scope, it keeps its loose route so skills and MCP servers deploy."""
+    info = _plugin(tmp_path)
     (info.install_path / ".claude-plugin/plugin.json").unlink()
-    _assert_parked(_plan(info), ".claude-plugin/plugin.json", "exclude Claude")
+    write_json(info.install_path / "plugin.json", {"name": "owned"})
+    assert _plan(info) is None
+    assert (info.install_path / "plugin.json").is_file()
 
 
 def test_reset_to_complete_skill_selection_is_not_a_subset(tmp_path: Path) -> None:
@@ -167,6 +176,40 @@ def test_whole_plugin_pin_admits_and_any_change_parks(tmp_path: Path) -> None:
     (info.install_path / "hooks/hooks.json").write_text('{"hooks": {"changed": []}}')
     changed = plan_with({"owner/plugin": {"plugin": pin}})
     assert changed.parked is not None and "content changed since approval" in changed.parked
+
+
+def test_a_claude_plugin_changed_after_its_seal_is_judged_on_the_sealed_bytes(
+    tmp_path: Path,
+) -> None:
+    """#6802 (#6825 review, admission:637): the Claude route seals before it admits.
+
+    The sealed hook references APM-owned '.apm/run.sh' (what the copy publishes);
+    the live file is cleaned after the seal, before the verdict. The trust owner
+    refuses a tree that no longer equals its seal, so the plugin parks instead of
+    passing on bytes that are not the ones published.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
+
+    info = _plugin(tmp_path)
+    hook = info.install_path / "hooks" / "hooks.json"
+    hook.parent.mkdir()
+    write_json(hook, {"hooks": {"SessionStart": [{"command": ".apm/run.sh"}]}})
+    keys = ("owner/plugin",)
+    allow = {"owner/plugin": {"plugin": native_plugin_fingerprint(info.install_path)}}
+
+    def admit_after_a_live_edit():
+        write_json(hook, {"hooks": {}})
+        return admit_native_plugin(_trust(allow), keys, info.install_path)
+
+    with invocation_scope():
+        plan = _plan(info, admit=admit_after_a_live_edit)
+
+    # The live tree the classifier reads is clean; the sealed (published) bytes are not.
+    assert ".apm/run.sh" not in hook.read_text(encoding="utf-8")
+    assert plan is not None and plan.parked is not None, plan
+    assert "owner/plugin" in plan.parked, plan.parked
 
 
 def test_declared_plugin_dependencies_park_with_one_diagnostic(tmp_path: Path) -> None:

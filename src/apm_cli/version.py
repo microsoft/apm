@@ -30,13 +30,12 @@ def get_version() -> str:
     # Try to get version from installed package metadata (for pip installations)
     # Skip this in frozen/PyInstaller environments to avoid import issues
     if not getattr(sys, "frozen", False):
-        try:
-            # Python 3.8+ has importlib.metadata
-            if sys.version_info >= (3, 8):  # noqa: UP036
-                from importlib.metadata import PackageNotFoundError, version
-            else:
-                from importlib_metadata import PackageNotFoundError, version
+        # Bound before the try: an interrupt inside it would leave the except
+        # clause naming an unbound local (#7235). Lazy, so frozen binaries skip it.
+        from importlib import metadata
 
+        version = metadata.version
+        try:
             # One distribution scan per process: a lockfile read stamps and checks
             # this version every time (#5491). Keyed on the lookup itself, so a
             # replaced ``importlib.metadata.version`` is asked again.
@@ -44,7 +43,7 @@ def get_version() -> str:
             if cached is None:
                 cached = _METADATA_VERSIONS[version] = version("apm-cli")
             return cached
-        except (ImportError, PackageNotFoundError):
+        except metadata.PackageNotFoundError:
             pass
 
     # Fallback to reading from pyproject.toml (for development/source installations)
@@ -139,5 +138,9 @@ def get_build_sha() -> str:
     return ""
 
 
-# For backward compatibility
-__version__ = get_version()
+def __getattr__(name: str) -> str:
+    """``__version__`` on first use, not at import: an interrupt while the CLI is
+    still importing has no handler to end it as "Aborted!" (#7235)."""
+    if name == "__version__":
+        return get_version()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

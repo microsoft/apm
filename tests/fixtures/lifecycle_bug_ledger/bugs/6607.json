@@ -1,0 +1,23 @@
+{
+  "issue": 6607,
+  "pr": 6607,
+  "fixed_in": "Unreleased",
+  "summary": "On a fresh clone of a team project, a teammate on another harness got nothing in their own harness; the personal harness overlay now deploys the team's packages there with no flags and no shared-file edits (T2). With root markers for two or more harnesses and no targets: or --target, install stopped with 'Multiple harnesses detected' (exit 2); it now deploys to their union and names each harness's markers.",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "team.first_install_in_your_harness",
+    "team.many_harnesses_never_block"
+  ],
+  "why_missed": "no lifecycle world had two developers on different harnesses sharing one repository, so the ambiguity stop was pinned as intended behaviour by unit and CLI contract cells",
+  "note": "PR-keyed; Refs #5955 team-adoption T2 (S4 personal harness overlay, the #6608 fix) and T3",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t2_a_fresh_clone_deploys_into_your_own_harness",
+    "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t3_several_harnesses_never_cause_an_ambiguity_error",
+    "tests/unit/core/test_target_resolution_v2_io.py::test_resolution_autodetect_multi_signals_select_their_union",
+    "tests/unit/core/test_target_resolution_v2_io.py::test_resolve_targets_never_raises_an_ambiguity_error"
+  ],
+  "negative_control": "T2: main before #6608: tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t2_a_fresh_clone_deploys_into_your_own_harness fails on \"bob's cursor has no review/SKILL.md\" (strict known failure until #6608). T3: mutation: src/apm_cli/core/target_detection.py resolve_targets restores 'if len(target_set) >= 2: raise AmbiguousHarnessError(...)' -> tests/unit/core/test_target_resolution_v2_io.py::test_resolution_autodetect_multi_signals_select_their_union fails on 'AmbiguousHarnessError: Multiple harnesses detected: claude, cursor'; one marker still gives one target (test_resolution_autodetect_single_signal)"
+}

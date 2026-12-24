@@ -101,7 +101,7 @@ class UserStateSnapshot:
 
 def capture() -> UserStateSnapshot | None:
     """Read the user-scope pair for a ``-g`` command; ``None`` otherwise or with no lockfile."""
-    from apm_cli.marketplace.catalog_origin import invocation_user_scope
+    from apm_cli.core.scope import invocation_user_scope  # never the marketplace stack (#7130)
 
     if not invocation_user_scope():
         return None

@@ -19,7 +19,6 @@ the result is an empty list (no silent ``[copilot]`` fallback).
 from __future__ import annotations
 
 import posixpath
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,9 +44,18 @@ from apm_cli.integration.target_locators import (
     _encode_copilot_app_locator,
     _encode_cowork_locator,
 )
+from apm_cli.integration.user_root_paths import (  # the user-root owner (#6824)
+    _PI_DOCS,
+    USER_ROOT_VARIABLES,
+    _default_user_dir,
+    configured_user_root,
+    resolve_user_root,
+)
 from apm_cli.integration.user_root_paths import (
-    OPENCODE_ROOTS_EVIDENCE,
-    xdg_user_root,
+    USER_ROOT_ENV_VARS as USER_ROOT_ENV_VARS,
+)
+from apm_cli.integration.user_root_paths import (
+    UserRootVariable as UserRootVariable,
 )
 from apm_cli.integration.user_root_paths import (
     resolve_configured_root as _resolve_configured_root,
@@ -65,14 +73,7 @@ if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
 
 RULE_FORMATS: frozenset[str] = frozenset(
-    {
-        "cursor_rules",
-        "claude_rules",
-        "windsurf_rules",
-        "devin_rules",
-        "kiro_steering",
-        "antigravity_rules",
-    }
+    {"cursor_rules", "claude_rules", "windsurf_rules", "kiro_steering", "antigravity_rules"}
 )
 """Canonical set of format-transforming rule ``format_id``s.
 
@@ -83,170 +84,6 @@ and :meth:`InstructionIntegrator._render_instruction` dispatches on this same
 set.  Adding a new rule format means: add it here, set ``output_compare=True``
 on the mapping, and add a ``_convert_to_*`` branch in ``_render_instruction``.
 """
-
-
-@dataclass(frozen=True)
-class UserRootVariable:
-    """Environment variable that selects a harness's user-scope home directory."""
-
-    env_var: str
-    default_dir: str
-    """Home-relative default root used when the variable is unset or blank."""
-
-    tool_label: str
-    evidence_url: str
-    """Official documentation of the variable."""
-
-    verbatim: bool = False
-    """Use a nonblank value untrimmed, as the harness's own resolver does."""
-
-    xdg_subdir: str = ""
-    """For an XDG base variable, the root is ``<value>/<xdg_subdir>`` (``xdg_user_root``)."""
-
-    windows_env_var: str = ""
-    """Optional Windows-only environment variable (e.g. ``APPDATA``) overriding ``env_var``."""
-
-    windows_default_dir: str = ""
-    """Optional Windows home-relative default root (e.g. ``AppData/Roaming/devin``)."""
-
-
-_PI_DOCS = (
-    "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
-    "packages/coding-agent/docs/"
-)
-
-USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
-    "claude": UserRootVariable(
-        env_var="CLAUDE_CONFIG_DIR",
-        default_dir=".claude",
-        tool_label="Claude Code",
-        evidence_url="https://code.claude.com/docs/en/env-vars",
-    ),
-    "hermes": UserRootVariable(
-        env_var="HERMES_HOME",
-        default_dir=".hermes",
-        tool_label="Hermes Agent",
-        evidence_url="https://hermes-agent.nousresearch.com/docs/reference/environment-variables",
-    ),
-    "codex": UserRootVariable(
-        env_var="CODEX_HOME",
-        default_dir=".codex",
-        tool_label="Codex CLI",
-        evidence_url="https://developers.openai.com/codex/config-advanced",
-        verbatim=True,
-    ),
-    "pi": UserRootVariable(
-        env_var="PI_CODING_AGENT_DIR",
-        default_dir=".pi/agent",
-        tool_label="Pi coding agent",
-        evidence_url=_PI_DOCS + "configuration.md",
-        verbatim=True,  # getAgentDir() does not trim (Pi 1.6.0 config.ts)
-    ),
-    "opencode": UserRootVariable(
-        env_var="XDG_CONFIG_HOME",
-        default_dir=".config/opencode",
-        tool_label="OpenCode",
-        evidence_url=OPENCODE_ROOTS_EVIDENCE,
-        xdg_subdir="opencode",
-    ),
-    "devin": UserRootVariable(
-        env_var="XDG_CONFIG_HOME",
-        default_dir=".config/devin",
-        tool_label="Devin",
-        evidence_url="https://docs.devin.ai/cli/reference/configuration/config-file#file-locations",
-        xdg_subdir="devin",
-        windows_env_var="APPDATA",
-        windows_default_dir="AppData/Roaming/devin",
-    ),
-    "copilot": UserRootVariable(
-        env_var="COPILOT_HOME",
-        default_dir=".copilot",
-        tool_label="GitHub Copilot CLI",
-        evidence_url=(
-            "https://docs.github.com/en/copilot/reference/copilot-cli-reference/"
-            "cli-config-dir-reference"
-        ),
-    ),
-}
-"""Canonical owner of harness user-root variables (``harness-user-root-resolution``).
-
-Each value of a variable is a separate profile of the same runtime, and all
-of them share one user lockfile. Read these variables only through
-:func:`configured_user_root` and :func:`resolve_user_root`.
-"""
-
-USER_ROOT_ENV_VARS: dict[str, str] = {
-    name: variable.env_var for name, variable in USER_ROOT_VARIABLES.items()
-}
-"""Targets whose user-scope root an environment variable selects, by variable name."""
-
-
-def _default_user_dir(target: str) -> str:
-    """Return *target*'s home-relative default user root.
-
-    Targets without a user-root variable (OpenClaw's ``.openclaw``) use
-    their profile's documented ``user_root_dir``.
-    """
-    variable = USER_ROOT_VARIABLES.get(target)
-    if variable is not None:
-        if variable.windows_default_dir and sys.platform == "win32":
-            return variable.windows_default_dir
-        return variable.default_dir
-    root_dir = KNOWN_TARGETS[target].user_root_dir
-    if root_dir is None:
-        raise KeyError(f"target '{target}' has no static user root")
-    return root_dir
-
-
-def configured_user_root(target: str) -> Path | None:
-    """Return the absolute root *target*'s user-root variable selects, or ``None``.
-
-    An unset or blank variable, or a target without a variable, returns
-    ``None`` (the harness default applies).
-    ``~`` is expanded; the path is not resolved, so callers can reject a
-    symlinked location before normalizing. A relative value raises
-    :class:`PathTraversalError` instead of resolving against the working
-    directory, for every variable.
-    """
-    import os
-
-    variable = USER_ROOT_VARIABLES.get(target)
-    if variable is None:
-        return None
-    if variable.windows_env_var and sys.platform == "win32":
-        raw = os.environ.get(variable.windows_env_var, "")
-        if not raw.strip():
-            return None
-        expanded = Path(raw.strip()).expanduser()
-        if not expanded.is_absolute():
-            default_win = variable.windows_default_dir or variable.default_dir
-            raise PathTraversalError(
-                f"{variable.windows_env_var} is set to a non-absolute path; cannot locate the "
-                f"{variable.tool_label} configuration directory. {variable.windows_env_var} must "
-                f"be an absolute path; set one or unset it to use ~/{default_win}."
-            )
-        return expanded / variable.xdg_subdir if variable.xdg_subdir else expanded
-    raw = os.environ.get(variable.env_var, "")
-    if not raw.strip():
-        return None
-    if variable.xdg_subdir:
-        return xdg_user_root(raw, variable.xdg_subdir, variable.default_dir)
-    expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
-    if not expanded.is_absolute():
-        raise PathTraversalError(
-            f"{variable.env_var} is set to a non-absolute path; cannot locate the "
-            f"{variable.tool_label} configuration directory. {variable.env_var} must be "
-            f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
-        )
-    return expanded
-
-
-def resolve_user_root(target: str) -> Path:
-    """Return *target*'s user-scope home: the configured root, else ``~/<default>``."""
-    configured = configured_user_root(target)
-    if configured is not None:
-        return configured
-    return Path.home() / _default_user_dir(target)
 
 
 def user_root_is_default(target: str) -> bool:
@@ -585,6 +422,9 @@ class TargetProfile:
     pack_cross_map: tuple[tuple[str, str], ...] = ()
     """Pack-time ``(from, to)`` prefix equivalences for skills and agents (from ``.github/``)."""
 
+    personal_instruction_file: str | None = None
+    """Documented personal, uncommitted project-local instruction file (#6672)."""
+
     governance_dirs: tuple[str, ...] = ()
     """Project dirs the ``unmanaged_files`` policy scans by default."""
 
@@ -809,9 +649,7 @@ class TargetProfile:
         # `apm compile --global` land where the tool reads.
         if self.name in USER_ROOT_VARIABLES:
             configured = configured_user_root(self.name)
-            if configured is None:
-                new_root = _default_user_dir(self.name)
-            else:
+            if configured is not None:
                 # ``resolve`` collapses ``..`` so traversal segments cannot
                 # leak into ``root_dir`` and escape ``project_root / root_dir``.
                 abs_path = _resolve_configured_root(configured)
@@ -954,6 +792,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "claude": TargetProfile(
         capability=TARGET_CAPABILITIES["claude"],
         root_dir=".claude",
+        personal_instruction_file="CLAUDE.local.md",
         governance_dirs=(".claude",),
         primitives={
             "instructions": PrimitiveMapping(
@@ -1163,85 +1002,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),
             (".github/agents/", ".cursor/agents/"),
-        ),
-    ),
-    # Devin CLI and Devin Desktop (Devin Local) -- .devin/ is the workspace
-    # config directory, and ~/.config/devin/ ($XDG_CONFIG_HOME/devin) is the
-    # user-scope config directory.
-    # Rules are markdown files under .devin/rules/ with trigger/globs
-    # frontmatter (same schema as Windsurf rules).  Global user-scope rules
-    # live at ~/.devin/rules/ or ~/.config/devin/AGENTS.md, so user-scope
-    # instructions are excluded here and handled via compile (AGENTS.md).
-    # Custom subagents are flat markdown files under .devin/agents/<name>.md
-    # (and ~/.config/devin/agents/<name>.md at user scope).
-    # Skills converge onto .agents/skills/<name>/SKILL.md at project scope
-    # and ~/.config/devin/skills/<name>/SKILL.md at user scope.
-    # Hooks merge into .devin/config.json (project) and
-    # ~/.config/devin/config.json (user) under the "hooks" key.
-    # MCP config lives at .devin/mcp_config.json (project) and
-    # ~/.config/devin/mcp_config.json (user) using mcpServers JSON format.
-    # Ref: https://docs.devin.ai/cli/extensibility/rules
-    # Ref: https://docs.devin.ai/cli/extensibility/skills/overview
-    # Ref: https://docs.devin.ai/cli/extensibility/hooks/overview
-    # Ref: https://docs.devin.ai/cli/extensibility/mcp/configuration
-    # Ref: https://docs.devin.ai/cli/subagents
-    "devin": TargetProfile(
-        capability=TARGET_CAPABILITIES["devin"],
-        root_dir=".devin",
-        governance_dirs=(".devin",),
-        primitives={
-            "instructions": PrimitiveMapping(
-                "rules",
-                ".md",
-                "devin_rules",
-                output_compare=True,
-            ),
-            "agents": PrimitiveMapping("agents", ".md", "devin_agent"),
-            "skills": PrimitiveMapping(
-                "skills",
-                "/SKILL.md",
-                "skill_standard",
-                deploy_root=".agents",
-            ),
-            "hooks": PrimitiveMapping("hooks", ".json", "devin_hooks"),
-        },
-        auto_create=False,
-        detect_by_dir=True,
-        user_supported="partial",
-        user_root_dir=".config/devin",
-        unsupported_user_primitives=("instructions",),
-        user_primitive_overrides={
-            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
-        },
-        user_hook_home_reference=UserHookHomeReference(
-            shell_selectors=("command",),
-            evidence="https://docs.devin.ai/cli/extensibility/hooks/overview",
-        ),
-        hooks_config_display=".devin/config.json",
-        pack_prefixes=(".devin/", ".agents/"),
-        pack_cross_map=(
-            (".github/skills/", ".agents/skills/"),
-            (".github/agents/", ".devin/agents/"),
-        ),
-        mcp_json=McpJsonSpec(
-            adapter="apm_cli.adapters.client.devin:DevinClientAdapter",
-            config_file="mcp_config.json",
-            label="Devin",
-            evidence_url="https://docs.devin.ai/cli/extensibility/mcp/configuration",
-            allowed_keys=(
-                "command",
-                "args",
-                "env",
-                "disabled",
-                "disabledTools",
-                "url",
-                "transport",
-                "headers",
-                "oauthClientId",
-                "oauthClientSecret",
-                "oauthResource",
-                "oauthScopes",
-            ),
         ),
     ),
     # Gemini CLI -- ~/.gemini/ is the documented user-level config directory.
@@ -2136,11 +1896,41 @@ def materialize_project_target_profiles(
         # Roots that do not signal their target are created on first write, so an
         # install that deploys nothing leaves no empty directory behind.
         if not deploy_path.is_dir() and profile.materializes_root:
-            write_seam.mkdir(deploy_path, parents=True, exist_ok=True)
-            if created is not None:
-                created.append(deploy_path)
+            make_target_root(deploy_path, created)
         profiles.append(profile)
     return profiles
+
+
+def make_target_root(path: Path, created: list[Path] | None = None) -> None:
+    """Create target root *path* through the write seam, the one creator of target roots.
+
+    Each missing component is created on its own, exclusively, and *created* gains
+    it as soon as it exists (#6403): a refused or failed install removes each one
+    it left empty, an APM-made ``~/.pi`` above ``~/.pi/agent`` included, even when
+    a later component fails. A directory that already existed, or that another
+    process created first, is never recorded, so it is never removed.
+
+    cost: one lstat per missing ancestor plus one for the first that exists, and
+    one mkdir per missing component.
+    """
+    import os
+
+    missing: list[Path] = []
+    probe = path
+    while not os.path.lexists(probe) and probe.parent != probe:
+        missing.append(probe)
+        probe = probe.parent
+    for directory in reversed(missing):
+        try:
+            write_seam.mkdir(directory)
+        except FileExistsError:
+            if not directory.is_dir():
+                raise
+            continue  # another actor made it: theirs, never removed by this run
+        if created is not None:
+            created.append(directory)
+    if not missing:
+        write_seam.mkdir(path, exist_ok=True)
 
 
 class AuditTargetDisabledError(ClickException):
@@ -2166,10 +1956,8 @@ def resolve_audit_targets(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.scope import get_workspace_deploy_root
-    from apm_cli.core.target_detection import (
-        read_manifest_target,
-        resolve_audit_target_decision,
-    )
+    from apm_cli.core.target_detection import read_manifest_target, resolve_audit_target_decision
+    from apm_cli.core.team_inputs import audit_team_decision
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
     lock = lockfile if lockfile is not None else LockFile.read(get_lockfile_path(project_root))
@@ -2182,13 +1970,13 @@ def resolve_audit_targets(
         if lock is not None
         else ()
     )
-    manifest_target = read_manifest_target(project_root)
-    if include_recorded and manifest_target and recorded:
-        manifest_target = sorted({*manifest_target, *recorded})
-    decision = resolve_audit_target_decision(
-        manifest_target=manifest_target,
-        recorded_targets=recorded,
-    )
+    declared = read_manifest_target(project_root)
+    if include_recorded and declared and recorded:
+        declared = sorted({*declared, *recorded})
+    decision = resolve_audit_target_decision(manifest_target=declared, recorded_targets=recorded)
+    decision = audit_team_decision(project_root, decision, recorded, user_scope=user_scope)
+    if decision.value == []:
+        return []  # a declared or inferred empty team: no harness root to audit (#6968)
     for name in decision.canonical_targets or ():
         profile = KNOWN_TARGETS.get(name)
         if (

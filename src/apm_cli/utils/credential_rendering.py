@@ -34,6 +34,23 @@ CREDENTIAL_MASK = "********"
 CREDENTIAL_PRESENT = f"{CREDENTIAL_MASK} (set)"
 NOT_SET = "Not set"
 REDACTED = "[REDACTED]"
+# What ``apm pack`` writes in place of an MCP secret it withholds from a bundle.
+PACK_REDACTED = "***REDACTED***"
+# A value that is only a reference to one held elsewhere (``${VAR}``, ``${env:VAR}``,
+# ``${{ ns.name }}`` or ``$VAR``): it names a secret, it never holds one. The one owner
+# of that shape for display masking and for pack's credential stripping.
+PURE_REFERENCE_RE = re.compile(
+    r"^(?:\$\{\{\s*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*\s*\}\}"
+    r"|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+
+def is_pure_reference(value: object) -> bool:
+    """Whether *value* is, as written, only a reference to a value held elsewhere."""
+    return isinstance(value, str) and PURE_REFERENCE_RE.fullmatch(value) is not None
+
+
 INVALID_URL_PLACEHOLDER = "<redacted-url>"
 
 # Every GitLab token prefix GitLab documents
@@ -145,8 +162,50 @@ _CREDENTIAL_KEY_SEGMENTS = frozenset({"token", "password", "secret", "pat", "api
 _CREDENTIAL_KEY_SUFFIXES = ("-token", "_token", "-password", "_password", "-secret", "_secret")
 
 
+def mask_resolved_values(text: Any) -> Any:
+    """The output sink owner (#6768): *text* with every resolved credential value
+    (``utils/secret_registry.py``) replaced by ``[REDACTED]``; any other value as is.
+
+    Every output sink renders through it: the console helpers, the logging filter
+    (via :func:`redact_secrets`), the JSON document, captured child-process
+    diagnostics and the process output stream. Only a resolution point imports
+    the registry, so a run that resolved no credential never loads it and its
+    output keeps every byte. Cost: one ``sys.modules`` lookup per rendered text,
+    then one substring scan per registered form.
+    """
+    # A registry another thread is still importing has registered nothing yet.
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    mask_registered = getattr(registry, "mask_registered", None)
+    if mask_registered is None or not isinstance(text, str):
+        return text
+    return mask_registered(text, REDACTED)
+
+
+def mask_diagnostic_userinfo(text: str) -> str:
+    """Git diagnostics' free-text masking: resolved credential values, then scp userinfo."""
+    return mask_scp_userinfo(mask_resolved_values(text))
+
+
+class RegistersResolvedCredential:
+    """Base for a resolved-credential record with ``token`` and ``username`` fields.
+
+    Constructing one registers its value with ``utils/secret_registry.py`` (#6768),
+    so ``AuthContext`` registers every value the resolver hands out. The registry
+    is imported only when there is a value.
+    """
+
+    def __post_init__(self) -> None:
+        token = getattr(self, "token", None)
+        if token:
+            from .secret_registry import register_secret
+
+            register_secret(token, username=getattr(self, "username", None))
+
+
 def redact_secrets(text: str) -> str:
-    """Replace credential-shaped substrings in *text* with ``[REDACTED]``."""
+    """Replace every resolved credential value, and every credential-shaped substring,
+    in *text* with ``[REDACTED]``."""
+    text = mask_resolved_values(text)
     flagged = _SECRET_FLAG_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text)
     return SECRET_RE.sub(REDACTED, flagged)
 
@@ -328,19 +387,80 @@ def shape_command_line(text: str) -> str:
     shows only its program word and the placeholder. At most
     :data:`COMMAND_DISPLAY_CAP` characters are read; a longer line is never
     shown as written and ends in ``(truncated)``.
+
+    A Windows path word is judged by its POSIX spelling on every branch (J13): a
+    relative one (``.apm\\x``) prints as written, a drive- or UNC-anchored one is
+    absolute and masks like ``/x/y``. Credential masking still applies after this.
     """
     if len(text) > COMMAND_DISPLAY_CAP:
         # The last word read may be cut: it never shows, even as the program word.
         head = text[:COMMAND_DISPLAY_CAP].split(None, 2)
-        return f"{_masked(head[0] if len(head) > 1 else None)} {COMMAND_TRUNCATED}"
+        return f"{_masked_as_written(head[0] if len(head) > 1 else None)} {COMMAND_TRUNCATED}"
     head = text.split(None, 1)[:1]
     first = head[0] if head else None
     if any(char.isspace() and char not in " \t" for char in text):
-        return _masked(first)
+        return _masked_as_written(first)
     words = text.split()
     if len(words) == 1 and (url := shape_url(words[0])) is not None:
         return url  # a lone URL (an http hook's url) is no command: scheme and host only
-    return redact_secrets(_allowlisted(words, True))
+    judged = [_posix_path_spelling(word) for word in words]
+    shown = _allowlisted(judged, True)
+    if shown == " ".join(judged):
+        shown = " ".join(words)
+    else:
+        shown = _program_as_written(shown, judged[0], words[0])
+    return redact_secrets(shown)
+
+
+def _masked_as_written(first: str | None) -> str:
+    """:func:`_masked` judged on *first*'s POSIX spelling, the program word as written."""
+    if first is None:
+        return _masked(None)
+    judged = _posix_path_spelling(first)
+    return _program_as_written(_masked(judged), judged, first)
+
+
+def _program_as_written(shown: str, judged: str, written: str) -> str:
+    """*shown* (a masked form) with its judged program word back in its written spelling."""
+    if shown.startswith(f"{judged} "):
+        return written + shown[len(judged) :]
+    return shown
+
+
+# A Windows path: an optional drive (``C:\\``) or UNC (``\\\\server\\``) anchor, then
+# plain segments joined by either separator, with an optional trailing separator.
+_WINDOWS_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:[\\/]|[\\/]{2}[A-Za-z0-9._-]+[\\/])?"
+    r"(?:[A-Za-z0-9._-]+[\\/])*[A-Za-z0-9._-]*",
+    re.ASCII,
+)
+
+
+def _posix_path_spelling(word: str) -> str:
+    """*word* with ``/`` for ``\\`` when it is a Windows path, so the plain-operand rule
+    judges it as POSIX would; the anchor is kept (``C:/x``, ``//srv/x``), so an absolute
+    path stays absolute. Any other word unchanged (J13).
+
+    A POSIX shell reads ``to\\ken`` as ``token``: a word whose unescaped spelling holds
+    a credential label or a known secret prefix is never a path, so it stays unchanged
+    and masks. The prefix is also sought from each former separator on, since
+    ``.apm\\gh\\p_...`` reads as ``.apmghp_...`` with no word boundary before ``ghp_``
+    (one regex search per segment). Token shape is judged on the path segments, as for
+    POSIX. A word past :data:`_PLAIN_WORD_MAX` never shows, so it is returned unchanged
+    before any scan.
+    """
+    if len(word) > _PLAIN_WORD_MAX or "\\" not in word:
+        return word
+    if _WINDOWS_PATH_RE.fullmatch(word) is None:
+        return word
+    segments = word.split("\\")
+    unescaped = "".join(segments)
+    parts = [part for part in re.split(r"[/.]", unescaped) if part]
+    if any(SECRET_RE.search("".join(segments[i:])) for i in range(len(segments))) or any(
+        map(_CREDENTIAL_WORD_RE.fullmatch, parts)
+    ):
+        return word
+    return word.replace("\\", "/")
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:
@@ -1034,27 +1154,196 @@ def credential_env_values(environ: Any) -> list[str]:
     return values
 
 
+def _trailing_secret_prefix(text: str, forms: Iterable[str]) -> int:
+    """Length of the longest suffix of *text* that is a proper prefix of a form."""
+    best = 0
+    for form in forms:
+        for k in range(min(len(text), len(form) - 1), best, -1):
+            if text.endswith(form[:k]):
+                best = k
+                break
+    return best
+
+
+def _mask_all(text: str, known: tuple[str, ...]) -> str:
+    """Every value the output stream masks: resolved, declared and APM's env values."""
+    text = mask_declared_values(mask_resolved_values(text))
+    return mask_known_values(text, known) if known else text
+
+
+def mask_json_leaves(value: Any, known: tuple[str, ...] = ()) -> Any:
+    """*value* (a JSON document) with every string and number leaf, and every key,
+    masked with the output stream's full set before serialization (#6768).
+
+    Masking leaves never rewrites JSON syntax, and the document still goes out
+    through the masking stream (there is no unmasked path). A number whose digits
+    are a credential becomes the string ``[REDACTED]``. *known* is APM's own
+    credential env values. Cost: one walk of the leaves; one serialization.
+    """
+    if isinstance(value, dict):
+        return {_mask_all(str(k), known): mask_json_leaves(v, known) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [mask_json_leaves(v, known) for v in value]
+    if isinstance(value, str):
+        return _mask_all(value, known)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return REDACTED if _mask_all(str(value), known) != str(value) else value
+    return value
+
+
 class _MaskingStream:
-    """A text stream that masks recorded credential components on write."""
+    """A text stream that masks recorded credential components on write.
+
+    A credential split across writes is still masked: the longest suffix that
+    could begin a registered form (at most the longest form minus one
+    character) is held back and masked with the next write; it is drained at
+    close and at exit. A write that cannot end inside a secret is forwarded at
+    once. Cost: an O(k) suffix check per write.
+    """
 
     def __init__(self, stream: Any, known: tuple[str, ...] = ()) -> None:
+        import threading
+
         self._stream = stream
         self._known = known
+        self._pending = ""
+        self._lock = threading.Lock()
+        self._buffer: _MaskingBuffer | None = None
+
+    @property
+    def buffer(self) -> Any:
+        """The underlying binary stream, masked too: Click rebuilds a text stream
+        over it when the stream encoding is ASCII, and callers write bytes to it."""
+        with self._lock:
+            if self._buffer is None:
+                raw = getattr(self._stream, "buffer", None)
+                if raw is None:
+                    raise AttributeError("buffer")
+                self._buffer = _MaskingBuffer(self, raw)
+            return self._buffer
+
+    def _forms(self) -> tuple[str, ...]:
+        registry = sys.modules.get("apm_cli.utils.secret_registry")
+        forms = getattr(registry, "registered_forms", lambda: ())()
+        return (*forms, *self._known)
 
     def _mask(self, text: Any) -> Any:
-        text = mask_declared_values(text)
+        text = mask_declared_values(mask_resolved_values(text))
         if self._known and isinstance(text, str):
             text = mask_known_values(text, self._known)
         return text
 
+    def _hold(self, text: str) -> str:
+        """The masked text ready to go out after the ONE holdback both layers share
+        (call under ``self._lock``). Complete forms are masked first (a
+        self-overlapping secret such as "abcabcabc" is never split), then only a
+        suffix of the masked text that could still begin a form is held; it holds
+        no complete form."""
+        masked = self._mask(self._pending + text)
+        hold = _trailing_secret_prefix(masked, self._forms())
+        ready, self._pending = masked[: len(masked) - hold], masked[len(masked) - hold :]
+        return ready
+
     def write(self, text: Any) -> Any:
-        return self._stream.write(self._mask(text))
+        if not isinstance(text, str):
+            return self._stream.write(self._mask(text))
+        with self._lock:
+            ready = self._hold(text)
+            if ready:
+                self._stream.write(ready)
+        return len(text)
 
     def writelines(self, lines: Iterable[Any]) -> None:
-        self._stream.writelines(self._mask(line) for line in lines)
+        for line in lines:
+            self.write(line)
+
+    def drain(self) -> None:
+        """Write the held suffix at close and at exit, masked again under the lock:
+        a credential registered after it was held is masked too. The binary layer's
+        undecoded tail joins the shared holdback first."""
+        if self._buffer is not None:
+            self._buffer.drain()
+        with self._lock:
+            pending, self._pending = self._pending, ""
+            if pending:
+                self._stream.write(self._mask(pending))
+                self._stream.flush()
+
+    def close(self) -> None:
+        self.drain()
+        self._stream.close()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
+
+
+class _MaskingBuffer:
+    """The binary layer under a :class:`_MaskingStream` (#6768).
+
+    Bytes are decoded as UTF-8 (undecodable bytes round-trip unchanged), masked
+    through the text layer's ONE holdback (a secret split across text and byte
+    writes is still whole when masked), and re-encoded. Cost: one incremental
+    decode and encode per write.
+    """
+
+    def __init__(self, owner: _MaskingStream, buffer: Any) -> None:
+        import codecs
+
+        self._owner = owner
+        self._buffer = buffer
+        self._decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
+
+    def _emit(self, text: str) -> None:
+        """Mask *text* after the shared holdback and write what is ready as bytes,
+        after any text written before it (call under the owner's lock)."""
+        ready = self._owner._hold(text)
+        if ready:
+            self._owner._stream.flush()
+            self._buffer.write(ready.encode("utf-8", "surrogateescape"))
+
+    def write(self, data: Any) -> int:
+        data = bytes(data)
+        with self._owner._lock:
+            self._emit(self._decoder.decode(data))
+        return len(data)
+
+    def writelines(self, lines: Iterable[Any]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def drain(self) -> None:
+        with self._owner._lock:
+            self._emit(self._decoder.decode(b"", final=True))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._buffer, name)
+
+
+def _route_click_through_the_masker() -> None:
+    """Never let Click hand a masking stream to its Windows console writer.
+
+    That writer calls WriteConsoleW on the console handle, past ``sys.stdout``.
+    Click then writes through the masking stream itself; Python's own console
+    I/O keeps Unicode output working. ``_get_windows_console_stream`` is a
+    PRIVATE hook of Click 8.2.1 (uv.lock); a cell in test_secret_registry.py
+    fails if an upgrade renames it, changes its signature or stops looking it
+    up by module global, any of which would reopen the bypass.
+    """
+    try:
+        from click import _compat
+    except ImportError:
+        return
+    console_stream = getattr(_compat, "_get_windows_console_stream", None)
+    if console_stream is None or getattr(console_stream, "_apm_masked", False):
+        return
+
+    def _masked_console_stream(f: Any, encoding: str | None, errors: str | None) -> Any:
+        if isinstance(f, _MaskingStream):
+            return None
+        return console_stream(f, encoding, errors)
+
+    _masked_console_stream._apm_masked = True  # type: ignore[attr-defined]
+    _compat._get_windows_console_stream = _masked_console_stream
 
 
 def mask_process_output() -> None:
@@ -1062,12 +1351,13 @@ def mask_process_output() -> None:
 
     It also masks the values of APM's own credential env vars (8+ characters).
 
-    A backstop behind ``redact_source_echo`` at each echo site. It cannot see
-    a value split across writes (for example by line wrapping), the output of
-    a child process such as git, or a stream a library rebuilds around the
-    underlying buffer (an ASCII stream encoding, the Windows console). Costs
+    A backstop behind ``redact_source_echo`` at each echo site. Bytes written
+    to the streams' ``buffer`` (a text stream Click rebuilds over an ASCII
+    stdout) are masked too, and Click never takes its Windows console writer
+    for them. It cannot see the output of a child process such as git. Costs
     one check per write while nothing is recorded.
     """
+    import atexit
     import os
 
     # The values of APM's own credential env vars, read once (#5990).
@@ -1075,7 +1365,10 @@ def mask_process_output() -> None:
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)
         if stream is not None and not isinstance(stream, _MaskingStream):
-            setattr(sys, name, _MaskingStream(stream, known))
+            masking = _MaskingStream(stream, known)
+            setattr(sys, name, masking)
+            atexit.register(masking.drain)
+    _route_click_through_the_masker()
 
 
 def is_credential_key(key: str) -> bool:

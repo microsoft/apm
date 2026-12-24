@@ -64,13 +64,25 @@ def _bounded_read_json(path: Path) -> Any:
     Raises ``ValueError`` on any parse failure (oversize, malformed, deep-nest
     ``RecursionError``, huge-int / ``MemoryError``). ``OSError`` (missing or
     unreadable file) propagates unchanged so callers can distinguish it.
+    The cap is enforced before the file is buffered, sealed or not (#6825
+    review). cost: one fstat per JSON member before the read; discovery reads
+    nothing.
     """
-    size = path.stat().st_size
+    from apm_cli.utils.sealed_probe import MemberTooLargeError, verified_bytes
+
+    # A plugin sealed for its write is judged on the bytes it is copied from (#6802).
+    try:
+        sealed = verified_bytes(path, max_bytes=_MAX_PLUGIN_JSON_BYTES)
+    except MemberTooLargeError as exc:
+        raise ValueError(
+            f"JSON file {path} exceeds {_MAX_PLUGIN_JSON_BYTES}-byte cap ({exc.size} bytes)"
+        ) from exc
+    size = len(sealed) if sealed is not None else path.stat().st_size
     if size > _MAX_PLUGIN_JSON_BYTES:
         raise ValueError(
             f"JSON file {path} exceeds {_MAX_PLUGIN_JSON_BYTES}-byte cap ({size} bytes)"
         )
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8") if sealed is None else sealed.decode("utf-8")
     try:
         return json.loads(text)
     except (ValueError, RecursionError, MemoryError) as exc:
@@ -261,6 +273,83 @@ def _immediate_skill_dirs(candidate: Path) -> list[Path]:
         return []
 
 
+def component_sources(
+    plugin_path: Path, manifest: dict[str, Any], component: str, default_dir: str
+) -> list[Path]:
+    """Existing source paths (dirs or files) of one plugin component: the manifest's
+    entries when it declares the component, else the default directory.
+
+    Every manifest-controlled path must resolve inside *plugin_path* (already
+    resolved) with no symlinked component, or it is skipped.
+    """
+    custom = manifest.get(component)
+    if component == "skills" and component in manifest and not isinstance(custom, (list, str)):
+        return []
+    if isinstance(custom, list):
+        paths = []
+        for p in custom:
+            if not isinstance(p, str):
+                continue
+            raw = p
+            src = plugin_path / raw
+            if (
+                src.exists()
+                and not _has_symlink_component(src, plugin_path)
+                and _is_within_plugin(src, plugin_path, component=component)
+            ):
+                paths.append(src.resolve())
+        return paths
+    elif isinstance(custom, str):
+        src = plugin_path / custom
+        if (
+            src.exists()
+            and not _has_symlink_component(src, plugin_path)
+            and _is_within_plugin(src, plugin_path, component=component)
+        ):
+            return [src.resolve()]
+        return []
+    default = plugin_path / default_dir
+    if (
+        default.exists()
+        and not _has_symlink_component(default, plugin_path)
+        and default.is_dir()
+        and _is_within_plugin(default, plugin_path, component=component)
+    ):
+        return [default.resolve()]
+    return []
+
+
+def plugin_skill_dirs(plugin_path: Path, manifest: dict[str, Any]) -> list[Path]:
+    """The skill directories the parser authorizes in a plugin (#6940 review).
+
+    A declared entry that carries its own ``SKILL.md`` is one skill, however deep
+    (``skills/engineering/tdd``); a container (the default ``skills/`` or a declared
+    folder of skills) contributes its immediate skill children. Install's skill
+    mapping and the native trust classifier read the same set.
+    """
+    declared = isinstance(manifest.get("skills"), (list, str))
+    sources = component_sources(Path(plugin_path).resolve(), manifest, "skills", "skills")
+    return _skill_members(sources, declared=declared)
+
+
+def _skill_members(sources: list[Path], *, declared: bool) -> list[Path]:
+    """The one skill-membership decision over resolved skill *sources* (#6940 review).
+
+    A *declared* entry carrying its own ``SKILL.md`` is one skill, however deep; any
+    other directory (the default ``skills/`` or a declared container) contributes its
+    immediate skill children. Install's mapping and ``plugin_skill_dirs`` both ask it.
+    """
+    found: list[Path] = []
+    for directory in (source for source in sources if source.is_dir()):
+        if declared and not _holds_skill_dirs(directory):
+            skill = directory / "SKILL.md"
+            if skill.is_file() and not skill.is_symlink():
+                found.append(directory)
+            continue
+        found.extend(_immediate_skill_dirs(directory))
+    return found
+
+
 def _map_plugin_skills(
     plugin_path: Path,
     apm_dir: Path,
@@ -291,13 +380,8 @@ def _map_plugin_skills(
     skill_dirs = [source for source in skill_sources if source.is_dir()]
     skill_files = [source for source in skill_sources if source.is_file()]
 
-    for directory in skill_dirs:
-        if declared_skills and not _holds_skill_dirs(directory):
-            if (directory / "SKILL.md").is_file() and not (directory / "SKILL.md").is_symlink():
-                add_normalized_skill_source(directory.name, directory)
-            continue
-        for child in _immediate_skill_dirs(directory):
-            add_normalized_skill_source(child.name, child)
+    for skill in _skill_members(skill_dirs, declared=declared_skills):
+        add_normalized_skill_source(skill.name, skill)
 
     # A declaration may change from a container to a file-only entry. Remove
     # the parser-owned former entries before handling either source shape.
@@ -1080,6 +1164,29 @@ def synthesize_apm_yml_from_plugin(
     return apm_yml_path
 
 
+def plugin_mcp_declarations(package_dir: Path) -> tuple[Any, ...]:
+    """The MCP servers *package_dir*'s own plugin files declare, as normalization renders them.
+
+    Empty unless the Claude plugin detector admits the directory (a plugin.json
+    or a manifestless ``.claude-plugin/``). The ``<VAR>`` removal (#6297) exempts
+    exactly these declarations: their syntax is the plugin's, never apm.yml's.
+    Read-only and never raises.
+    """
+    from ..models.dependency.mcp import MCPDependency
+    from ..models.format_detection import ClaudePluginDetector
+
+    try:
+        evidence = ClaudePluginDetector().detect(package_dir)
+        if evidence is None:
+            return ()
+        manifest = _normalization_manifest(package_dir, evidence.plugin_json_path)
+        servers = _extract_mcp_servers(package_dir, manifest, warn_on_invalid=False)
+        entries = _mcp_servers_to_apm_deps(servers, package_dir, warn_on_invalid=False)
+        return tuple(MCPDependency.from_dict(entry) for entry in entries)
+    except Exception:
+        return ()
+
+
 def _extract_mcp_servers(
     plugin_path: Path,
     manifest: dict[str, Any],
@@ -1176,8 +1283,13 @@ def claude_native_mcp_servers(
     path outside the plugin, ``.mcpb``/``.dxt`` bundle, URL, non-object entry,
     unknown transport). Callers must not assume an unmodeled entry complies.
     *keys*, when given, collects every raw server key, modeled or not.
-    The loose (normalized) route keeps :func:`_extract_mcp_servers`.
+    Under a seal, which files exist and their bytes both come from the sealed image;
+    a member changed or deleted since raises the refusal (#6825 review). cost: one
+    read per MCP file; seal membership is a lookup that reads nothing. The loose
+    (normalized) route keeps :func:`_extract_mcp_servers`.
     """
+    from apm_cli.utils.sealed_probe import is_sealed_member, sealed_member_present
+
     servers: list[dict[str, Any]] = []
     unmodeled: list[str] = []
 
@@ -1207,7 +1319,10 @@ def claude_native_mcp_servers(
         candidate = plugin_path / rel_path
         try:
             inside = candidate.resolve().is_relative_to(plugin_path.resolve())
-            readable = inside and candidate.is_file() and not candidate.is_symlink()
+            # A sealed member is read from the seal (a change since raises the refusal);
+            # membership reads nothing, so the parse is its only read (#6825 review).
+            sealed = inside and is_sealed_member(candidate)
+            readable = sealed or (inside and candidate.is_file() and not candidate.is_symlink())
             data = _bounded_read_json(candidate) if readable else None
         except (OSError, ValueError):
             data = None
@@ -1226,7 +1341,10 @@ def claude_native_mcp_servers(
         else:
             add_file(entry, f"'{entry}'")
 
-    if (plugin_path / ".mcp.json").exists() or (plugin_path / ".mcp.json").is_symlink():
+    # Membership comes from the seal too: a sealed .mcp.json deleted since raises the
+    # refusal instead of dropping out of the policy check (#6825 review).
+    implicit = plugin_path / ".mcp.json"
+    if implicit.exists() or implicit.is_symlink() or sealed_member_present(implicit):
         add_file(".mcp.json", "'.mcp.json'")
     declared = manifest.get("mcpServers")
     if declared is not None:
@@ -1706,41 +1824,7 @@ def _map_plugin_artifacts(
     # there into ``.github/prompts/`` via auto-integration).
     def _resolve_sources(component: str, default_dir: str):
         """Return list of existing source paths (dirs or files) for a component."""
-        custom = manifest.get(component)
-        if component == "skills" and component in manifest and not isinstance(custom, (list, str)):
-            return []
-        if isinstance(custom, list):
-            paths = []
-            for p in custom:
-                if not isinstance(p, str):
-                    continue
-                raw = p
-                src = plugin_path / raw
-                if (
-                    src.exists()
-                    and not _has_symlink_component(src, plugin_path)
-                    and _is_within_plugin(src, plugin_path, component=component)
-                ):
-                    paths.append(src.resolve())
-            return paths
-        elif isinstance(custom, str):
-            src = plugin_path / custom
-            if (
-                src.exists()
-                and not _has_symlink_component(src, plugin_path)
-                and _is_within_plugin(src, plugin_path, component=component)
-            ):
-                return [src.resolve()]
-            return []
-        default = plugin_path / default_dir
-        if (
-            default.exists()
-            and not _has_symlink_component(default, plugin_path)
-            and default.is_dir()
-            and _is_within_plugin(default, plugin_path, component=component)
-        ):
-            return [default.resolve()]
-        return []
+        return component_sources(plugin_path, manifest, component, default_dir)
 
     # Helper: True when *src* and *dst* resolve to the same filesystem path
     # (e.g. a manifest entry pointing at a file already inside the target).

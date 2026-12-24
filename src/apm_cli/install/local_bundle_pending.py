@@ -32,6 +32,14 @@ class BundlePolicySubject:
     case_insensitive_identity_prefix_segments: int
     unique_key: str
     deny_case_insensitive_identity_prefix_segments: int
+    # The in-repository path of a package at a virtual path, so a deny naming its
+    # repository matches it (req-pl-018 (a)).
+    virtual_path: str | None = None
+
+    @property
+    def is_virtual(self) -> bool:
+        """Whether the captured package sits at a virtual path inside its repository."""
+        return self.virtual_path is not None
 
     def get_canonical_dependency_string(self) -> str:
         """Return the canonical identity used by dependency-policy matching."""
@@ -63,6 +71,9 @@ class PendingBundle:
     approval_key: str
     exec_types: tuple[str, ...]
     policy_subjects: StoredBundlePolicySubjects | None = None
+    # The resolved path the bundle was installed from, so a deny can name it after
+    # the bytes there changed or were removed.
+    source: str | None = None
 
 
 def _record_path(scope_dir: Path) -> Path:
@@ -96,6 +107,7 @@ def record_bundle_executables(
     exec_types: Iterable[str],
     *,
     policy_subjects: LocalBundleSubjects | None = None,
+    source: str | None = None,
 ) -> None:
     """Record (or, with no *exec_types*, clear) one installed bundle's key and types."""
     bundles = _read(scope_dir)
@@ -104,6 +116,8 @@ def record_bundle_executables(
         entry: dict[str, Any] = {"approval_key": approval_key, "exec_types": types}
         if policy_subjects is not None:
             entry["policy_subjects"] = _serialize_policy_subjects(policy_subjects)
+        if source is not None:
+            entry["source"] = source
         bundles[slug] = entry
     elif slug in bundles:
         del bundles[slug]
@@ -116,7 +130,8 @@ def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[
     """Persist the exact identity semantics emitted by bundle_policy_subjects."""
 
     def serialize(reference: Any) -> dict[str, Any]:
-        return {
+        virtual = {"virtual_path": reference.virtual_path} if reference.is_virtual else {}
+        return virtual | {
             "canonical_ref": reference.get_canonical_dependency_string(),
             "host": reference.policy_host,
             "case_insensitive_identity_prefix_segments": (
@@ -136,6 +151,15 @@ def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[
 
 def _is_prefix(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _derived_virtual_path(canonical_ref: str, deny_prefix: int) -> str | None:
+    """The virtual path of a record written before it was stored: the segments after
+    its repository prefix, read from the record alone on every host."""
+    segments = canonical_ref.split("/")
+    if canonical_ref.startswith("_local/") or not 0 < deny_prefix < len(segments):
+        return None
+    return "/".join(segments[deny_prefix:])
 
 
 def _derived_deny_prefix(canonical_ref: str, host: str | None, prefix_segments: int) -> int | None:
@@ -197,8 +221,17 @@ def _deserialize_policy_subjects(value: Any) -> StoredBundlePolicySubjects | Non
             )
             if not _is_prefix(deny_prefix):
                 return None
+            virtual = (
+                item["virtual_path"]
+                if "virtual_path" in item
+                else _derived_virtual_path(canonical_ref, deny_prefix)
+            )
+            if virtual is not None and (not isinstance(virtual, str) or not virtual):
+                return None
             references.append(
-                BundlePolicySubject(canonical_ref, host, prefix_segments, unique_key, deny_prefix)
+                BundlePolicySubject(
+                    canonical_ref, host, prefix_segments, unique_key, deny_prefix, virtual
+                )
             )
         return tuple(references)
 
@@ -240,6 +273,7 @@ class BundleRecordStage:
     exec_types: tuple[str, ...]
     policy_subjects: LocalBundleSubjects | None = None
     committed: bool = False
+    source: str | None = None
 
     def commit(self) -> None:
         """Persist the staged entry once; later calls are no-ops."""
@@ -252,6 +286,7 @@ class BundleRecordStage:
             self.approval_key,
             self.exec_types,
             policy_subjects=self.policy_subjects,
+            source=self.source,
         )
 
 
@@ -264,15 +299,22 @@ def _recorded(scope_dir: Path) -> list[PendingBundle]:
         types = entry.get("exec_types")
         if not isinstance(key, str) or not isinstance(types, list):
             continue
+        source = entry.get("source")
         found.append(
             PendingBundle(
                 str(slug),
                 key,
                 tuple(str(t) for t in types),
                 _deserialize_policy_subjects(entry.get("policy_subjects")),
+                source if isinstance(source, str) else None,
             )
         )
     return found
+
+
+def recorded_bundles(scope_dir: Path) -> list[PendingBundle]:
+    """Every installed bundle an install recorded in the scope, approved or not."""
+    return _recorded(scope_dir)
 
 
 def recorded_bundle_slugs(scope_dir: Path) -> list[str]:

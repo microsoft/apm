@@ -21,6 +21,19 @@ from ..version import get_version
 from . import self_update as self_update_command
 from ._helpers import HIGHLIGHT, RESET, _get_console, _load_apm_config
 
+
+def _project_manifest(logger: CommandLogger) -> dict | None:
+    """apm.yml for the configuration table; an apm.yml the read owner refuses (#7081)
+    exits 1 with its message, like the other readers."""
+    from ..models.manifest_io import InvalidManifestError
+
+    try:
+        return _load_apm_config()
+    except InvalidManifestError as exc:
+        logger.error(render_config_value("apm.yml", exc))
+        sys.exit(1)
+
+
 # Restore builtin since a subcommand is named ``set``
 set = builtins.set
 
@@ -219,11 +232,12 @@ def _show_all_user_config(logger: CommandLogger) -> None:
         indent="  ",
     )
     from ..config import get_policy_source
+    from ..policy.selected_source import display_policy_source
 
     policy_source = get_policy_source()
     _echo_setting(
         "policy-source",
-        policy_source if policy_source is not None else _POLICY_SOURCE_UNSET,
+        display_policy_source(policy_source) if policy_source is not None else _POLICY_SOURCE_UNSET,
         indent="  ",
     )
 
@@ -318,8 +332,8 @@ def config(ctx):
             config_table.add_column("Value", style="cyan")
 
             # Show apm.yml if in project
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 _add_table_row(config_table, "Project", "Name", apm_config.get("name", "Unknown"))
                 _add_table_row(config_table, "", "Version", apm_config.get("version", "Unknown"))
                 _add_table_row(config_table, "", "Entrypoint", apm_config.get("entrypoint", "None"))
@@ -413,8 +427,8 @@ def config(ctx):
             # Fallback display
             logger.progress("Current APM Configuration:")
 
-            if manifest_file(Path(".")).exists():
-                apm_config = _load_apm_config()
+            apm_config = _project_manifest(logger) if manifest_file(Path(".")).exists() else None
+            if apm_config is not None:
                 click.echo(f"\n{HIGHLIGHT}Project (apm.yml):{RESET}")
                 _echo_setting("Name", apm_config.get("name", "Unknown"), indent="  ")
                 _echo_setting("Version", apm_config.get("version", "Unknown"), indent="  ")
@@ -610,6 +624,7 @@ def set(key, value):  # noqa: F811
 
     if key == "policy-source":
         from ..config import set_policy_source
+        from ..policy.selected_source import display_policy_source
 
         try:
             stored = set_policy_source(value)
@@ -617,7 +632,8 @@ def set(key, value):  # noqa: F811
             logger.error(redact_secrets(str(exc)))
             sys.exit(1)
         logger.success(
-            f"User-scope policy source set to: {render_config_value(key, stored)}. "
+            "User-scope policy source set to: "
+            f"{render_config_value(key, display_policy_source(stored))}. "
             "User-scope (-g) installs, updates and uninstalls now enforce it."
         )
         return
@@ -781,12 +797,13 @@ def get(key):
 
         if key == "policy-source":
             from ..config import get_policy_source
+            from ..policy.selected_source import display_policy_source
 
             value = get_policy_source()
-            if value is None:
-                click.echo("policy-source: Not set (user-scope -g commands load no org policy)")
-            else:
-                _echo_setting("policy-source", value)
+            _echo_setting(
+                "policy-source",
+                _POLICY_SOURCE_UNSET if value is None else display_policy_source(value),
+            )
             return
 
         if key == "mcp-registry-url":

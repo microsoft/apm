@@ -283,6 +283,40 @@ def _refuse_native_mcp_collision(
         logger.verbose_detail(f"MCP collision preflight deferred to install: {exc}")
 
 
+def mcp_retry_args(
+    mcp_version: str | None, target: str | Sequence[str] | None, scope: InstallScope
+) -> tuple[str, ...]:
+    """The flags a printed retry of ``install --mcp`` repeats: version, target, scope."""
+    from apm_cli.core.scope import is_user_scope
+
+    args: list[str] = []
+    if mcp_version:
+        args.extend(("--mcp-version", mcp_version))
+    if target is not None:
+        args.extend(("--target", target if isinstance(target, str) else ",".join(target)))
+    if is_user_scope(scope):
+        args.append("--global")
+    return tuple(args)
+
+
+def refuse_mcp_entry_manifest(manifest_path: Path, requested, scope) -> None:
+    """The ``--mcp`` entry's refusals before it reads apm.yml, each a usage error.
+
+    A dependency bucket that is not a list is a usage error here, exit 2 as in
+    1.0.0, with the read owner's message (#7081, QL ruling 15:10); every other
+    command reports the same refusal as an install failure. Then the
+    out-of-team target (#6609).
+    """
+    from apm_cli.models.manifest_io import DependencyListShapeError, read_manifest_text
+
+    if manifest_path.is_file():
+        try:
+            read_manifest_text(manifest_path)
+        except DependencyListShapeError as exc:
+            raise click.UsageError(str(exc)) from exc
+    refuse_out_of_team_target(manifest_path, requested, scope)
+
+
 def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
     """Refuse ``--mcp --target <h>`` for a harness outside the declared team (#6609).
 
@@ -299,14 +333,14 @@ def refuse_out_of_team_target(manifest_path: Path, requested, scope) -> None:
 
     if not in_git_checkout(manifest_path.parent):
         return  # outside git a project is legacy: every harness is the team's (#6608)
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import APMPackage, package_target_selection
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import APMPackage
 
     try:
         package = APMPackage.from_apm_yml(manifest_path, create_config=False)
     except Exception:
         return  # an unreadable apm.yml fails later with its own error
-    split = split_declared_targets(package_target_selection(package), requested)
+    split = manifest_split(manifest_path.parent, package, requested)
     if split.mode != "declared" or not split.outside:
         return
     from apm_cli.install.overlay_withhold import share_remedy
@@ -384,6 +418,10 @@ def run_mcp_install(  # noqa: PLR0913
         dep = MCPDependency.from_string(entry)
     else:
         dep = MCPDependency.from_dict(entry)
+    # Before apm.yml is written: the entry may not carry a removed <VAR> (#6297).
+    from ..removed_placeholders import refuse_removed_placeholder_servers
+
+    refuse_removed_placeholder_servers([dep], where="apm.yml", logger=logger)
 
     prevalidated_registry_servers = None
     if not is_self_defined:

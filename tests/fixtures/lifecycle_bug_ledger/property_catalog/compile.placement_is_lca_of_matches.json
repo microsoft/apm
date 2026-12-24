@@ -1,0 +1,6 @@
+{
+  "id": "compile.placement_is_lca_of_matches",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A path-scoped instruction is compiled into the context file at the lowest common ancestor of the files it matches, whether or not that ancestor holds files of its own."
+}

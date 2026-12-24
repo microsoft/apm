@@ -60,7 +60,79 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts
+          # Cone mode also checks out root files, so CHANGELOG.md is present.
+          sparse-checkout: |
+            scripts
+            .apm/skills/cut-release/scripts
+
+      # Release bar (CEO, 19 Dec 2026): a stable tag ships only a CHANGELOG
+      # block with no Known issues section and, for a 1.x patch, only
+      # Highlights, Fixed and Security in at most 10 bullets, and only the
+      # exact block the CEO approved: its sha256 travels in the annotated tag
+      # message ("approved-sha256: <hex>"). A failure here fails the plan, so
+      # nothing builds, uploads or publishes.
+      - name: Check the release bar and the approved notes digest
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "[i] $REF_NAME is not a stable tag; release bar not checked"
+            exit 0
+          fi
+          # checkout fetches the tagged commit, so an annotated tag arrives
+          # lightweight; fetch the tag object that carries the digest.
+          git fetch --no-tags --depth=1 origin "+refs/tags/$REF_NAME:refs/tags/$REF_NAME"
+          python3 .apm/skills/cut-release/scripts/changelog_fragments.py \
+            release-check --version "${REF_NAME#v}" \
+            --approved-sha256-from-tag "$REF_NAME" --body-out release-notes.md
+
+      # The GitHub Release body is the approved CHANGELOG block without its
+      # heading line. Every run extracts it: a stable tag uses the body the
+      # release-bar step wrote; any other run (the dry run) extracts the
+      # newest released block. Either way an independent awk extraction must
+      # match it byte for byte.
+      - name: Extract the release notes body
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            version="${REF_NAME#v}"
+          elif [[ "$REF_TYPE" == tag ]]; then
+            printf 'Prerelease %s. Released changes are listed in CHANGELOG.md.\n' "$REF_NAME" > release-notes.md
+            exit 0
+          else
+            version=$(sed -nE '/^ {0,3}##[ \t]+\[[0-9]+\.[0-9]+\.[0-9]+\]/{s/^[^[]*\[([^]]*)\].*/\1/p;q;}' CHANGELOG.md)
+            python3 .apm/skills/cut-release/scripts/changelog_fragments.py \
+              release-notes --version "$version" --out release-notes.md
+          fi
+          awk -v v="$version" '
+            { sub(/\r$/, "") }
+            /^ ? ? ?##[ \t]+\[/ {
+              if (inside) exit
+              h = $0; sub(/^ */, "", h); sub(/^##[ \t]+/, "", h)
+              if (index(h, "[" v "]") == 1 && substr(h, length(v) + 3, 1) ~ /[ \t]/) { inside = 1; next }
+            }
+            inside {
+              if ($0 ~ /^[ \t]*$/) { if (started) held[++n] = $0; next }
+              for (i = 1; i <= n; i++) print held[i]
+              n = 0; started = 1; print
+            }
+          ' CHANGELOG.md > expected-notes.md
+          if ! cmp release-notes.md expected-notes.md; then
+            echo "[x] the release notes body for $version is not the CHANGELOG block byte for byte"
+            exit 1
+          fi
+          echo "[+] the release notes body for $version matches the CHANGELOG block byte for byte"
+
+      - name: Share the release notes body
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Decide validation mode
         id: plan
@@ -98,7 +170,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -191,7 +263,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -388,7 +460,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - &push-uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - &push-sync
@@ -468,7 +540,7 @@ jobs:
 
       - &macos-node
         name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -521,7 +593,7 @@ jobs:
 
       - &macos-uv
         name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -730,7 +802,7 @@ jobs:
           path: ./shard-plan/
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -740,7 +812,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -906,7 +978,7 @@ jobs:
           path: ./
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -916,7 +988,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -970,7 +1042,7 @@ jobs:
           path: ./
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -980,7 +1052,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -1095,7 +1167,7 @@ jobs:
 
     steps: &release-validation-steps
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -1346,11 +1418,17 @@ jobs:
             echo "Detected other prerelease: $TAG_NAME"
           fi
 
+      # The body is the CHANGELOG block release-plan extracted (for a stable
+      # tag, the block whose sha256 the CEO approved in the tag message).
+      - name: Require the release notes body
+        run: test -s ./dist/release-notes/release-notes.md
+
       - name: Create GitHub Release
         id: release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          generate_release_notes: true
+          body_path: ./dist/release-notes/release-notes.md
+          generate_release_notes: false
           prerelease: ${{ steps.release_type.outputs.is_prerelease == 'true' }}
           files: |
             ./dist/apm-linux-x86_64.tar.gz
@@ -1499,7 +1577,7 @@ jobs:
       # Pin the interpreter: without it uv picks the runner's newest Python,
       # where locked native dependencies (pydantic-core) have no wheels.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -1567,89 +1645,28 @@ jobs:
       ${{ !cancelled() && needs.create-release.result == 'success' &&
       needs.publish-pypi.result == 'success' &&
       needs.create-release.outputs.is_prerelease != 'true' }}
-    permissions:
-      contents: read
-    # The per-tag chain lock, shared with perf-budget-upload and the recovery workflow.
-    concurrency:
-      group: perf-release-budget-chain-${{ github.ref_name }}
-      cancel-in-progress: false
-      queue: max
-    uses: ./.github/workflows/perf-release-budget.yml
-    with:
-      tag: ${{ github.ref_name }}
-
-  perf-budget-upload:
-    name: Attach the perf budget to the release (#6279)
-    needs: [perf-budget]
-    if: >-
-      ${{ !cancelled() && needs.perf-budget.outputs.asset == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # The per-tag chain lock, shared with the recovery workflow, held by this ONE job
+    # from preflight through publication (#6920 review): the called chain runs the
+    # read-only budget, then the upload, so a queued recovery dispatch never passes
+    # preflight while this run's asset is unpublished. contents: write is the ceiling
+    # the nested upload needs; the budget job inside stays contents: read.
     permissions:
       contents: write
-    outputs:
-      published: ${{ steps.upload.outputs.published }}
     concurrency:
       group: perf-release-budget-chain-${{ github.ref_name }}
       cancel-in-progress: false
       queue: max
-    steps:
-    # Only the validator, from this run's trusted ref; no bench runs here.
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-        sparse-checkout: scripts/perf/release_budget_asset.py
-        sparse-checkout-cone-mode: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: perf-budget-asset
-        path: asset
-    - name: Validate and upload
-      id: upload
-      env:
-        GH_TOKEN: ${{ github.token }}
-        TAG: ${{ github.ref_name }}
-        ATTEMPT: ${{ needs.perf-budget.outputs.attempt }}
-      run: |
-        set -euo pipefail
-        listed=$(python3 scripts/perf/release_budget_asset.py validate \
-          --tag "$TAG" --attempt "$ATTEMPT" asset)
-        mapfile -t files <<< "$listed"
-        # A published file is final: a re-run of this job after a partial upload sends
-        # only the missing file, and one whose published bytes differ fails here.
-        published=$(mktemp -d)
-        for f in "${files[@]}"; do
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "${f##*/}" \
-            --dir "$published" 2>/dev/null || true
-        done
-        todo_text=$(python3 scripts/perf/release_budget_asset.py pending \
-          --published "$published" "${files[@]}")
-        todo=()
-        [ -z "$todo_text" ] || mapfile -t todo <<< "$todo_text"
-        # Only a run that uploaded its own files may write the scorecard row. A retry
-        # of this job in the same run finds its files attached: their run id says so.
-        if [ "${#todo[@]}" -eq 0 ]; then
-          if python3 scripts/perf/release_budget_asset.py published-by \
-              --run-id "$GITHUB_RUN_ID" "${files[0]}"; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "[i] this run's files were already attached (a retried upload)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          echo "[i] nothing published by this run: $TAG already carries these files; no scorecard row" \
-            >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-        fi
-        gh release upload "$TAG" "${todo[@]}" --repo "$GITHUB_REPOSITORY"
-        echo "published=true" >> "$GITHUB_OUTPUT"
-        printf '[+] attached %s\n' "${todo[@]##*/}" >> "$GITHUB_STEP_SUMMARY"
+    uses: ./.github/workflows/perf-release-budget-chain.yml
+    with:
+      tag: ${{ github.ref_name }}
 
   perf-budget-scorecard:
     name: Update the 1.0 scorecard row (#6279)
     # The row shows only the asset this run published.
-    needs: [perf-budget, perf-budget-upload]
+    needs: [perf-budget]
     if: >-
       ${{ !cancelled() && needs.perf-budget.outputs.asset == 'true' &&
-      needs.perf-budget-upload.outputs.published == 'true' }}
+      needs.perf-budget.outputs.published == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1704,11 +1721,13 @@ jobs:
     # A red budget with numbers shows in the scorecard row; this fires when no row
     # could be written (no asset, or the upload or the row update failed) or a
     # population has no judged result (VOID in the row, and reported here too).
-    needs: [perf-budget, perf-budget-upload, perf-budget-scorecard]
+    # perf-budget's result also carries a measured FAIL or INCONCLUSIVE verdict, so the
+    # upload is judged by the chain's attached output, never by that result.
+    needs: [perf-budget, perf-budget-scorecard]
     if: >-
       ${{ !cancelled() && needs.perf-budget.result != 'skipped' &&
       (needs.perf-budget.outputs.asset != 'true' || needs.perf-budget.outputs.complete != 'true' ||
-      needs.perf-budget-upload.result == 'failure' ||
+      needs.perf-budget.outputs.attached != 'true' ||
       needs.perf-budget-scorecard.result == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

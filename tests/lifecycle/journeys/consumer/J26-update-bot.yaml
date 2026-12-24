@@ -205,9 +205,8 @@ steps:
     forbidden_lines: ["records fields this APM does not know"]
     note: >-
       both rows moved under --update, so no field is left to certify. The paired
-      install --frozen in this same checkout sees both deployed harness dirs and exits 2:
-      designed I3-X3 (promise 6; remedy: declare targets: in apm.yml). A fresh clone
-      falls back again and passes (step 15).
+      install --frozen in this same checkout sees both deployed harness dirs and
+      deploys to both (#5955 T3), so it agrees with audit --ci.
   - n: 17
     run: ["apm install --frozen --target claude,copilot"]
     exit: 0
@@ -215,4 +214,4 @@ steps:
     converged: true
     promises: [P-COMPAT-noop-never-restamps]
     files: []
-    note: the deployed dirs are two harnesses now, so a same-checkout rerun names the targets
+    note: naming the two harnesses explicitly converges with the detected union

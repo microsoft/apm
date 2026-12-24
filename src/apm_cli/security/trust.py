@@ -47,6 +47,7 @@ from .trust_fingerprint import (
     hook_item_key,
     mcp_definition_fingerprint,
     native_plugin_fingerprint,
+    skill_hook_fingerprint,
 )
 
 # Park reasons recorded as lockfile evidence (``mcp_omissions[*].reason``).
@@ -106,6 +107,16 @@ class Admission:
     detail: str | None = None
     # The whole-plugin pin that admitted a native plugin; deploy re-checks it.
     pin: str | None = None
+
+    @property
+    def exec_status(self) -> str:
+        """The lockfile ``exec_status`` this verdict records: deployed, denied (an
+        explicit deny approval cannot lift) or gated pending approval (#6825)."""
+        from apm_cli.security.executables import TRUST_DENIED, TRUST_DEPLOYED, TRUST_GATED
+
+        if self.allowed:
+            return TRUST_DEPLOYED
+        return TRUST_DENIED if self.reason == REASON_DENIED else TRUST_GATED
 
 
 def trust_transitive_summary(count: int) -> str:
@@ -501,12 +512,32 @@ class McpAdmission:
 # -------------------------------------------------------------------
 
 
+def hook_item_files(package_path: Path) -> list[Path]:
+    """Every ``hooks`` item of a package: its hook files, then each ``SKILL.md``
+    whose frontmatter declares hooks. Pins, admission and approval read here."""
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    from .frontmatter_hooks import hooked_skill_files
+
+    return [*HookIntegrator().find_hook_files(package_path), *hooked_skill_files(package_path)]
+
+
+def _is_skill_item(hook_file: Path) -> bool:
+    from .frontmatter_hooks import SKILL_FILE
+
+    return hook_file.name == SKILL_FILE
+
+
 def hook_subject(
     package_keys: tuple[str, ...], package_path: Path, hook_file: Path
 ) -> TrustSubject:
-    """Build the subject for one hook file of a dependency package."""
+    """Build the subject for one hook item (a hook file or a hooked skill) of a package."""
     try:
-        fingerprint = hook_file_fingerprint(package_path, hook_file)
+        fingerprint = (
+            skill_hook_fingerprint(package_path, hook_file)
+            if _is_skill_item(hook_file)
+            else hook_file_fingerprint(package_path, hook_file)
+        )
     except (UnfingerprintableError, OSError, ValueError):
         fingerprint = None
     return TrustSubject(
@@ -539,9 +570,10 @@ class HookFileAdmission:
         item = hook_item_key(self._path, hook_file)
         if item not in self._verdicts:
             if self._seal:
-                from .trust_fingerprint import seal_hook_bundle
+                from .trust_fingerprint import seal_hook_bundle, seal_skill_bundle
 
-                seal_hook_bundle(self._path, hook_file)
+                seal = seal_skill_bundle if _is_skill_item(hook_file) else seal_hook_bundle
+                seal(self._path, hook_file)
             verdict = admit(self._ctx, hook_subject(self._keys, self._path, hook_file))
             if not verdict.allowed:
                 self.parked.append((item, str(verdict.reason)))
@@ -555,9 +587,7 @@ class HookFileAdmission:
 
     def admits_any(self) -> bool:
         """Return whether some hook file of the package is admitted on its pin."""
-        from apm_cli.integration.hook_integrator import HookIntegrator
-
-        verdicts = [self(hook_file) for hook_file in HookIntegrator().find_hook_files(self._path)]
+        verdicts = [self(hook_file) for hook_file in hook_item_files(self._path)]
         return any(verdicts)
 
 
@@ -620,11 +650,16 @@ def explain_command(package: str, *, user_scope: bool = False) -> str:
 
 
 def parked_hook_message(package: str, item: str, reason: str, *, user_scope: bool = False) -> str:
-    """Return the warning for one pinned hook file the trust owner parked."""
+    """Return the warning for one hook item (a hook file or a hooked skill) parked."""
+    from .frontmatter_hooks import SKILL_FILE
+
+    skill = Path(item).name == SKILL_FILE
+    what = f"skill '{item}'" if skill else f"hook file '{item}'"
+    because = " (its frontmatter declares hooks)" if skill else ""
     if reason == REASON_DENIED:
         # apm approve cannot clear a deny; point at the deciding layer instead.
         return (
-            f"Parked hook file '{item}' ({package}): denied\n"
+            f"Parked {what} ({package}): denied{because}\n"
             f"    Explain: {explain_command(package, user_scope=user_scope)}"
         )
     why = (
@@ -633,7 +668,7 @@ def parked_hook_message(package: str, item: str, reason: str, *, user_scope: boo
         else ("not approved")
     )
     return (
-        f"Parked hook file '{item}' ({package}): {why}\n"
+        f"Parked {what} ({package}): {why}{because}\n"
         f"    Review: {approve_command('--pending', user_scope=user_scope)}  |  "
         f"Re-approve: {approve_command(package, user_scope=user_scope)}"
     )
@@ -716,12 +751,39 @@ def agent_plugin_exec_types(plugin_root: Path | None) -> tuple[str, ...]:
     return tuple(types)
 
 
-def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
+def native_plugin_exec_types(plugin_root: Path, *, skill_hooks: bool = False) -> tuple[str, ...]:
     """Executable types a natively loaded plugin declares (the native gate's union).
 
     The single source for every native path: install admission, lockfile
     status, ``apm approve`` and ``apm policy explain`` all read this set.
+    *skill_hooks* is the caller's gate answer (:func:`skill_hooks_gated`): with it,
+    a skill whose frontmatter declares hooks makes ``hooks`` a type; without it no
+    ``SKILL.md`` frontmatter is read (a gate-off install reads what it did before).
+
+    cost: one walk per plugin root and seal in a read-only pass (the baseline
+    audit checks), which every locked-decision consumer in it reuses
+    (PERF-EXEC-TYPE-MEMO; :func:`~apm_cli.security.trust_fingerprint.exec_type_walk_memo`
+    owns the key); one walk per call elsewhere.
     """
+    from .trust_fingerprint import exec_type_walk_memo
+
+    memo, key = exec_type_walk_memo(Path(plugin_root))
+    if memo is None:
+        return _walk_native_plugin_exec_types(plugin_root, skill_hooks=skill_hooks)
+    # A walk with the skill frontmatter scan also answers a caller that skips it.
+    found = memo.get((key, True))
+    if found is None and not skill_hooks:
+        found = memo.get((key, False))
+    if found is None:
+        found = memo[(key, skill_hooks)] = _walk_native_plugin_exec_types(
+            plugin_root, skill_hooks=skill_hooks
+        )
+    return found
+
+
+def _walk_native_plugin_exec_types(
+    plugin_root: Path, *, skill_hooks: bool = False
+) -> tuple[str, ...]:
     import json
 
     from .executables import scan_package_executables
@@ -741,6 +803,13 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
     for name, exec_type in markers.items():
         if (root / name).exists():
             found[exec_type] = None
+    skills = _plugin_skill_roots(root)
+    if _publisher_skill_bins(skills):
+        found["bin"] = None
+    # A skill frontmatter hook is a hooks item of the plugin (hook_item_files): a
+    # native plugin carrying one is gated, and parked, like one with hook files.
+    if skill_hooks and EXEC_TYPE_HOOKS not in found and _hooked_plugin_skill(root, skills):
+        found[EXEC_TYPE_HOOKS] = None
     for name in _PLUGIN_MANIFESTS:
         manifest = root / name
         if not manifest.is_file():
@@ -754,6 +823,54 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
                 if data.get(key):
                     found[exec_type] = None
     return tuple(found)
+
+
+def _plugin_skill_roots(root: Path) -> list[Path]:
+    """The skill folders a native plugin deploys (#6940 review).
+
+    The default ``skills/<skill>/`` or each supported manifest's declared ones,
+    nested or custom, unioned, resolved by the parser's owner ``plugin_skill_dirs``,
+    so the classifier and install read the same set.
+
+    cost: one manifest read plus one listing per skill root.
+    """
+    import json
+
+    from apm_cli.deps.plugin_parser import plugin_skill_dirs
+
+    # Every supported manifest's skill roots count: one never shadows another.
+    manifests: list[dict] = []
+    for name in _PLUGIN_MANIFESTS:
+        path = root / name
+        if path.is_file() and not path.is_symlink():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                manifests.append(data)
+    skills = {
+        skill for manifest in manifests or [{}] for skill in plugin_skill_dirs(root, manifest)
+    }
+    return sorted(skills)
+
+
+def _publisher_skill_bins(skills: list[Path]) -> bool:
+    """Whether a plugin ships a file in one of its *skills*' ``bin/`` (#6940 review).
+
+    The package scan reads skill binaries under APM's ``.apm/skills/*/bin/``,
+    which a native plugin's sealed view excludes, so the plugin's own skill roots
+    (:func:`_plugin_skill_roots`) are read here.
+
+    cost: one listing per ``bin/``.
+    """
+    for skill in skills:
+        folder = skill / "bin"
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        if any(f.is_file() and not f.name.startswith(".") for f in folder.iterdir()):
+            return True
+    return False
 
 
 # Executable surfaces of a native plugin whose text may reference other files.
@@ -830,6 +947,60 @@ def _trust_context(allow_executables: Any) -> ExecTrustContext | None:
     return ctx
 
 
+def _hooked_plugin_skill(root: Path, skills: list[Path]) -> bool:
+    """Whether a skill the plugin deploys declares hooks in its frontmatter.
+
+    The plugin's own skill folders (:func:`_plugin_skill_roots`, manifest paths
+    included) and every folder the split install reads (``hooked_skill_files``).
+    cost: one frontmatter read per ``SKILL.md``, shared per command with the deploy
+    plan (``skill_declares_hooks``); only when the caller's gate answer asks.
+    """
+    from apm_cli.utils.path_security import has_symlink_component
+
+    from .frontmatter_hooks import SKILL_FILE, hooked_skill_files, skill_declares_hooks
+
+    resolved = Path(root).resolve()
+    for skill in skills:
+        path = skill / SKILL_FILE
+        if skill_declares_hooks(path) and not has_symlink_component(resolved, path):
+            return True
+    return bool(hooked_skill_files(root))
+
+
+def skill_hooks_gated(allow_executables: Any) -> bool:
+    """The gate answer every native type-set caller passes as ``skill_hooks``.
+
+    True when the executables gate is on for *allow_executables* (an allow map,
+    its trust context or an :class:`ExecTrustContext`); a gate-off command reads
+    no skill frontmatter.
+    """
+    ctx = _trust_context(allow_executables)
+    return ctx is not None and ctx.gate_enabled
+
+
+def _sealed_classification(
+    plugin_root: Path, *, skill_hooks: bool = False
+) -> tuple[tuple[str, ...], str | None, str | None]:
+    """``(exec types, APM-owned reference, why unverifiable)`` judged on the sealed bytes
+    the copy publishes (:func:`~.trust_fingerprint.sealed_view`, #6825 review).
+
+    A member the seal cannot verify fails closed: the plugin counts as declaring
+    hooks and MCP servers (so a transitive one needs trust even with the gate off)
+    and the admission refuses it as changed (#6825 review).
+    """
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    from .trust_fingerprint import sealed_view
+
+    try:
+        with sealed_view(plugin_root) as judged:
+            types = native_plugin_exec_types(judged, skill_hooks=skill_hooks)
+            return types, apm_owned_reference(judged), None
+    except (SealedImageChangedError, OSError) as exc:
+        why = str(exc) or "a sealed member could not be verified"
+        return (EXEC_TYPE_HOOKS, EXEC_TYPE_MCP), None, why
+
+
 def admit_native_plugin(
     allow_executables: Any,
     package_keys: tuple[str, ...],
@@ -861,10 +1032,12 @@ def admit_native_plugin(
     - otherwise                            -> parked ``unapproved-executables``
     """
     ctx = _trust_context(allow_executables)
-    gate_on = ctx is not None and ctx.gate_enabled
+    gate_on = skill_hooks_gated(ctx)
     if not gate_on and not transitive:
         return Admission(True, None, LAYER_GATE_DISABLED)
-    exec_types = native_plugin_exec_types(plugin_root)
+    exec_types, owned_reference, unverified = _sealed_classification(
+        Path(plugin_root), skill_hooks=gate_on
+    )
     needs_trust = transitive and EXEC_TYPE_MCP in exec_types
     if not gate_on:
         if not needs_trust:
@@ -891,14 +1064,14 @@ def admit_native_plugin(
             decision = resolve_exec_decision(ctx, key, exec_type)
             if decision.trust_state == TRUST_DENIED:
                 return Admission(False, REASON_DENIED, decision.deciding_layer)
-    reference = apm_owned_reference(Path(plugin_root)) or unpinned_apm_copy(Path(plugin_root))
+    reference = owned_reference or unpinned_apm_copy(Path(plugin_root))
     if reference is not None:
         return Admission(False, REASON_APM_REFERENCE, LAYER_DEFAULT_DENY, detail=reference)
     from .trust_fingerprint import native_seal_changed
 
-    # The checks above read the live tree; the copy publishes the sealed bytes. They
-    # judge the same content only while the tree still equals its seal (#6802).
-    changed = native_seal_changed(Path(plugin_root))
+    # The checks above read the sealed bytes; the copy publishes them only while the
+    # live tree still equals its seal (#6802).
+    changed = unverified or native_seal_changed(Path(plugin_root))
     if changed is not None:
         return Admission(False, REASON_DEFINITION_CHANGED, LAYER_DEFAULT_DENY, detail=changed)
     if pinned is not None:
@@ -922,13 +1095,15 @@ def admit_native_plugin(
     return Admission(False, REASON_UNAPPROVED, LAYER_DEFAULT_DENY, detail=detail)
 
 
-def native_declaration(declaration: Any, plugin_root: Path) -> Any:
-    """Return *declaration* as the native gate judges it: one plugin, its type set."""
+def native_declaration(declaration: Any, plugin_root: Path, *, skill_hooks: bool = False) -> Any:
+    """Return *declaration* as the native gate judges it: one plugin, its type set.
+
+    *skill_hooks*: the caller's gate answer (:func:`native_plugin_exec_types`).
+    """
     from dataclasses import replace
 
-    return replace(
-        declaration, native_plugin=True, native_exec_types=native_plugin_exec_types(plugin_root)
-    )
+    types = native_plugin_exec_types(plugin_root, skill_hooks=skill_hooks)
+    return replace(declaration, native_plugin=True, native_exec_types=types)
 
 
 def parked_plugin_message(
@@ -989,6 +1164,8 @@ class HookPinMismatch:
     reason: str
 
     def describe(self) -> str:
+        from apm_cli.core.remediation import scoped_command
+
         why = (
             "its definition changed since approval"
             if self.reason == REASON_DEFINITION_CHANGED
@@ -996,7 +1173,8 @@ class HookPinMismatch:
         )
         return (
             f"{self.package}: hook file '{self.item}' is deployed per apm.lock.yaml but "
-            f"{why}; re-approve with 'apm approve {self.package}' or retire it with 'apm install'"
+            f"{why}; re-approve with '{scoped_command(f'apm approve {self.package}')}' or "
+            f"retire it with '{scoped_command('apm install')}'"
         )
 
 
@@ -1016,7 +1194,6 @@ def recorded_hook_pin_mismatches(
     here: the deny ladder owns that verdict. *ctx* may be a provider; it is
     called only for a package the lock records as deploying hook files.
     """
-    from apm_cli.integration.hook_integrator import HookIntegrator
 
     from .executables import TRUST_DEPLOYED
 
@@ -1024,15 +1201,19 @@ def recorded_hook_pin_mismatches(
         recorded_status in (None, TRUST_DEPLOYED) or EXEC_TYPE_HOOKS in recorded_allowed
     )
     root = install_path.resolve()
-    hook_files = HookIntegrator().find_hook_files(root) if recorded_deployed else []
-    if not hook_files:
+    if not recorded_deployed:
+        return []
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    # A row locked with the gate off held no pins: a stale exec status reports it first.
+    if recorded_status is None and not HookIntegrator().find_hook_files(root):
         return []
     if callable(ctx):
         ctx = ctx()
     if ctx is None or not ctx.gate_enabled or not has_item_pins(ctx, package_keys, EXEC_TYPE_HOOKS):
         return []
     mismatches: list[HookPinMismatch] = []
-    for hook_file in hook_files:
+    for hook_file in hook_item_files(root):
         verdict = admit(ctx, hook_subject(package_keys, root, hook_file))
         if not verdict.allowed and verdict.reason != REASON_DENIED:
             mismatches.append(
@@ -1133,7 +1314,6 @@ def pinned_exec_status(
     Returns ``{exec_type: deployed | gated_pending_approval | denied}`` only for
     types the package pins; other types keep the type-level resolution.
     """
-    from apm_cli.integration.hook_integrator import HookIntegrator
 
     from .executables import TRUST_DEPLOYED, TRUST_GATED
 
@@ -1144,8 +1324,7 @@ def pinned_exec_status(
         root = install_path.resolve()
         if exec_type == EXEC_TYPE_HOOKS:
             subjects = [
-                hook_subject(package_keys, root, hook_file)
-                for hook_file in HookIntegrator().find_hook_files(root)
+                hook_subject(package_keys, root, hook_file) for hook_file in hook_item_files(root)
             ]
         else:
             subjects = _package_mcp_subjects(
@@ -1175,12 +1354,14 @@ class TypeVerdict:
     pinned: bool = False
     content_blind: bool = False
     shadowed: tuple[str, ...] = ()
+    deciding_key: str | None = None  # the deny entry's name when not the package's own key
 
 
 def _type_decision(ctx: ExecTrustContext, package_keys: tuple[str, ...], exec_type: str):
-    """Best decision across the candidate keys (allowed > denied > gated)."""
+    """Decision across the candidate keys (denied > allowed > gated): the keys name
+    the same package bytes, so a deny on any of them wins (``denied_exec_types``)."""
     decisions = [resolve_exec_decision(ctx, key, exec_type) for key in package_keys]
-    for wanted in (lambda d: d.allowed, lambda d: d.trust_state == TRUST_DENIED):
+    for wanted in (lambda d: d.trust_state == TRUST_DENIED, lambda d: d.allowed):
         for decision in decisions:
             if wanted(decision):
                 return decision
@@ -1268,6 +1449,7 @@ def package_type_verdicts(
                 decision.deciding_layer,
                 pinned=is_pinned,
                 shadowed=tuple(dict.fromkeys(shadowed)),
+                deciding_key=decision.deciding_key,
             )
         elif exec_type in pinned:
             state = pinned[exec_type]
@@ -1322,8 +1504,16 @@ def package_exec_decision(
     exec_types: tuple[str, ...] | list[str],
     *,
     native: bool = False,
+    withheld: tuple[str, ...] = (),
+    transitive: bool = False,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return the worst-case ``exec_status`` and the declared types still allowed.
+
+    *transitive* is the package's place in the graph (below a direct dependency), so a
+    replay judges a locked transitive package as install did (#6940 review).
+
+    A *withheld* type is one the write leaves out (#6825 review): an allowed one
+    counts as pending approval and is never listed allowed; a deny stays a deny.
 
     The allowed types are what a gated or denied row records as
     ``exec_allowed_types`` (#3991): the worst case alone cannot show a partial
@@ -1335,10 +1525,14 @@ def package_exec_decision(
         return None, ()
     status: str | None = None
     allowed: set[str] = set()
-    verdicts = package_type_verdicts(ctx, package_keys, install_path, exec_types, native=native)
+    verdicts = package_type_verdicts(
+        ctx, package_keys, install_path, exec_types, native=native, transitive=transitive
+    )
     for exec_type, verdict in verdicts.items():
-        status = more_severe_exec_status(status, "deployed" if verdict.allowed else verdict.state)
-        if verdict.allowed:
+        held = verdict.allowed and exec_type in withheld
+        state = TRUST_GATED if held else "deployed" if verdict.allowed else verdict.state
+        status = more_severe_exec_status(status, state)
+        if verdict.allowed and not held:
             allowed.add(exec_type)
     partial = allowed and len(allowed) < len(verdicts)
     return status, tuple(sorted(allowed)) if partial else ()
@@ -1695,7 +1889,10 @@ def package_pins(
         # The plugin pin admits the native install; item pins cover a split
         # install of the same package (best effort: an unpinnable item parks).
         split = package_pins(root, transitive=transitive, registry_resolver=registry_resolver)
-        return [native_plugin_pin(root), *(pin for pin in split if pin.fingerprint is not None)]
+        # Pins are shown and recorded only for consent (a prompt or apm approve),
+        # which judges skill frontmatter hooks as the split scan does.
+        pin = native_plugin_pin(root, skill_hooks=True)
+        return [pin, *(item for item in split if item.fingerprint is not None)]
     pins: list[PinnedItem] = []
     for hook_file in HookIntegrator().find_hook_files(root):
         # One read serves the commands shown and the pin that binds them (#6261).
@@ -1715,6 +1912,23 @@ def package_pins(
                 error,
                 details=lines[1:],
                 source=_shown_path(hook_file),
+            )
+        )
+    from .frontmatter_hooks import hooked_skill_files
+
+    for skill_file in hooked_skill_files(root):
+        try:
+            fingerprint, error = skill_hook_fingerprint(root, skill_file), None
+        except OSError as exc:
+            fingerprint, error = None, str(exc)
+        pins.append(
+            PinnedItem(
+                EXEC_TYPE_HOOKS,
+                hook_item_key(root, skill_file),
+                fingerprint,
+                "hooks declared in the skill's frontmatter",
+                error,
+                source=_shown_path(skill_file),
             )
         )
 
@@ -1754,11 +1968,11 @@ def package_pins(
     return pins
 
 
-def native_plugin_pin(plugin_root: Path) -> PinnedItem:
+def native_plugin_pin(plugin_root: Path, *, skill_hooks: bool = False) -> PinnedItem:
     """The single whole-plugin item ``apm approve`` records for a native plugin."""
     from apm_cli.utils.content_hash import native_plugin_files
 
-    types = native_plugin_exec_types(plugin_root)
+    types = native_plugin_exec_types(plugin_root, skill_hooks=skill_hooks)
     try:
         files = len(native_plugin_files(plugin_root))
     except (OSError, ValueError):
@@ -1787,7 +2001,9 @@ def approval_scan_dir(source_dir: Path, installed_dir: Path) -> Path:
     return source_dir
 
 
-def installed_content_matches_lock(locked_dependency: Any, package_dir: Path) -> bool:
+def installed_content_matches_lock(
+    locked_dependency: Any, package_dir: Path, lockfile: Any = None
+) -> bool:
     """Return whether installed bytes still match the locked content hash.
 
     ``apm approve`` hashes what is in ``apm_modules``; this refuses to pin a
@@ -1797,17 +2013,14 @@ def installed_content_matches_lock(locked_dependency: Any, package_dir: Path) ->
     expected = getattr(locked_dependency, "content_hash", None)
     if locked_dependency is None or not expected or locked_dependency.is_local_source:
         return True
-    from apm_cli.deps.carried_license import carried_license_paths
-    from apm_cli.utils.content_hash import verify_package_hash
+    from apm_cli.install.nested_packages import matches_locked_hash, nested_rows_match_lock
 
-    excluded = carried_license_paths(tuple(locked_dependency.carried_licenses or ()))
     try:
-        return verify_package_hash(
-            package_dir,
-            expected,
-            exclude=excluded,
-            framed=getattr(locked_dependency, "content_hash_framed", True),
-        )
+        # The outer hash leaves nested packages' folders to their own rows (#7330),
+        # so the approved package's bytes are proved only when those rows match too.
+        if not nested_rows_match_lock(package_dir, locked_dependency, lockfile):
+            return False
+        return matches_locked_hash(package_dir, locked_dependency, lockfile)
     except (OSError, ValueError):
         return False
 

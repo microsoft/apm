@@ -246,9 +246,20 @@ _KILL_VALUES = frozenset({"0", "false", "no", "off"})
 # W3d A2 (allowlist): a full install attests only when every warning-or-error
 # line it printed is a notice the attested hit re-judges and prints live.
 _WARNING_LINE = re.compile(r"^\s*\[[!x]\]")
-_LIVE_NOTICES = (re.compile(r"^\s*\[!\] Parked MCP server '"),)
+
+
+# The one empty-policy banner text (core/command_logger emits it). A hit re-runs the
+# policy gate and prints its outcome live, so the whole line is a live notice (#6616).
+EMPTY_POLICY_BANNER = "Org policy at {src} is present but empty; no enforcement applied"
+_BANNER_HEAD, _, _BANNER_TAIL = EMPTY_POLICY_BANNER.partition("{src}")
+_LIVE_NOTICES = (
+    re.compile(r"^\s*\[!\] Parked MCP server '"),
+    re.compile(rf"^\s*\[!\] {re.escape(_BANNER_HEAD)}.+{re.escape(_BANNER_TAIL)}\s*$"),
+)
 _ELAPSED = "\x00elapsed\x00"
-_ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
+# The one elapsed stamp a verified no-op prints: the up-to-date line, or the summary a
+# converged native plugin row renders, as the full run does (core/command_logger.py).
+_ELAPSED_RE = re.compile(r"(up to date in |\d APM dependenc(?:y|ies) in )\d+\.\d(s\.)")
 _CLOCK_RE = re.compile(
     r"\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|min|sec|seconds|minutes|hours|days) (?:ago|left|remaining)\b|expires in"
 )
@@ -414,8 +425,14 @@ def _inputs(
     notice: str,
     policy_files: list[str],
     home_roots: list[str],
+    *,
+    lock: Any,
 ) -> None:
-    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state."""
+    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state.
+
+    *lock* is the parsed form of *lock_text* (the MAC'd bytes): what the lock holds is
+    read from it, never from a byte search a YAML escape could spell around.
+    """
     if os.path.lexists(os.path.join(root, ".apm")):
         raise ValueError("root .apm sources")  # not verdict inputs: never recorded, never a hit
     digest.put("version", str(RECORD_VERSION).encode())
@@ -455,6 +472,7 @@ def _inputs(
 
     for path in home_roots:  # a harness installed later is a personal target (#6608 C3d)
         digest.put(f"home-harness:{path}", verdict_inputs.home_root_kind(path))
+    digest.put("team-git", verdict_inputs.team_git_inputs(root))  # what inference reads
     from apm_cli.native_plugins import claude_managed_policy
 
     # Read-only system policy whose allowlist changes install output (#6411).
@@ -480,8 +498,9 @@ def _inputs(
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
     _key_policy_files(digest, policy_files)
-    _key_admin_policy(digest)
-    from apm_cli.install import verdict_inputs
+    from apm_cli.install import verdict_inputs, verdict_policy
+
+    verdict_policy._key_admin_policy(digest)
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
     for name in _GOVERNED_DIRS:
@@ -491,6 +510,10 @@ def _inputs(
             here = f"{name}/{rel}" if rel else name
             listing = [entry.name for entry in files] + ["/", *dirs]
             digest.put(f"listing:{here}", "\x00".join(listing).encode("utf-8", "surrogateescape"))
+            if here == _NATIVE_ROOTS or here.startswith(f"{_NATIVE_ROOTS}/"):
+                from apm_cli.install.verdict_native import key_modes
+
+                key_modes(digest, here, files)
             for entry in files:
                 if f"{here}/{entry.name}" in deployed and not entry.is_symlink():
                     continue  # its bytes are judged against the MAC'd lock (_deployed_intact)
@@ -501,6 +524,20 @@ def _inputs(
                     )
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
+    native = [
+        row
+        for row in (lock.get("dependencies") or [] if isinstance(lock, dict) else [])
+        if isinstance(row, dict) and row.get("native_plugin") is not None
+    ]
+    if native or not isinstance(lock, dict):
+        from apm_cli.install import verdict_native
+
+        verdict_native.key_native_rows(digest, native, str(root), lock=lock)  # #6332
+
+
+# native_plugins/record.PLUGINS_RELATIVE (asserted equal in the cells): importing the
+# record owner costs a hit more than the whole replay.
+_NATIVE_ROOTS = ".agents/plugins"
 
 
 def governs_outside_target_roots(directories) -> bool:
@@ -536,28 +573,6 @@ def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
     digest.put("policy-files", "\x00".join(policy_files).encode("utf-8", "surrogateescape"))
     for path in policy_files:
         digest.put(f"policy-file:{path}", content_identity(path).encode())
-
-
-def _key_admin_policy(digest: _Digest) -> None:
-    """The admin policy files are live inputs (#3703 slice 2, #6724 review): adding,
-    removing, tightening or replacing one never replays a verdict recorded without it.
-
-    The admin owner computes the identity; one it cannot compute never replays. A
-    writer records only against the bytes its run enforced (T1), and an admin layer
-    that governs unmanaged files outside the keyed target roots never records (T2).
-    """
-    from apm_cli.policy import admin_source
-
-    try:
-        identity, governed = admin_source.admin_record_inputs()  # silent (#6724 U2)
-    except Exception as exc:
-        raise ValueError("admin policy identity") from exc
-    enforced = admin_source.enforced_admin_identity()
-    if enforced is not None and enforced != identity:
-        raise ValueError("admin policy changed after the run enforced it")
-    if governs_outside_target_roots(governed):
-        raise ValueError("admin policy governs unmanaged files outside the target roots")
-    digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing
@@ -646,8 +661,17 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
 
     if not _provable(lock):
         return False
+    from apm_cli.install.nested_packages import NestingIndex
+
     proven: set[str] = set()
-    for dep in lock.get("dependencies") or []:
+    rows = lock.get("dependencies") or []
+    # Packages the lock places inside another's folder: their own row covers them (#7330).
+    located = [_package_parts(dep.get) for dep in rows]
+    nesting = NestingIndex(
+        (str(n), tuple(p) if p else None, bool(dep.get("content_hash")))
+        for n, (p, dep) in enumerate(zip(located, rows, strict=True))
+    )
+    for number, dep in enumerate(rows):
         for rel, expected in (dep.get("deployed_file_hashes") or {}).items():
             if has_linked_parent(root, rel, proven):
                 return False  # the engine never deploys through a link (#5438)
@@ -655,7 +679,7 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
             # The engine's own judgment of a present deployed file (diff_apply._plan_files).
             if data is None or f"sha256:{canonical_digest(data)}" != expected:
                 return False
-        parts = _package_parts(dep.get)
+        parts = located[number]
         expected = dep.get("content_hash")
         package = root.joinpath("apm_modules", *parts) if parts else None
         if package is None or package.is_symlink() or not package.is_dir():
@@ -668,7 +692,13 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
         # The package bytes and its carried licence copies (W3d R3), in one walk that
         # also refuses entries the hash skips: links, special files, excluded names.
         if not verify_locked_package(
-            package, str(expected), records, framed=framed, whole_tree=True
+            package,
+            str(expected),
+            records,
+            framed=framed,
+            whole_tree=True,
+            nested=nesting.nested_dirs(str(number)),
+            descendants=nesting.descendant_dirs(str(number)),
         ):
             return False
         from apm_cli.install.cache_pin import marker_is_current
@@ -702,19 +732,15 @@ class _Miss(Exception):
     """The record does not prove this run; the message (if any) is the trace reason."""
 
 
-def load_lock(lock_text: bytes) -> Any:
-    """The YAML lock as the replay reads it (the projection's writer parses the same way)."""
-    import yaml
-
-    return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
-
-
 def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> Any:
     """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
     from apm_cli.install import lock_projection
 
-    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
-    return projected if projected is not None else load_lock(lock_text)
+    try:
+        projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    except lock_projection.Stale:
+        raise _Miss("record version") from None
+    return projected if projected is not None else lock_projection.load_lock(lock_text)
 
 
 def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> tuple[dict, str]:
@@ -772,6 +798,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
             notice,
             policy_files,
             home_roots,
+            lock=lock,
         )
         if attested:
             digest.put("disposition", str(record.get("disposition")).encode())
@@ -856,6 +883,9 @@ def replay(argv: list[str]) -> bool:
 
         lock = acquire_lifecycle_lock()  # never over a concurrent install's partial state
         record, stdout_text = _verified_stdout(argv, Path.cwd())
+        from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+        discard_staging_leftovers(Path.cwd())  # a no-op install clears them too (#7223)
         stderr_text = str(record.get("stderr", ""))
         for stream, text in ((sys.stdout, stdout_text), (sys.stderr, stderr_text)):
             text.encode(getattr(stream, "encoding", None) or "utf-8")

@@ -8,7 +8,7 @@ sidebar:
 Execute a script defined in the `scripts:` section of `apm.yml`. Modeled on `npm run`: script bodies are shell commands, typically a prompt piped to a runtime CLI (Copilot, Claude, Codex, llm, etc.).
 
 :::caution[Experimental]
-The `run` command surface is marked experimental. Flags and behavior may change before 1.0.
+The `run` command surface is marked experimental. Flags and behavior may change in any release.
 :::
 
 ## Synopsis
@@ -98,7 +98,7 @@ $ apm run --list
  [>] = default script (runs when no script name specified)
 ```
 
-The Command column shows a command as written only when every word is a plain literal: ASCII letters, digits, `.`, `_`, `-` and `/`, with no option, absolute path, quoting, expansion, redirection or operator, and no word that looks like a credential or token. Any other command shows as its program word followed by `[REDACTED]`. A script such as `review: cat review.prompt.md` lists as written. The project-root variable `${CLAUDE_PROJECT_DIR}` is shown by name, never expanded, when the rest of its word is a plain relative path.
+The Command column shows a command as written only when every word is a plain literal: ASCII letters, digits, `.`, `_`, `-` and `/`, with no option, absolute path, quoting, expansion, redirection or operator, and no word that looks like a credential or token. Any other command shows as its program word followed by `[REDACTED]`. A script such as `review: cat review.prompt.md` lists as written. A Windows path is judged like its `/` spelling: a relative one (`.apm\compiled\review.txt`) shows as written, while a drive (`C:\...`) or UNC (`\\server\...`) path is absolute and shows as `[REDACTED]`. Credential masking still applies. The project-root variable `${CLAUDE_PROJECT_DIR}` is shown by name, never expanded, when the rest of its word is a plain relative path.
 
 With no `scripts:` in `apm.yml`, it prints `[!] No scripts found.` and an example block to paste.
 
@@ -108,9 +108,9 @@ Without `--list`, a bare `apm run` with no `start` script also prints the script
 $ apm run
 [x] No script specified and no 'start' script defined in apm.yml
 [i] Available scripts:
-   claude   claude -p hello-world.prompt.md
-   codex    codex exec --skip-git-repo-check hello-world.prompt.md
-   llm      llm < hello-world.prompt.md
+   claude   claude [REDACTED]
+   codex    codex [REDACTED]
+   llm      llm [REDACTED]
 ```
 
 ## Argument forwarding

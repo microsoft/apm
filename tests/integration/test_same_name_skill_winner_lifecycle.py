@@ -21,7 +21,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from apm_cli.install.skill_winners import shadowed_skill_message
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import (
     HOST,
     MarketplacePackWorld,
@@ -44,6 +46,7 @@ pytestmark = [
 ]
 
 _TARGETS = ("claude", "copilot")
+_SHADOW = "Skill 'review': kept"
 
 
 def _publish(world: MarketplacePackWorld, name: str, *, skill: bool, deps=()) -> str:
@@ -98,9 +101,11 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     for folder in copies:
         assert folder in tools_files, (folder, tools_files)
         assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
-    warning = [line for line in installed.stdout.splitlines() if "review" in line and "[!]" in line]
-    assert len(warning) == 1, text
-    assert "acme/tools" in warning[0] and "acme/extras" in warning[0], warning
+    # #7075 grouping, at the 1.0.0 warning level (D2): one [!] line names both packages.
+    named = [line for line in installed.stdout.splitlines() if "Skill 'review'" in line]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!] "), text
+    assert _SHADOW in named[0], named
+    assert "acme/tools" in named[0] and "acme/extras" in named[0], named
 
     settled = tree_bytes(consumer)
     again = world.apm(consumer, "install", "--no-policy")
@@ -112,7 +117,7 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     assert verbose.returncode == 0, detail
     assert tree_bytes(consumer) == settled, detail
     lines = (verbose.stdout + verbose.stderr).splitlines()
-    shadowed = [line for line in lines if "Skill 'review' not deployed" in line]
+    shadowed = [line for line in lines if "Skill 'review': kept" in line]
     assert len(shadowed) == 1, detail
     assert "acme/extras" in shadowed[0] and "acme/tools" in shadowed[0], shadowed
     for line in lines:
@@ -186,10 +191,11 @@ def test_direct_skill_survives_bundle_selection_and_targeted_install(
         assert all(row["owners"] == [owner] and row["active_owner"] == owner for row in rows)
         assert {row["value"]: row["content_hash"] for row in rows} == {folder: None, path: digest}
         if first or not selected:
-            warnings = [line for line in result.stdout.splitlines() if "Skill 'review'" in line]
-            assert len(warnings) == 1 and all(
-                s in warnings[0] for s in ("acme/extras", owner, "wins")
-            )
+            # #7075 grouping, at the 1.0.0 warning level (D2): one [!] line naming
+            # kept and skipped.
+            named = [line for line in result.stdout.splitlines() if "Skill 'review'" in line]
+            assert len(named) == 1 and named[0].lstrip().startswith("[!] "), output(result)
+            assert all(s in named[0] for s in ("acme/extras", owner, "kept", "skipped"))
         if not first:
             assert after == before
 
@@ -289,7 +295,9 @@ def test_only_an_eligible_skill_source_can_shadow_a_deeper_provider(
         lock = world.lock(project)
         assert lock_dep(lock, "acme/extras")["depth"] == 2
         assert bool(lock_dep(lock, "acme/tools").get("subset_pairings")) is paired
-        assert "Skill 'review' not deployed" not in output(result), output(result)
+        # Non-vacuous (#7075): the absent phrase is the shadow line's own opening.
+        assert shadowed_skill_message("review", ("acme/x",), ["acme/y"])[0].startswith(_SHADOW)
+        assert _SHADOW not in output(result), output(result)
         _assert_skill_owner(project, lock, "claude", "review", "extras")
         if paired:
             _assert_skill_owner(project, lock, "claude", "lint", "tools")
@@ -452,9 +460,161 @@ def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
     for folder in copies:
         assert folder in alpha_files, (folder, alpha_files)
         assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
-    shadowed = [line for line in installed.stdout.splitlines() if "not deployed" in line]
+    shadowed = [line for line in installed.stdout.splitlines() if "Skill 'review': kept" in line]
     assert len(shadowed) == 1, text
     assert all(name in shadowed[0] for name in ("acme/extras", "acme/alpha")), shadowed
     settled = tree_bytes(consumer)
     again = world.apm(consumer, "install", "--no-policy")
     assert tree_bytes(consumer) == settled, output(again)
+
+
+def _publish_skill(world: MarketplacePackWorld, name: str, skill: str, title: str = "") -> str:
+    root = world.isolated.package_root / name
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\ndescription: {name}\n")
+    body = skill_md(title or skill, f"from {name}")
+    write(root / ".apm" / "skills" / skill / "SKILL.md", body)
+    _, commit = world.publish(name, root)
+    return commit.sha
+
+
+_RENAMED_TIE = "Rename one skill to keep both."
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param("Review", "review", id="case-variant"),
+        pytest.param("review", "review", id="same-name"),
+        pytest.param("Review", "other", id="distinct"),
+    ],
+)
+def test_skills_that_deploy_under_one_name_warn_once_and_the_first_declared_wins(
+    tmp_path: Path, apm_binary_path: Path, first: str, second: str
+) -> None:
+    """#7083: alpha ships skill `Review`, beta `review`; both deploy as folder `review`.
+
+    The install that creates the tie prints one [!] line naming both source names,
+    both packages, the kept one and the fix; the first declared wins (req-pr-003). A
+    repeat install says nothing. A same-name tie stays silent, as on 1.0.0 (#6300),
+    and distinct names (`Review`, `other`) deploy both with no warning. Uninstalling
+    the winner deploys the other package's copy.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    alpha = _publish_skill(world, "alpha", first)
+    beta = _publish_skill(world, "beta", second)
+    deps = (
+        {"git": remote_url("alpha"), "ref": alpha},
+        {"git": remote_url("beta"), "ref": beta},
+    )
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=deps)
+
+    installed = world.apm(consumer, "install")
+
+    text = output(installed)
+    warned = [line for line in installed.stdout.splitlines() if _RENAMED_TIE in line]
+    # One [!] in total for a renamed tie (the grouped same-name line never repeats it).
+    bangs = [line for line in installed.stdout.splitlines() if "[!]" in line]
+    if second in (first, "other"):
+        assert not bangs, text
+    else:
+        assert len(warned) == 1 and bangs == warned, text
+        line = " ".join(warned[0].split())
+        assert line.startswith("[!] "), line
+        alpha_label, beta_label = f"{HOST}/acme/alpha", f"{HOST}/acme/beta"
+        for fact in (f"'Review' (from '{alpha_label}')", f"'review' (from '{beta_label}')"):
+            assert fact in line, line
+        assert "both deploy as skill 'review', so one folder cannot hold both" in line, line
+    copies = _review_copies(consumer)
+    assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, (copies, text)
+    assert all("from alpha" in body for body in copies.values()), (copies, text)
+    if second == "other":  # no tie: beta's skill deploys under its own name
+        others = sorted(consumer.glob("*/skills/other/SKILL.md"))
+        assert [path.parent.parent.parent.name for path in others] == [".agents", ".claude"]
+        assert all("from beta" in path.read_text(encoding="utf-8") for path in others), text
+        return
+    lock = world.lock(consumer)
+    assert not lock_dep(lock, "acme/beta").get("deployed_files"), lock
+
+    settled = tree_bytes(consumer)
+    again = world.apm(consumer, "install")
+    assert _RENAMED_TIE not in again.stdout, output(again)
+    assert tree_bytes(consumer) == settled, output(again)
+    # A new, unrelated dependency rewrites the lock but creates no tie: still silent.
+    gamma = _publish(world, "gamma", skill=False)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"]["apm"].append({"git": remote_url("gamma"), "ref": gamma})
+    dump_yaml(manifest, consumer / "apm.yml")
+    widened = world.apm(consumer, "install")
+    assert lock_dep(world.lock(consumer), "acme/gamma"), output(widened)
+    assert _RENAMED_TIE not in widened.stdout, output(widened)
+    assert _review_copies(consumer) == copies, output(widened)
+
+    removed = world.apm(consumer, "uninstall", remote_url("alpha"))
+    copies = _review_copies(consumer)
+    assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, output(removed)
+    assert all("from beta" in body for body in copies.values()), (copies, output(removed))
+    assert _RENAMED_TIE not in removed.stdout, output(removed)
+
+
+def test_installing_a_package_whose_skill_deploys_under_an_installed_name_warns_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7083: alpha (`Review`) is installed; `apm install <beta>` adds beta (`review`).
+
+    That targeted install creates the tie, so it prints the one [!] line naming both
+    source names and packages, though alpha is not reinstalled; alpha's copy stays.
+    A later full install says nothing.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    alpha = _publish_skill(world, "alpha", "Review")
+    beta = _publish_skill(world, "beta", "review")
+    consumer = world.consumer(
+        "consumer", targets=_TARGETS, deps=({"git": remote_url("alpha"), "ref": alpha},)
+    )
+    first = world.apm(consumer, "install")
+    assert "[!]" not in first.stdout, output(first)
+
+    added = world.apm(consumer, "install", f"{remote_url('beta')}#{beta}")
+
+    text = output(added)
+    bangs = [" ".join(line.split()) for line in added.stdout.splitlines() if "[!]" in line]
+    assert len(bangs) == 1 and _RENAMED_TIE in bangs[0], text
+    for fact in (f"'Review' (from '{HOST}/acme/alpha')", f"'review' (from '{HOST}/acme/beta')"):
+        assert fact in bangs[0], bangs
+    copies = _review_copies(consumer)
+    assert set(copies) == {".agents/skills/review", ".claude/skills/review"}, (copies, text)
+    assert all("from alpha" in body for body in copies.values()), (copies, text)
+    assert not lock_dep(world.lock(consumer), "acme/beta").get("deployed_files"), text
+
+    again = world.apm(consumer, "install")
+    assert "[!]" not in again.stdout, output(again)
+
+
+def test_a_renamed_tie_names_untrusted_folder_names_on_one_escaped_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7083: skill folder names are package content. alpha ships `Re<ESC>view`, beta
+    `re<LF>view`; both deploy as `review`. The one [!] line shows each name escaped
+    (`Re?view`, `re?view`): no raw ESC or BEL, and the newline cannot forge a line."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    try:
+        alpha = _publish_skill(world, "alpha", "Re\x1bview", title="review")
+        beta = _publish_skill(world, "beta", "re\nview", title="review")
+    except OSError as error:  # a file system that refuses control bytes in names
+        pytest.skip(f"control bytes in folder names refused here: {error}")
+    deps = (
+        {"git": remote_url("alpha"), "ref": alpha},
+        {"git": remote_url("beta"), "ref": beta},
+    )
+    consumer = world.consumer("consumer", targets=_TARGETS, deps=deps)
+
+    installed = world.apm(consumer, "install")
+
+    said = installed.stdout + installed.stderr
+    assert "\x1b" not in said and "\x07" not in said, repr(said)
+    bangs = [line for line in installed.stdout.splitlines() if "[!]" in line]
+    assert len(bangs) == 1 and _RENAMED_TIE in bangs[0], said
+    line = " ".join(bangs[0].split())
+    assert f"'Re?view' (from '{HOST}/acme/alpha')" in line, line
+    assert f"'re?view' (from '{HOST}/acme/beta')" in line, line
+    assert not [row for row in said.splitlines() if row.lstrip().startswith("view'")], said

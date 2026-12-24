@@ -49,7 +49,9 @@ from .transport_selection import (
     TransportAttempt,
     TransportPlan,
     fallback_port_warning,
+    first_fallback_notice,
     initial_transport_scheme,
+    ssh_only_plan,
 )
 
 if TYPE_CHECKING:
@@ -308,6 +310,11 @@ class CloneEngine:
             else None
         )
 
+        # An anonymous-HTTPS dependency's HTTPS attempts go anonymously (#7253); the plan
+        # owner marks them, and every gate below follows that one predicate.
+        from .host_backends import anonymous_https_transport
+
+        anonymous_https = dep_ref is not None and anonymous_https_transport(dep_ref)
         anonymous_plan = self._transport_selector.select(
             dep_ref=dep_ref,
             cli_pref=self._protocol_pref,
@@ -317,6 +324,7 @@ class CloneEngine:
         )
         public_github_https_first = bool(
             dep_ref is not None
+            and not anonymous_https
             and not dep_ref.is_insecure
             and anonymous_plan.attempts
             and anonymous_plan.attempts[0].scheme == "https"
@@ -328,7 +336,8 @@ class CloneEngine:
             is True
         )
 
-        if public_github_https_first:
+        if public_github_https_first or ssh_only_plan(dep_ref, anonymous_plan):
+            # Anonymous-first HTTPS, or an SSH-only plan: no HTTPS credential lookup.
             dep_token = None
             has_token = False
             dep_auth_ctx = None
@@ -354,6 +363,10 @@ class CloneEngine:
                 clear_git_platform_token_env(env, remove=True)
                 return env
 
+            if attempt.anonymous is True:
+                from ..core.auth_chain import anonymous_git_env
+
+                return anonymous_git_env(host.auth_resolver, None)
             if attempt.use_token:
                 if dep_auth_ctx is not None:
                     return host.auth_resolver.git_env_for_remote(
@@ -497,17 +510,23 @@ class CloneEngine:
                     continue
 
             if not plan.strict and prev_label and prev_scheme and prev_scheme != attempt.scheme:
-                _rich_warning(
+                notice = (
                     f"Protocol fallback: {prev_label} clone of {repo_url_base} "
-                    f"failed; retrying with {attempt.label}.",
-                    symbol="warning",
+                    f"failed; retrying with {attempt.label}."
                 )
+                if first_fallback_notice(notice):
+                    _rich_warning(notice, symbol="warning")
 
             try:
                 _debug(f"Attempting clone with {attempt.label} (URL sanitized)")
                 if lazy_public_attempt:
                     url, authenticated_fallback_used = _run_public_github_attempt()
-                elif is_ado and attempt.scheme == "https" and dep_ref is not None:
+                elif (
+                    is_ado
+                    and attempt.scheme == "https"
+                    and dep_ref is not None
+                    and attempt.anonymous is not True
+                ):
                     if ado_chain_ran:
                         continue
                     ado_chain_ran = True

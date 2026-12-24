@@ -73,7 +73,7 @@ from .github_rate_limit import (
     non_auth_failure_advice,
     raise_for_github_throttle,
 )
-from .transport_selection import ProtocolPreference, initial_transport_scheme
+from .transport_selection import ProtocolPreference, initial_transport_scheme, ssh_only_plan
 
 if TYPE_CHECKING:
     import requests
@@ -548,6 +548,8 @@ class GitReferenceResolver:
             return None, None, anonymous_plan
         if reuse_attempt is not None:
             dep_token, dep_auth_ctx = reuse_attempt
+        elif ssh_only_plan(dep_ref, anonymous_plan):
+            dep_token, dep_auth_ctx = None, None  # an SSH listing looks up no HTTPS credential
         else:
             dep_token = host._resolve_dep_token(dep_ref)
             dep_auth_ctx = host._resolve_dep_auth_ctx(dep_ref)
@@ -599,6 +601,10 @@ class GitReferenceResolver:
             clear_git_auth_env(ls_env)
             ls_env.pop("GIT_ASKPASS", None)
             return ls_env
+        if transport_attempt.anonymous is True:
+            from ..core.auth_chain import anonymous_git_env
+
+            return anonymous_git_env(host.auth_resolver, None)
         if dep_token and transport_attempt.use_token:
             return self._token_git_env(dep_ref, dep_token, dep_auth_ctx)
         if dep_ref.is_azure_devops():

@@ -83,13 +83,7 @@ def read_hook_sidecar(sidecar_path: Path) -> dict[str, Any]:
 
 
 def read_config_past_its_sidecar(
-    json_path: Path,
-    sidecar: Path,
-    root: Path,
-    *,
-    user_scope: bool,
-    container: str,
-    jsonc: bool = False,
+    json_path: Path, sidecar: Path, root: Path, *, user_scope: bool, container: str
 ):
     """Read *json_path* as cleanup does; a corrupt APM sidecar alone is no refusal (R-kept).
 
@@ -100,11 +94,9 @@ def read_config_past_its_sidecar(
 
     try:
         read_cleanup_hook_configs(
-            json_path, sidecar, root, user_scope=user_scope, container=container, jsonc=jsonc
+            json_path, sidecar, root, user_scope=user_scope, container=container
         )
     except OSError as exc:
         if getattr(exc, "sidecar", None) is None:
             raise
-        read_cleanup_hook_configs(
-            json_path, None, root, user_scope=user_scope, container=container, jsonc=jsonc
-        )
+        read_cleanup_hook_configs(json_path, None, root, user_scope=user_scope, container=container)

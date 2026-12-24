@@ -578,3 +578,92 @@ def test_a_write_left_alone_is_credited_to_the_write(tmp_path: Path) -> None:
 
     assert len(credited) == 1
     assert credited[0].st_ino == os.stat(target).st_ino
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows leg")
+def test_windows_follows_no_user_link_and_writes_as_before(tmp_path: Path) -> None:
+    """#5578 platform gate: Windows enters no link roots, so no write binds a link site."""
+    from apm_cli.utils.path_security import (
+        following_user_links,
+        publish_sites_supported,
+        user_link_policy_active,
+    )
+
+    target = tmp_path / "settings.json"
+    with following_user_links([tmp_path]):
+        assert not user_link_policy_active()
+        assert not publish_sites_supported()
+        atomic_write_text(target, '{"a": 1}\n')
+    assert target.read_text(encoding="utf-8") == '{"a": 1}\n'
+
+
+def _later(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Every staging file made so far is *seconds* old."""
+    import time
+
+    real = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: real() + int(seconds * 1_000_000_000))
+
+
+def _leftovers(folder: Path) -> dict[str, str]:
+    import os
+
+    from apm_cli.utils.atomic_io import STAGING_PREFIX
+
+    staged = folder / f"{STAGING_PREFIX}r4prfgdz"
+    staged.write_text("pending\n", encoding="ascii")
+    os.chmod(staged, 0o600)
+    kept = {
+        "apm-atomic-notes.md": "notes\n",
+        "apm-atomic-r4prfgdz1": "nine characters\n",
+        "my-apm-atomic-r4prfgdz": "prefixed\n",
+        "shared.txt": "shared\n",
+    }
+    if sys.platform != "win32":
+        kept["apm-atomic-settings"] = "the user's settings\n"  # the umask's permissions
+    for name, text in kept.items():
+        (folder / name).write_text(text, encoding="ascii")
+    os.chmod(folder / "shared.txt", 0o600)
+    os.link(folder / "shared.txt", folder / "apm-atomic-hardlnk1")  # a second link
+    kept["apm-atomic-hardlnk1"] = "shared\n"
+    return kept
+
+
+def test_an_abandoned_staging_file_goes_and_every_lookalike_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7223: only the exact shape an atomic write leaves goes, on every platform."""
+    from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER, discard_staging_leftovers
+
+    kept = _leftovers(tmp_path)
+    _later(monkeypatch, STAGING_ABANDONED_AFTER + 1)
+
+    assert discard_staging_leftovers(tmp_path) == ["apm-atomic-r4prfgdz"]
+    assert not (tmp_path / "apm-atomic-r4prfgdz").exists()
+    assert {name: (tmp_path / name).read_text(encoding="ascii") for name in kept} == kept
+
+
+def test_a_staging_file_a_write_may_still_own_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7223: a file younger than the age guard may still be renamed by its write."""
+    from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER, discard_staging_leftovers
+
+    _leftovers(tmp_path)
+    _later(monkeypatch, STAGING_ABANDONED_AFTER - 2)
+
+    assert discard_staging_leftovers(tmp_path) == []
+    assert (tmp_path / "apm-atomic-r4prfgdz").read_text(encoding="ascii") == "pending\n"
+
+
+def test_the_folder_it_must_not_list_keeps_its_staging_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7223: APM home (-g) is never listed, so a recorded -g no-op stays valid."""
+    from apm_cli.utils.atomic_io import STAGING_ABANDONED_AFTER, discard_staging_leftovers
+
+    _leftovers(tmp_path)
+    _later(monkeypatch, STAGING_ABANDONED_AFTER + 1)
+
+    assert discard_staging_leftovers(tmp_path, unless=tmp_path) == []
+    assert (tmp_path / "apm-atomic-r4prfgdz").exists()

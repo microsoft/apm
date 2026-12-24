@@ -83,19 +83,25 @@ neither column says whether a server is healthy or authenticated.
 | `MCPs` | Number of MCP servers the package declares, read the way install reads them: its `apm.yml` (for a Claude or marketplace plugin, the manifest install generates from `mcpServers` / `.mcp.json`), or a native Agent Plugin's MCP resource. `0` means none; `?` means the package could not be inspected. The count is per package, not per target. |
 | `Targets` | The targets recorded for the package in the listed scope's `apm.lock.yaml`, such as `claude, codex`. A project and a user install of one package can differ. |
 
-`Targets` comes only from recorded deployments, never from the configured
-targets or from directory names:
+`Targets` comes only from what `apm.lock.yaml` records, never from the
+configured targets or from directory names: the recorded deployments, and for
+a package installed whole as a native plugin, the targets its `native_plugin`
+record says APM enabled it in (the plugin carries its own MCP and LSP servers,
+so they count for those targets). MCP servers are recorded for the whole scope;
+a server counts for the package `mcp_config_provenance` names as its declarer,
+when exactly one dependency has that name.
 
 | Value | Meaning |
 |---|---|
 | `claude, codex` | Every recorded deployment names a target. |
 | `claude, codex*` | Some deployments cannot be attributed to a target: legacy records, MCP or LSP servers without package-owned deployment records, or MCP definitions that could not be read. |
 | `ambiguous` | Deployments are recorded, but none names a target (legacy records). |
-| `unknown` | Nothing can be attributed: an older lockfile with no recorded deployments, a package missing from the lockfile, or deployable content with no attributable record. An MCP-only package shows `unknown` unless a record names it as an owner. |
+| `unknown` | Nothing can be attributed: an older lockfile with no recorded deployments, a package missing from the lockfile, or deployable content with no attributable record. An MCP-only package shows `unknown` when no record or provenance names it. |
 | `-` | Nothing to deploy and nothing recorded. |
 
-A one-line legend under the table explains the `*`, `unknown` and `ambiguous`
-cells in that listing, and only those.
+Under the table, one line names the causes behind the `*` cells, and each
+`unknown` or `ambiguous` row gets its own line saying why, for example
+`Targets for acme/servers are unknown: MCP servers recorded for the whole scope.`
 
 A deployment shared by several packages is credited to each. A directory shared
 by several targets, such as `.agents/skills` (Codex, agent-skills and
@@ -112,7 +118,7 @@ envelope as `apm list -f json` (`schema_version` `1`, `command` `deps list`,
 
 ```json
 {
-  "schema_version": 1, "command": "deps list", "apm_version": "0.41.0", "ok": true,
+  "schema_version": 1, "command": "deps list", "apm_version": "1.0.0", "ok": true,
   "data": {
     "filters": {"insecure": false},
     "complete": true,
@@ -137,7 +143,7 @@ envelope as `apm list -f json` (`schema_version` `1`, `command` `deps list`,
 manifest declares none. `installed` is `false` when `apm_modules/` does not
 exist. `mcp_servers` is `null` where the table shows `?`. `targets.evidence`
 is `known`, `partial` (the `*` cells, with `notes` naming the causes),
-`ambiguous` or `unavailable` (`unknown` in the table). `uninspected` lists
+`ambiguous` or `unavailable` (`unknown` in the table, with `notes` naming why). `uninspected` lists
 packages that could not be read, and `complete` is `false` when any scope has
 one. Installed paths are not reported. A handled failure prints a document with
 `ok: false` and an `errors` list, and exits `1`.
@@ -214,7 +220,7 @@ apm deps update [PACKAGES...] [OPTIONS]
 |---|---|
 | `-v, --verbose` | Show detailed update information. |
 | `--force` | Overwrite locally-authored files on collision. |
-| `-t, --target` | Force deployment to specific targets. Comma-separated. Values: `agent-skills`, `all`, `antigravity`, `claude`, `codex`, `copilot`, `cursor`, `gemini`, `grok-bot`, `grok-build`, `hermes`, `intellij`, `kiro`, `opencode`, `windsurf`. Aliases: `agents` for `copilot`, `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. Experimental targets (`copilot-app`, `copilot-cowork`, `grok-cloud`, `openclaw`) are also accepted when their feature flags are enabled. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, experimental targets, and `intellij`. |
+| `-t, --target` | Force deployment to specific targets. Comma-separated. Values: `agent-skills`, `all`, `antigravity`, `claude`, `codex`, `copilot`, `cursor`, `gemini`, `grok-bot`, `grok-build`, `hermes`, `intellij`, `kiro`, `opencode`, `pi`, `windsurf`. Aliases: `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. `--target agents` was removed in v1.0.0; use `copilot`. Experimental targets (`copilot-app`, `copilot-cowork`, `grok-cloud`, `openclaw`) are also accepted when their feature flags are enabled. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, experimental targets, and `intellij`. |
 | `--parallel-downloads N` | Max concurrent downloads. Default `4`. `0` disables parallelism. |
 | `-g, --global` | Update user-scope dependencies under `$APM_HOME` (default `~/.apm`). |
 | `--legacy-skill-paths` | Deploy skill files to per-client paths (`.cursor/skills/`, etc.) instead of the shared `.agents/skills/` directory. Env: `APM_LEGACY_SKILL_PATHS=1`. |

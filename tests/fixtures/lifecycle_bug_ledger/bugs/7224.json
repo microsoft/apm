@@ -1,0 +1,18 @@
+{
+  "issue": 7224,
+  "pr": 7297,
+  "fixed_in": "Unreleased",
+  "summary": "When a native plugin deployed for both Claude Code and GitHub Copilot, registrar.py appended both per-harness reload hints back-to-back, repeating 'Start a new session'. It now prints one combined dual-harness hint while leaving single-harness output unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "test_reload_hint_matches_native_declarations checked that each harness phrase appeared when enabled, never that 'Start a new session' appeared only once when both Claude and Copilot were enabled.",
+  "regression_tests": [
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_matches_native_declarations",
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_says_start_a_new_session_once"
+  ],
+  "negative_control": "mutation: restore the two independent if blocks in registrar.py -> test_reload_hint_matches_native_declarations[False-targets2-True-True] fails with count 2 != 1, while single-harness cases keep passing unchanged."
+}

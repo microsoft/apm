@@ -13,6 +13,7 @@ from typing import Any
 
 from apm_cli.install.verdict_record import (
     _cache_root,
+    _Digest,
     _read_nofollow,
     _walk_files,
     governs_outside_target_roots,
@@ -153,7 +154,10 @@ def _discovery_unproven(root: Path, identity: Any) -> bool:
             or shape is None
             or shape != _ENTRY_TIME[2]
         )
-    refs = candidate_refs(org, host, discovery._policy_repo_candidates(host))
+    from apm_cli.policy._remote import remote_policy_origin
+
+    origin = remote_policy_origin(root, host, _port)  # the origin discovery fetches (#7236)
+    refs = candidate_refs(org, origin, discovery._policy_repo_candidates(host))
     pin = read_project_policy_hash_pin(root)
     expected = pin.normalized if pin is not None else None
     from apm_cli.policy.parser import UnsupportedPolicySchemaError
@@ -163,3 +167,25 @@ def _discovery_unproven(root: Path, identity: Any) -> bool:
     except UnsupportedPolicySchemaError:  # discovery decides it (#6626), never this probe
         return True
     return entry is None or entry.stale
+
+
+def _key_admin_policy(digest: _Digest) -> None:
+    """The admin policy files are live inputs (#3703 slice 2, #6724 review): adding,
+    removing, tightening or replacing one never replays a verdict recorded without it.
+
+    The admin owner computes the identity; one it cannot compute never replays. A
+    writer records only against the bytes its run enforced (T1), and an admin layer
+    that governs unmanaged files outside the keyed target roots never records (T2).
+    """
+    from apm_cli.policy import admin_source
+
+    try:
+        identity, governed = admin_source.admin_record_inputs()  # silent (#6724 U2)
+    except Exception as exc:
+        raise ValueError("admin policy identity") from exc
+    enforced = admin_source.enforced_admin_identity()
+    if enforced is not None and enforced != identity:
+        raise ValueError("admin policy changed after the run enforced it")
+    if governs_outside_target_roots(governed):
+        raise ValueError("admin policy governs unmanaged files outside the target roots")
+    digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))

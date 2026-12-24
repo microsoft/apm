@@ -586,9 +586,14 @@ class ContextOptimizer:
             else set(inventory.files_under(self._scan_top_level_roots))
         )
         generated_markers_by_name = catalog_root_context_markers()
+        # Git-ignored, untracked paths differ per checkout; they never place (#7446).
+        ignored = inventory.git_ignored()
         for entry in inventory.directories:
             current_path = entry.path
-            if not self._is_placement_path(current_path, entry.relative_path):
+            parts = entry.relative_path.parts
+            if not self._is_placement_path(current_path, entry.relative_path) or (
+                ignored and ignored.covers_directory(parts)
+            ):
                 continue
 
             # Prior compile outputs are not authored content; counting them
@@ -597,6 +602,7 @@ class ContextOptimizer:
                 current_path / name
                 for name in entry.file_names
                 if not name.startswith(".")
+                and not (ignored and ignored.covers_file((*parts, name)))
                 and not _is_generated_context_output(
                     current_path / name,
                     generated_markers_by_name.get(name),
@@ -607,6 +613,7 @@ class ContextOptimizer:
                 current_path / name
                 for name in entry.child_names
                 if self._is_placement_path(current_path / name)
+                and not (ignored and ignored.covers_directory((*parts, name)))
             ]
             if not project_files:
                 continue
@@ -832,8 +839,9 @@ class ContextOptimizer:
         relevance_score = 0.0
         if placements:
             primary_placement = placements[0]  # Use first placement as representative
-            if primary_placement in self._directory_cache:
-                relevance_score = self._calculate_coverage_efficiency(primary_placement, pattern)
+            analysis = self._placement_analysis(primary_placement, pattern)
+            if analysis is not None:
+                relevance_score = analysis.get_relevance_score(pattern)
 
         # Record optimization decision
         decision = OptimizationDecision(
@@ -850,6 +858,12 @@ class ContextOptimizer:
         self._optimization_decisions.append(decision)
 
         return placements
+
+    def _git_ignored_dir(self, name: str) -> bool:
+        """Whether the top-level folder *name* is git-ignored and untracked (#7446): an
+        applyTo folder that only some checkouts hold never receives the placement."""
+        inventory = self._inventory
+        return inventory is not None and inventory.git_ignored().covers_directory((name,))
 
     def _extract_intended_directory_from_pattern(self, pattern: str) -> Path | None:
         """Extract the intended directory from a pattern like 'docs/**/*.md' -> 'docs'.
@@ -883,6 +897,7 @@ class ContextOptimizer:
                     intended_dir.exists()
                     and intended_dir.is_dir()
                     and not self._should_exclude_subdir(intended_dir)
+                    and not self._git_ignored_dir(first_part)
                 ):
                     return intended_dir
 
@@ -1216,15 +1231,18 @@ class ContextOptimizer:
 
         # Generate candidates for all potential directories
         for directory in sorted(potential_directories):
-            if directory not in self._directory_cache:
+            analysis = self._placement_analysis(directory, pattern)
+            if analysis is None:
                 continue
 
-            analysis = self._directory_cache[directory]
-
             # Calculate the three optimization objectives
-            coverage_efficiency = self._calculate_coverage_efficiency(directory, pattern)
+            coverage_efficiency = analysis.get_relevance_score(pattern)
             pollution_score = self._calculate_pollution_minimization(directory, pattern)
-            maintenance_locality = self._calculate_maintenance_locality(directory, pattern)
+            maintenance_locality = (
+                min(1.0, analysis.pattern_matches.get(pattern, 0) / analysis.total_files)
+                if analysis.total_files
+                else 0.0
+            )
 
             # Apply depth penalty for excessive nesting
             depth_penalty = max(0, (analysis.depth - 3) * self.DEPTH_PENALTY_FACTOR)
@@ -1257,6 +1275,37 @@ class ContextOptimizer:
             candidates.append(candidate)
 
         return candidates
+
+    def _placement_analysis(self, directory: Path, pattern: str) -> DirectoryAnalysis | None:
+        """The analysis a placement candidate is scored by: its own, or, for a directory
+        with no direct files (a common ancestor holding only subdirectories, #7039), one
+        summed from its cached descendants. The sum is never cached, so a directory with
+        direct files scores exactly as before. ``None`` when nothing below holds a file.
+
+        cost: one walk of the candidate's subtree over the child index, reusing each
+        descendant's cached analysis; only a candidate absent from the cache walks.
+        """
+        cached = self._directory_cache.get(directory)
+        if cached is not None:
+            return cached
+        total = matches = 0
+        pending = list(self._children_by_directory.get(directory, ()))
+        while pending:
+            child = pending.pop()
+            analysis = self._directory_cache.get(child)
+            if analysis is not None:
+                total += analysis.total_files
+                matches += analysis.pattern_matches.get(pattern, 0)
+            pending.extend(self._children_by_directory.get(child, ()))
+        if total == 0:
+            return None
+        depth = len(self._resolved_dir(directory).relative_to(self.base_dir).parts)
+        return DirectoryAnalysis(
+            directory=directory,
+            depth=depth,
+            total_files=total,
+            pattern_matches={pattern: matches},
+        )
 
     def _find_minimal_coverage_placement(
         self, matching_directories: builtins.set[Path]

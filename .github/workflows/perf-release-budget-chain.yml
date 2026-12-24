@@ -1,0 +1,106 @@
+# One release's perf budget chain (#6279): the read-only budget, then the upload of
+# its validated asset. build-release.yml calls it from ONE job that holds the per-tag
+# chain lock (perf-release-budget-chain-<tag>, shared with the recovery workflow), so
+# the lock is never free between preflight and publication (#6920 review).
+# Permissions stay split per job: the budget gets contents: read, only the upload
+# gets contents: write.
+name: Perf release budget chain
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag (vX.Y.Z).
+        required: true
+        type: string
+    outputs:
+      asset:
+        description: "'true' when the validated perf-budget-asset artifact exists in this run."
+        value: ${{ jobs.budget.outputs.asset }}
+      attempt:
+        description: 1, or 2 for the one rerun.
+        value: ${{ jobs.budget.outputs.attempt }}
+      complete:
+        description: "'true' when all four populations have a judged result."
+        value: ${{ jobs.budget.outputs.complete }}
+      published:
+        description: "'true' when this run attached its own asset files."
+        value: ${{ jobs.upload.outputs.published }}
+      attached:
+        description: "'true' when the upload finished: the tag carries this run's validated files."
+        value: ${{ jobs.upload.outputs.attached }}
+
+permissions: {}
+
+jobs:
+  budget:
+    name: Perf release budget
+    permissions:
+      contents: read
+    uses: ./.github/workflows/perf-release-budget.yml
+    with:
+      tag: ${{ inputs.tag }}
+
+  upload:
+    name: Attach the perf budget to the release
+    needs: [budget]
+    if: >-
+      ${{ !cancelled() && needs.budget.outputs.asset == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.upload.outputs.published }}
+      attached: ${{ steps.upload.outputs.attached }}
+    steps:
+    # Only the validator, from this run's trusted ref; no bench runs here.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        sparse-checkout: scripts/perf/release_budget_asset.py
+        sparse-checkout-cone-mode: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: perf-budget-asset
+        path: asset
+    - name: Validate and upload
+      id: upload
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+        ATTEMPT: ${{ needs.budget.outputs.attempt }}
+      run: |
+        set -euo pipefail
+        listed=$(python3 scripts/perf/release_budget_asset.py validate \
+          --tag "$TAG" --attempt "$ATTEMPT" asset)
+        mapfile -t files <<< "$listed"
+        # A published file is final: a re-run of this job after a partial upload sends
+        # only the missing file, and one whose published bytes differ fails here.
+        published=$(mktemp -d)
+        for f in "${files[@]}"; do
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "${f##*/}" \
+            --dir "$published" 2>/dev/null || true
+        done
+        todo_text=$(python3 scripts/perf/release_budget_asset.py pending \
+          --published "$published" "${files[@]}")
+        todo=()
+        [ -z "$todo_text" ] || mapfile -t todo <<< "$todo_text"
+        # The caller's notify reads this, not the job result, which carries the verdict.
+        trap '[ $? -ne 0 ] || echo "attached=true" >> "$GITHUB_OUTPUT"' EXIT
+        # Only a run that uploaded its own files may write the scorecard row. A retry
+        # of this job in the same run finds its files attached: their run id says so.
+        if [ "${#todo[@]}" -eq 0 ]; then
+          if python3 scripts/perf/release_budget_asset.py published-by \
+              --run-id "$GITHUB_RUN_ID" "${files[0]}"; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "[i] this run's files were already attached (a retried upload)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "[i] nothing published by this run: $TAG already carries these files; no scorecard row" \
+            >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        gh release upload "$TAG" "${todo[@]}" --repo "$GITHUB_REPOSITORY"
+        echo "published=true" >> "$GITHUB_OUTPUT"
+        printf '[+] attached %s\n' "${todo[@]##*/}" >> "$GITHUB_STEP_SUMMARY"

@@ -16,14 +16,17 @@ from jsonschema import Draft202012Validator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPEC_DIR = REPO_ROOT / "docs" / "src" / "content" / "docs" / "specs"
-SPEC_PATH = SPEC_DIR / "openapm-v0.1.md"
-# Proposed amendments live here; openapm-v0.1.md keeps its bytes (#6299).
+# The conformance profile is OpenAPM 1.0.0 (#6299). OpenAPM v0.1 stays published
+# with its bytes; V01_SPEC_PATH reads it where a cell pins the frozen v0.1 text.
+SPEC_PATH = SPEC_DIR / "openapm-v1.0.0.md"
+V01_SPEC_PATH = SPEC_DIR / "openapm-v0.1.md"
+# Proposed amendments live here; published versions keep their bytes (#6299).
 EDITORS_DRAFT_PATH = SPEC_DIR / "openapm-editors-draft.md"
 # Schemas and the requirements manifest are served as static assets so
 # the schema $id URLs resolve on the published site. They live under
 # docs/public/specs/, not under the Starlight content collection.
 PUBLIC_SPEC_DIR = REPO_ROOT / "docs" / "public" / "specs"
-MANIFEST_PATH = PUBLIC_SPEC_DIR / "manifests" / "openapm-v0.1.requirements.yml"
+MANIFEST_PATH = PUBLIC_SPEC_DIR / "manifests" / "openapm-v1.0.0.requirements.yml"
 SCHEMA_PATH = PUBLIC_SPEC_DIR / "schemas" / "requirements-v0.1.schema.json"
 FIXTURE_ROOT = REPO_ROOT / "tests" / "fixtures" / "spec-conformance"
 COVERAGE_PATH = REPO_ROOT / "build" / "conformance-coverage.json"

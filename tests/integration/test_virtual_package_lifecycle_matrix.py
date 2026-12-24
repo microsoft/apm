@@ -27,6 +27,7 @@ from apm_cli.models.apm_package import (
 )
 from apm_cli.utils.content_hash import compute_file_hash, compute_package_hash
 from apm_cli.utils.yaml_io import load_yaml, yaml_to_str
+from tests.utils.audit_ci_schema import expected_not_run
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepository, LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -513,7 +514,7 @@ def _audit_payload(result: Result) -> dict[str, object]:
     return json.loads(result.stdout[json_start:])
 
 
-def _assert_clean_audit(result: Result) -> None:
+def _assert_clean_audit(result: Result, project: Path) -> None:
     """Assert the full public audit contract is clean."""
     payload = _audit_payload(result)
     assert payload["passed"] is True
@@ -526,6 +527,7 @@ def _assert_clean_audit(result: Result) -> None:
         "passed": len(checks),
         "failed": 0,
         "warned": 0,
+        "not_run": expected_not_run(project / "apm.lock.yaml"),
     }
 
 
@@ -678,7 +680,7 @@ def test_virtual_package_lifecycle_matrix(
         assert set(failed_checks) == {"config-consistency"}
         assert len(failed_checks["config-consistency"]["details"]) == 2
     else:
-        _assert_clean_audit(audited)
+        _assert_clean_audit(audited, scenario.project)
         if case.update_returncode == 0:
             _assert_lock_and_materialization(
                 scenario,

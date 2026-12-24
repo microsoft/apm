@@ -20,9 +20,8 @@ APM_YML = """name: test-antigravity-dedup
 version: 1.0.0
 description: Install->compile dedup regression trap for Antigravity/AGENTS.md
 author: Test
-targets:
-  - antigravity
 """
+# No ``targets:``: the on-disk dedup this file pins is the legacy path (#6981).
 
 INSTRUCTION_BODY = (
     "---\n"

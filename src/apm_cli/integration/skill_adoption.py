@@ -19,11 +19,12 @@ from __future__ import annotations
 import filecmp
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from apm_cli.core.invocation_memo import memoized_per_invocation
 from apm_cli.deps.carried_license import is_license_file_name
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.content_hash import compute_file_hash
@@ -52,6 +53,28 @@ def dircmp_equal(dcmp) -> bool:
     return all(dircmp_equal(sub_dcmp) for sub_dcmp in dcmp.subdirs.values())
 
 
+def tree_differs_from_rows(top: Path, folder: str, rows: frozenset[str]) -> bool:
+    """Whether ``dircmp_equal`` would find the skill tree *top* (lock row *folder*)
+    unequal to the tree the lock *rows* describe: a name no row records, or a
+    folder no row lies under. Names only, with dircmp's default ignores; without
+    the source tree, bytes are the drift check's (``apm audit --ci``, #7381)."""
+    parents = frozenset(str(a) for row in rows for a in PurePosixPath(row).parents)
+    for dirpath, dirs, files in os.walk(top):
+        sub = Path(dirpath).relative_to(top).as_posix()
+        rel = folder if sub == "." else f"{folder}/{sub}"
+        if rel != folder and rel in rows:
+            dirs.clear()
+            continue
+        if rel != folder and rel not in parents:
+            return True
+        links = [d for d in dirs if os.path.islink(os.path.join(dirpath, d))]
+        dirs[:] = [d for d in dirs if d not in filecmp.DEFAULT_IGNORES and d not in links]
+        names = [*(f for f in files if f not in filecmp.DEFAULT_IGNORES), *links]
+        if any(f"{rel}/{name}" not in rows for name in names):
+            return True
+    return False
+
+
 def render_skill_markdown(
     resolve_links: ResolveLinks, source_file: Path, target_file: Path, source_root: Path
 ) -> tuple[str, int]:
@@ -64,10 +87,37 @@ def render_skill_markdown(
     """
     if is_license_file_name(source_file.name):
         return "", 0
+    from apm_cli.core.scope import link_paths_cache
+
+    cache = link_paths_cache()
+    key = f"render:{source_file}\0{target_file}"
+    if cache is not None and key in cache:
+        return cache.pop(key)  # the frozen keep check rendered it moments ago (#7410)
     from apm_cli.utils.sealed_probe import read_package_text
 
     content = read_package_text(source_file)  # a sealed member's verified bytes (#5838)
     return resolve_links(content, source_file, target_file, preserved_source_root=source_root)
+
+
+def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, member: str) -> bool:
+    """Whether a frozen user-scope install keeps *member* as an earlier link spelling
+    wrote it (#7410): renders it only then, and the proof writes nothing."""
+    from apm_cli.core.scope import link_paths_cache
+    from apm_cli.install.retired_renders import frozen_user_scope, keeps_link_spelling
+
+    if not frozen_user_scope() or getattr(integrator, "link_resolver", None) is None:
+        return False
+    target, origin = destination / member, source / member
+    try:  # an admitted member; the proof itself checks the deployed file
+        rendered, count = render_skill_markdown(integrator.resolve_links, origin, target, source)
+    except (OSError, UnicodeDecodeError):
+        return False
+    if bool(count) and keeps_link_spelling(target, rendered):
+        return True
+    cache = link_paths_cache()
+    if cache is not None:  # the copy renders this member next: hand it over, once
+        cache[f"render:{origin}\0{target}"] = (rendered, count)
+    return False
 
 
 def _expected_bytes(
@@ -140,11 +190,14 @@ def adoptable_skill_members(
     ignore: Callable[[str, list[str]], list[str]],
     resolve_links: ResolveLinks,
     trusted: Callable[[Path], str | None] | None = None,
+    earlier_spellings: bool = False,
 ) -> frozenset[Path]:
     """Return destination members when the tree equals this install's output, else empty.
 
     A member matches when its bytes equal the render or its own *trusted*
-    receipt (bytes this installation wrote there). Call before
+    receipt (bytes this installation wrote there), or, with *earlier_spellings*
+    at user scope, the render with links an earlier APM spelled through a HOME or
+    APM_HOME alias (``retired_renders.trusts_earlier_spelling``, #7410). Call before
     copying so earlier writes in the same pass cannot complete a tree that
     was not identical on disk.
     """
@@ -165,11 +218,24 @@ def adoptable_skill_members(
             receipted = trusted(target) if trusted is not None else None
             if receipted is not None and compute_file_hash(target) == receipted:
                 continue
-            if target.read_bytes() != _expected_bytes(resolve_links, member, target, source):
+            deployed = target.read_bytes()
+            rendered = _expected_bytes(resolve_links, member, target, source)
+            if deployed != rendered and not (
+                earlier_spellings and _earlier_spelling(rendered, deployed, target)
+            ):
                 return frozenset()
     except (OSError, UnicodeError):
         return frozenset()
     return frozenset(expected)
+
+
+def _earlier_spelling(rendered: bytes, deployed: bytes, target: Path) -> bool:
+    """*deployed* is *rendered* with an earlier link spelling (#7410)."""
+    from apm_cli.install.retired_renders import trusts_earlier_spelling
+
+    if target.suffix != ".md":
+        return False
+    return trusts_earlier_spelling(rendered.decode("utf-8"), deployed, target)
 
 
 def tree_equals_install_output(
@@ -196,10 +262,13 @@ def adoption_baselines(
     resolve_links: ResolveLinks,
     owned: Callable[[Path], bool],
     trusted: Callable[[Path], str | None] | None = None,
+    earlier_spellings: bool = False,
 ) -> dict[Path, str]:
     """Map adoptable members to verified on-disk hashes when every member is claimed.
 
-    Identical files without an ownership claim never gain local authority.
+    Identical files without an ownership claim never gain local authority. At user
+    scope (*earlier_spellings*) a member an earlier APM wrote with another spelling of
+    HOME or APM_HOME in its links is adopted too, so install rewrites it (#7410).
     """
     members = adoptable_skill_members(
         source,
@@ -208,6 +277,7 @@ def adoption_baselines(
         ignore=ignore,
         resolve_links=resolve_links,
         trusted=trusted,
+        earlier_spellings=earlier_spellings,
     )
     if not all(owned(path) for path in members):
         return {}
@@ -325,8 +395,10 @@ def locked_skill_sources(ctx: Any) -> LockedSkillSources | None:
 
     def fetch(owner: str, destination: Path) -> Any:
         locked = lockfile.get_dependency(owner)
-        if locked is None or locked.source in ("local", "registry"):
+        if locked is None or locked.source == "local":
             return None
+        if locked.source == "registry":
+            return _fetch_locked_registry(ctx, locked, destination)
         reference = build_download_ref(
             locked.to_dependency_ref(),
             lockfile,
@@ -343,6 +415,43 @@ def locked_skill_sources(ctx: Any) -> LockedSkillSources | None:
         return locked.resolved_commit if locked is not None else None
 
     return LockedSkillSources(fetch, locked_commit)
+
+
+def _fetch_locked_registry(ctx: Any, locked: Any, destination: Path) -> Any:
+    """The locked registry version, verified against the lock's ``resolved_hash`` (#7034).
+
+    A registry row has no commit; its immutable pin is the exact version plus the
+    archive digest. The archive is fetched from the locked URL and must hash to the
+    locked digest before it is extracted (``download_from_lockfile``), so a moved
+    version or a substituted archive yields no adoption plan. The install's own
+    resolution of this dependency is put back: this fetch only renders a baseline.
+    Cost: one archive download and hash per receipt-less registry dependency whose
+    committed skill files differ from the version being installed.
+    """
+    from apm_cli.deps.registry.auth import dependency_ref_with_registry_name_from_lockfile
+    from apm_cli.drift import has_complete_registry_pin
+    from apm_cli.install.registry_wiring import get_registry_resolver, replay_locked_package
+
+    resolver = get_registry_resolver(ctx)
+    if resolver is None or not has_complete_registry_pin(locked):
+        return None
+    registries = getattr(getattr(ctx, "apm_package", None), "registries", None) or {}
+    reference = dependency_ref_with_registry_name_from_lockfile(
+        locked.to_dependency_ref(), registries, locked_dep=locked
+    )
+    key = reference.get_unique_key()
+    held = resolver.last_resolutions.get(key)
+    try:
+        return replay_locked_package(
+            resolver, reference, destination, locked, ctx.existing_lockfile
+        )
+    except Exception:
+        return None
+    finally:
+        if held is None:
+            resolver.last_resolutions.pop(key, None)
+        else:
+            resolver.last_resolutions[key] = held
 
 
 def reclaimed_members(
@@ -467,7 +576,11 @@ def _render_baselines(
     """Whole-tree adoption against the current render, then the locked source's."""
     session = integrator._materialization_session
     compare = partial(
-        adoption_baselines, walk_source=integrator.walk_source_tree, owned=owned, trusted=trusted
+        adoption_baselines,
+        walk_source=integrator.walk_source_tree,
+        owned=owned,
+        trusted=trusted,
+        earlier_spellings=integrator.install_user_scope(),
     )
     adopted = compare(source, destination, ignore=ignore, resolve_links=integrator.resolve_links)
     legacy = integrator.legacy_resolve_links()
@@ -553,6 +666,27 @@ def _inactive_skill_roots(
                 yield candidate, root, legacy
 
 
+@memoized_per_invocation("skill-adoption-manifest-targets", keep=lambda _names: True)
+def _manifest_target_names(manifest_root: Path) -> frozenset[str] | None:
+    """The harnesses ``targets:`` names in *manifest_root*'s apm.yml; None when it
+    declares none (auto-detect), so every inactive root is a narrowed run's. A declared
+    ``targets: []`` (the empty team) is an empty set: every root is a dropped one.
+
+    Read once per command and manifest root, and only once a skill has a copy in an
+    inactive root: a converged install never parses apm.yml here."""
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models import manifest_targets as mt
+
+    declaration = mt.read_manifest_target_declaration(manifest_file(manifest_root), lenient=True)
+    try:
+        names = declaration.restriction() if declaration is not None else None
+    except TargetResolutionError:
+        return None
+    return None if names is None else frozenset(map(normalize_target_name, names))
+
+
 def report_stale_kept_copies(
     integrator: Any,
     source: Path,
@@ -582,20 +716,26 @@ def report_stale_kept_copies(
     for profile, root, legacy in _inactive_skill_roots(
         integrator, project_root, lambda root: (root / destination.name).is_dir()
     ):
+        declared = _manifest_target_names(lockfile_root)  # only past an inactive root
+        if declared is not None and profile.name not in declared:
+            # Dropped from targets:, not narrowed by --target: the cleanup names an
+            # edited copy once, and re-adding the harness is never the remedy (J37).
+            continue
         kept = root / destination.name
         if not kept.is_dir() or kept in integrator._stale_kept_reported:
             continue
         entry = portable_relpath(kept, project_root)
         if recorded_owners.get(entry) != owner:
             continue
-        recorded = [
-            project_root / value
+        values = [
+            value
             for value, value_owner in recorded_owners.items()
             if value_owner == owner
             and value.startswith(f"{entry}/")
             and value[len(entry) + 1 :].split("/", 1)[0] not in _NON_SKILL_MEMBERS
             and (project_root / value).is_file()
         ]
+        recorded = [project_root / value for value in values]
         if not kept_copy_is_stale(
             source,
             kept,
@@ -606,17 +746,45 @@ def report_stale_kept_copies(
         ):
             continue
         integrator._stale_kept_reported.add(kept)
+        shown = f"{'~/' if user_scope else ''}{entry}"
         names = ",".join(
             dict.fromkeys([*(t.name for t in integrator._skill_targets), profile.name])
         )
-        flags = f"{' -g' if user_scope else ''} --target {names}"
-        remedy = remediation.KEPT_SKILL_REFRESH.bind(targets=names).with_command(
-            f"apm install{flags}{' --legacy-skill-paths' if legacy else ''}"
+        # The recorded entry's root fixes the target and layout that redeploy this copy.
+        command = (
+            f"apm install{' -g' if user_scope else ''} --target {names}"
+            f"{' --legacy-skill-paths' if legacy else ''}"
         )
+        if _holds_edits(project_root, values, integrator._skill_recorded_hashes):
+            # A refresh keeps an edited copy, so re-adding the harness never converges
+            # (#6979): name it as every kept edit is named, restoring into this root.
+            from apm_cli.integration.base_integrator import kept_edit_message
+
+            diagnostics.warn(
+                kept_edit_message(shown, user_scope=user_scope, proven_edit=True, command=command)
+            )
+            continue
+        remedy = remediation.KEPT_SKILL_REFRESH.bind(targets=names).with_command(command)
         diagnostics.warn(
             remediation.kept_file_message(
-                f"stale skill copy {'~/' if user_scope else ''}{entry}",
+                f"stale skill copy {shown}",
                 f"target '{profile.name}' is not part of this install, so it was not refreshed",
                 remedy,
             )
         )
+
+
+def _holds_edits(project_root: Path, values: list[str], recorded: Mapping[str, str]) -> bool:
+    """Whether a recorded member of a kept copy no longer has the bytes APM recorded."""
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    for value in values:
+        expected = recorded.get(value)
+        if expected is None:
+            continue
+        try:
+            if compute_file_hash(project_root / value) != expected:
+                return True
+        except OSError:
+            return True
+    return False

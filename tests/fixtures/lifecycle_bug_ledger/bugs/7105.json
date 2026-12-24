@@ -1,0 +1,21 @@
+{
+  "issue": 7105,
+  "pr": 7198,
+  "fixed_in": "Unreleased",
+  "summary": "In a policy chain where unmanaged_files evaluates to warn, apm install emitted [unmanaged_files.action: deny] on the warning line because POLICY_FIELD_FIXES['unmanaged-files'] hardcoded deny regardless of check outcome. CheckResult.violation_subjects() now uses unmanaged_files.action: warn when passed is True and rule_hits includes a warn hit, keeping deny for blocking and mixed chains.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "why_missed": "unmanaged-files lifecycle cells asserted audit --ci output or blocking deny refusals; no cell checked the field label printed on an install-time warning in a warn-only policy chain.",
+  "regression_tests": [
+    "tests/unit/policy/test_pr_832_findings.py::TestViolationSubjectsContract::test_unmanaged_files_warn_uses_warn_action_label",
+    "tests/unit/policy/test_pr_832_findings.py::TestViolationSubjectsContract::test_unmanaged_files_deny_keeps_deny_action_label",
+    "tests/unit/policy/test_pr_832_findings.py::TestViolationSubjectsContract::test_unmanaged_files_mixed_chain_keeps_deny_action_label",
+    "tests/unit/policy/test_pr_832_findings.py::TestViolationSubjectsContract::test_unmanaged_files_passing_without_warn_hit_keeps_default_label",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_unmanaged_files_warn_chain_labels_warning_as_warn"
+  ],
+  "negative_control": "mutation: CheckResult.violation_subjects() uses POLICY_FIELD_FIXES['unmanaged-files'][0] unconditionally -> test_unmanaged_files_warn_uses_warn_action_label and test_unmanaged_files_warn_chain_labels_warning_as_warn[warn-env]/[warn-flag] fail with unmanaged_files.action: deny, while [deny-flag] and test_unmanaged_files_deny_keeps_deny_action_label pass with and without the fix."
+}

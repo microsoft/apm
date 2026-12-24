@@ -100,8 +100,12 @@ class InstructionIntegrator(BaseIntegrator):
     # Deploys via write_text_lf -> compare adopt candidates in LF mode.
     _LF_NORMALIZED_DEPLOY = True
 
-    def __init__(self):
+    def __init__(self, *, lock_held: frozenset[str] | None = None):
         super().__init__()
+        # ``--frozen`` verifies the committed lock: the deployed files it records
+        # stay, so a rule a later compile carries is retired only by an install
+        # that rewrites the lock (R1). ``None``: this install may retire.
+        self._lock_held = lock_held
         self._prepared_rule_plans: dict[
             tuple[str, str, str, str, str],
             dict[Path, tuple[Path, str, int]],
@@ -120,6 +124,7 @@ class InstructionIntegrator(BaseIntegrator):
         # Claude rule path -> (identity, label, content) the first package wrote
         # this install; install order is declaration order, so it wins (#5343).
         self._claude_rule_writers: dict[Path, tuple[str, str, str]] = {}
+        self._claude_rule_loser_labels: dict[str, str] = {}
         # One compiled-coverage snapshot per project root for this install.
         self._compiled_coverage: dict[Path, Any] = {}
         # Routing verdicts per root and directory for this install (#4787).
@@ -131,7 +136,6 @@ class InstructionIntegrator(BaseIntegrator):
         "cursor_rules": "_convert_to_cursor_rules",
         "claude_rules": "_convert_to_claude_rules",
         "windsurf_rules": "_convert_to_windsurf_rules",
-        "devin_rules": "_convert_to_devin_rules",
         "kiro_steering": "_convert_to_kiro_steering",
         "antigravity_rules": "_convert_to_antigravity_rules",
     }
@@ -693,12 +697,16 @@ class InstructionIntegrator(BaseIntegrator):
         if winner is None or winner[0] == identity or winner[2] == content:
             return False
         if diagnostics is not None and winner[0] != ".":
-            name = source_file.name.removesuffix(".instructions.md")
-            kept, skipped = printable_ascii_text(winner[1]), printable_ascii_text(package)
-            diagnostics.warn(
-                f"{printable_ascii_text(rel_path)}: {kept} and {skipped} both ship an "
-                f"instruction named '{printable_ascii_text(name)}'; kept {kept}'s (declared "
-                f"first), skipped {skipped}'s. Rename one of the instruction files."
+            name = printable_ascii_text(source_file.name.removesuffix(".instructions.md"))
+            kept, path = printable_ascii_text(winner[1]), printable_ascii_text(rel_path)
+            # Group on the package identity, never its display name: two packages that
+            # share a name stay two skipped packages (#7075 review).
+            labels = self._claude_rule_loser_labels
+            labels[identity] = printable_ascii_text(package)
+            diagnostics.same_name_grouped(
+                f"same-name:{rel_path}",
+                identity,
+                lambda losers: _lost_rule_message(path, name, kept, [labels[x] for x in losers]),
             )
         return True
 
@@ -734,6 +742,7 @@ class InstructionIntegrator(BaseIntegrator):
             claude_agents_md_blocker_warning,
             routes_to_agents_md,
         )
+        from apm_cli.compilation.root_context_protection import declares_claude_only_team
         from apm_cli.core.scope import InstallScope, get_deploy_root, is_user_scope
 
         if target.compile_family != "claude" or is_user_scope(scope):
@@ -745,6 +754,10 @@ class InstructionIntegrator(BaseIntegrator):
             else getattr(package_info, "root_local_project_root", None) or project_root
         )
         if live_root.resolve() == get_deploy_root(InstallScope.USER).resolve():
+            return instruction_files
+        if not all_routed and declares_claude_only_team(live_root):
+            # A declared Claude-only team keeps every rule: its AGENTS.md leaves out
+            # what the lock records here, so the rule is Claude's one copy (#7014).
             return instruction_files
         apply_tos = {
             source: self._parse_frontmatter(prepared_instructions[source].content)[0].get("applyTo")
@@ -790,6 +803,9 @@ class InstructionIntegrator(BaseIntegrator):
                 # a compile in between is not drift (#5343).
                 recorded = getattr(package_info, "replay_recorded_files", frozenset())
                 if rule.is_file() and portable_relpath(rule, live_root) in recorded:
+                    continue
+            elif self._lock_held is not None and rule.is_file():
+                if portable_relpath(rule, live_root) in self._lock_held:
                     continue
             elif rule.is_file():
                 self.agents_md_carried[rule] = agents_md
@@ -1055,48 +1071,6 @@ class InstructionIntegrator(BaseIntegrator):
         content, links_resolved = self._render_instruction(source, target, "windsurf_rules")
         write_text_lf(target, content)
         return links_resolved
-
-    # ------------------------------------------------------------------
-    # Devin Rules (.md with trigger/description/globs frontmatter)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _convert_to_devin_rules(content: str) -> str:
-        """Convert APM instruction content to Devin rules ``.md`` format.
-
-        Devin CLI and Devin Desktop read ``.devin/rules/*.md`` with the same
-        ``trigger`` / ``description`` / ``globs`` frontmatter schema as Windsurf
-        rules. Maps ``applyTo`` to ``trigger: glob`` + ``globs``; instructions
-        without ``applyTo`` become ``trigger: always_on`` rules.
-
-        Ref: https://docs.devin.ai/cli/extensibility/rules
-        """
-        metadata, body = InstructionIntegrator._parse_frontmatter(content)
-        apply_to = normalize_apply_to(metadata.get("applyTo"), default="")
-        raw_description = metadata.get("description")
-        description = (
-            raw_description.replace("\n", " ").replace("\r", " ").strip()
-            if isinstance(raw_description, str)
-            else ""
-        )
-
-        parts = ["---"]
-        if description:
-            parts.append(f"description: {yaml_double_quote(description)}")
-        safe_apply_to = apply_to.replace("\n", " ").replace("\r", " ").strip()
-        globs = parse_apply_to(safe_apply_to)
-        if globs:
-            parts.append("trigger: glob")
-            if len(globs) == 1:
-                parts.append(f"globs: {yaml_double_quote(globs[0])}")
-            else:
-                parts.append("globs:")
-                parts.extend(f"  - {yaml_double_quote(g)}" for g in globs)
-        else:
-            parts.append("trigger: always_on")
-        parts.append("---")
-
-        return "\n".join(parts) + "\n\n" + body.lstrip("\n")
 
     # ------------------------------------------------------------------
     # Kiro Steering (.md with inclusion frontmatter)
@@ -1405,3 +1379,17 @@ def _require_locked_source(lockfile, dep, install_path: Path, project_root: Path
             "hash recorded in apm.lock.yaml, so its Claude rules cannot be rendered. "
             f"{PACK_INSTALLED_FILE_TAMPERED.bind(path=cached).sentence()}"
         )
+
+
+def _lost_rule_message(rel_path: str, name: str, kept: str, losers: list[str]) -> tuple[str, str]:
+    """The one line for a Claude rule path several packages ship, and its detail (#7075)."""
+    message = (
+        f"{rel_path}: {len(losers) + 1} packages ship an instruction named '{name}'; "
+        f"kept {kept}'s (declared first), skipped {', '.join(losers)}."
+    )
+    detail = "\n".join(
+        f"{loser}'s copy is not deployed: {kept}'s wins. Rename one of the instruction "
+        "files to deploy both."
+        for loser in losers
+    )
+    return message, detail

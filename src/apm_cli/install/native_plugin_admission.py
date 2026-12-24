@@ -25,7 +25,7 @@ from apm_cli.core.remediation import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.install.context import InstallContext
     from apm_cli.install.logger import InstallLogger
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -119,8 +119,12 @@ def finalize_native_plugin(
     # For a natively registered plugin, PRESENCE IS DEPLOYMENT: Copilot loads the
     # WHOLE deployed copy of the plugin root, so every component the trust owner
     # finds (root mcp.json, .apm/ layout, native root layout) gates registration.
+    # A skill frontmatter hook can only add an unapproved type when hooks are not
+    # approved (the gate's own decision): an approved or gate-off install reads none.
     present_types = (
-        set(native_plugin_exec_types(Path(install_path))) if install_path is not None else set()
+        set(native_plugin_exec_types(Path(install_path), skill_hooks=not hooks_approved))
+        if install_path is not None
+        else set()
     )
 
     approvals = {
@@ -165,7 +169,7 @@ def finalize_native_plugin(
             parked_plugin_message(label, reason, verdict.detail, user_scope=user_scope),
             package=package_name,
         )
-        _record_parked_status(ctx, package_name)
+        _record_parked_status(ctx, package_name, verdict.exec_status)
         _record_rejected(ctx, package_info)
         return result
     result["native_plugin"] = True
@@ -206,15 +210,16 @@ def _saved_plugin_verdict(ctx: InstallContext | None, package_name: str, package
     return native_plugin_verdict(package_name, package_info, allow, ctx=ctx)
 
 
-def _record_parked_status(ctx: InstallContext | None, package_name: str) -> None:
-    """A plugin parked after the gate passed awaits approval: its lock status folds
-    to pending on the deny-wins ladder, never left ``deployed`` (#6802)."""
+def _record_parked_status(ctx: InstallContext | None, package_name: str, status: str) -> None:
+    """A plugin parked after the gate passed records the trust owner's *status* for its
+    final verdict (denied, or pending approval), folded on the deny-wins ladder and
+    never left ``deployed`` (#6802, #6825)."""
     if ctx is None:
         return
-    from apm_cli.security.executables import TRUST_GATED, more_severe_exec_status
+    from apm_cli.security.executables import more_severe_exec_status
 
     existing = ctx.package_exec_status.get(package_name)
-    ctx.package_exec_status[package_name] = more_severe_exec_status(existing, TRUST_GATED)
+    ctx.package_exec_status[package_name] = more_severe_exec_status(existing, status)
     allowed = getattr(ctx, "package_exec_allowed_types", None)
     if allowed is not None:
         allowed.pop(package_name, None)
@@ -300,14 +305,15 @@ def verify_native_plugin_cache(
     replay_path: Path,
     live_modules: Path,
     scratch_root: Path,
+    lockfile: LockFile | None = None,
 ) -> None:
     """Compare an admitted native unit without inventing deployed-file claims.
 
     Local replay images are written at ``replay_path`` by install's own
     local package image owner (``materialize_local_package``), so in-package
     symlinks already carry exactly the materialized bytes. Remote units use
-    the existing locked package digest; a pin marker alone cannot prove their
-    file contents.
+    the existing locked package digest, with the packages *lockfile* nests in
+    them left out (#7330); a pin marker alone cannot prove their file contents.
     """
     from apm_cli.agent_plugins.errors import AgentPluginDeploymentBoundaryError
     from apm_cli.deps.carried_license import verify_locked_package
@@ -329,10 +335,20 @@ def verify_native_plugin_cache(
                 f"Native Agent Plugin {lock_dep.get_unique_key()} has no content hash; "
                 f"{NATIVE_PLUGIN_HASH_MISSING.clause()}"
             )
-    carried = () if lock_dep.is_local_source else lock_dep.carried_licenses
-    if not candidate.is_dir() or not verify_locked_package(
-        candidate, expected_hash, carried, framed=lock_dep.content_hash_framed
-    ):
+    from apm_cli.install.nested_packages import nested_rows_match_lock, verify_locked_row
+
+    if not candidate.is_dir():
+        intact = False
+    elif not lock_dep.is_local_source:
+        # The harness loads the whole plugin root, nested packages' folders included.
+        intact = verify_locked_row(candidate, lock_dep, lockfile) and nested_rows_match_lock(
+            candidate, lock_dep, lockfile
+        )
+    else:
+        intact = verify_locked_package(
+            candidate, expected_hash, (), framed=lock_dep.content_hash_framed
+        )
+    if not intact:
         from apm_cli.core.cache_drift import package_cache_drift
 
         raise AgentPluginDeploymentBoundaryError(

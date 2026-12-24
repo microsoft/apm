@@ -6,11 +6,12 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from apm_cli.integration.agent_integrator import KIRO_AGENT_ALLOWED_TOOLS, AgentIntegrator
-from apm_cli.integration.hook_integrator import HookIntegrator
+from apm_cli.integration.hook_integrator import _HOOK_EVENT_MAP, HookIntegrator
 from apm_cli.integration.instruction_integrator import InstructionIntegrator
 from apm_cli.integration.prompt_integrator import PromptIntegrator
 from apm_cli.integration.skill_integrator import SkillIntegrator
@@ -249,6 +250,68 @@ def test_kiro_hooks_expand_each_apm_hook_to_individual_json(tmp_path: Path) -> N
 
     assert (tmp_path / ".kiro" / "hooks" / "hookify" / "hooks" / "check.py").exists()
     assert (tmp_path / ".kiro" / "hooks" / "hookify" / "hooks" / "prompt.py").exists()
+
+
+@pytest.mark.parametrize(
+    "event",
+    ["userPromptSubmitted", "userPromptSubmit", "promptSubmit", "UserPromptSubmit"],
+)
+def test_kiro_hooks_map_prompt_submit_spellings_to_user_prompt_submit(
+    tmp_path: Path, event: str
+) -> None:
+    (tmp_path / ".kiro").mkdir()
+    package_dir = tmp_path / "pkg"
+    hooks_dir = package_dir / "hooks"
+    hooks_dir.mkdir(parents=True)
+    hook_data = {
+        "version": 1,
+        "hooks": {event: [{"type": "command", "bash": "./scripts/check.sh"}]},
+    }
+    (hooks_dir / "prompt.json").write_text(json.dumps(hook_data), encoding="utf-8")
+
+    with patch("apm_cli.integration.hook_integrator._rich_warning") as warn:
+        result = HookIntegrator().integrate_hooks_for_target(
+            KNOWN_TARGETS["kiro"],
+            _make_package_info(package_dir, "pkg"),
+            tmp_path,
+        )
+
+    assert result.files_integrated == 1
+    written = sorted((tmp_path / ".kiro" / "hooks").glob("*.json"))
+    assert len(written) == 1
+    data = json.loads(written[0].read_text(encoding="utf-8"))
+    assert [hook["trigger"] for hook in data["hooks"]] == ["UserPromptSubmit"]
+    messages = [str(call.args[0]) for call in warn.call_args_list if call.args]
+    assert not [m for m in messages if "may not be recognized" in m]
+
+
+def test_kiro_event_map_adds_only_the_copilot_prompt_submit_alias() -> None:
+    """The fix for #7090 adds one entry; every other Kiro mapping is unchanged."""
+    assert _HOOK_EVENT_MAP["kiro"] == {
+        "PreToolUse": "PreToolUse",
+        "preToolUse": "PreToolUse",
+        "PostToolUse": "PostToolUse",
+        "postToolUse": "PostToolUse",
+        "UserPromptSubmit": "UserPromptSubmit",
+        "userPromptSubmit": "UserPromptSubmit",
+        "promptSubmit": "UserPromptSubmit",
+        "userPromptSubmitted": "UserPromptSubmit",
+        "Stop": "Stop",
+        "stop": "Stop",
+        "AgentStop": "Stop",
+        "agentStop": "Stop",
+        "SessionStart": "SessionStart",
+        "sessionStart": "SessionStart",
+        "PreTaskExecution": "PreTaskExec",
+        "preTaskExecution": "PreTaskExec",
+        "PreTaskExec": "PreTaskExec",
+        "PostTaskExecution": "PostTaskExec",
+        "postTaskExecution": "PostTaskExec",
+        "PostTaskExec": "PostTaskExec",
+        "PostFileCreate": "PostFileCreate",
+        "PostFileSave": "PostFileSave",
+        "PostFileDelete": "PostFileDelete",
+    }
 
 
 def test_kiro_deploys_hook_directory_siblings_and_package_module_type(

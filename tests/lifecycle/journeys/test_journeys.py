@@ -31,7 +31,8 @@ Journey YAML schema (``schema: 1``)
                                  # shell); "{release}" is the current release tag
         exit: 0                  # exit code of every command, or one per command
         scope: project           # project (default) | user: apm lines get the scope flag
-        env: {K: V}              # env for this step's commands only
+        env: {K: V}              # env for this step's commands only ("$HOME/<path>"
+                                 # or "$APM_HOME/<path>": that world path)
         edit:                    # applied before run (index kind "edit")
           - {append: <path>, text: <text>}     # creates a missing file ($HOME/<path>:
                                                # a user file, as in an outcome below)
@@ -45,12 +46,17 @@ Journey YAML schema (``schema: 1``)
           - {drop_receipts: true}        # remove $APM_HOME's deployment receipts
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
+          - {rendered_by: 0.39.2, path: <path>, text: <text>}  # an older apm left
+                                 # <path> as <text>: its lock, ledger and receipt hashes
+                                 # follow the new bytes and the lock is restamped
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
         fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
         promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
         seam: <name>             # a named fault (_SEAMS) its apm commands run under, on the engine
         user_writes: [<path>]    # with seam: exact paths whose seam-written bytes are the user's
         chdir: ../teammate       # after run the project is this directory ("cd")
+        cwd: $APM_HOME/          # this step's apm commands run there (the user-scope
+                                 # workspace for audit); the project is unchanged
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
         git_clean: true          # O9: "git status --porcelain" is empty after the step
@@ -59,6 +65,8 @@ Journey YAML schema (``schema: 1``)
                                  # removes (fnmatch; "apm_modules/" covers its tree)
         key_lines: ["[+] ..."]   # must print (substring of the normalized output)
         file_lines: {apm.sarif: ['"level": "error"']}  # KEY: substrings of project files
+        outcome: {has: {}, lacks: {}, absent: []}  # KEY: durable state after the step
+                                 # (paths as in remediate's outcome; $HOME, $APM_HOME ok)
         forbidden_lines: ["[!]"] # must not print
         docs:                    # O13 / O2 source of the step
           page: quickstart.mdx   # or /README.md (repository root)
@@ -107,9 +115,10 @@ O10 (twin fidelity, #6512) compares each served content twin with its
 upstream's recorded primitive layout (``twins.twin_layouts.json``); the
 nightly ``live`` node ``test_twin_fidelity_o10`` keeps that recording equal to
 the real upstream. O11 checks vendor
-files against ``_VENDOR_SHAPES``. On a command-less (manual) step it checks every
-vendor file the project holds, but no CLI result anchors a receipt there, so that
-step stays uncredited until a command names the files (#6513).
+files against ``_VENDOR_SHAPES``: the files a step writes, plus those under a
+project folder its command output names (J05 step 4 runs ``apm deps list``, which
+names ``.agents/plugins``, #6513). On a command-less (manual) step it checks every
+vendor file the project holds, but no CLI result anchors a receipt there.
 
 Harness variants: a journey file's ``harness_variants`` block replays the journey
 for each listed registry target (``test_journey_harness_variant``, release tier;
@@ -143,7 +152,8 @@ import yaml
 
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
-from tests.lifecycle import driver
+from tests.lifecycle import driver, law_c
+from tests.lifecycle.consent_law import ConsentRoots
 from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys import twins as twin_layouts
@@ -152,17 +162,21 @@ from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.machines._gate_kit import VERDICTS
 from tests.lifecycle.oracles import (
+    _BOOKKEEPING_NAMES,
     ORACLE_LAWS,
     Evidence,
     ExpectedCell,
     Observation,
     _crosses_link,
+    _lock_recorded,
+    apm_home_snapshot,
     audit_warning_exit,
     check_cross_cutting,
     check_obligation,
     mutates,
     operation_for,
 )
+from tests.lifecycle.partial_progress import RemedyRun, run_remedy
 from tests.lifecycle.snapshot import LifecycleSurfaceRoots
 from tests.lifecycle.world.clone import clone, remove_tree, restored
 from tests.lifecycle.world.revisions import snapshot_refs
@@ -199,10 +213,10 @@ RECORD_ENV = "APM_JOURNEY_RECORD_DIR"
 SCHEMA = 1
 _JOURNEY_KEYS = {"schema", "id", "persona", "title", "docs", "steps"}
 _STEP_KEYS = {
-    "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
+    "n", "run", "exit", "edit", "cold_cache", "chdir", "cwd", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint", "seam", "user_writes", "advice_in_step",
+    "promises", "hint", "seam", "user_writes", "advice_in_step", "vendor_files", "outcome",
 }  # fmt: skip
 _KILL_AFTER_SEAL = (
     "import os\n"
@@ -219,6 +233,15 @@ _KILL_AFTER_SEAL = (
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
 # the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
+    # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
+    # records its first write, as a SIGKILL there would leave it.
+    "killed-before-deploy-record": (
+        "import os\n"
+        "import apm_cli.install.deploy_snapshot as m\n"
+        "def record(self, *args, **kwargs):\n"
+        "    os._exit(137)\n"
+        "m.DeployJournal.record = record\n"
+    ),
     # The first planned destination gets the profile's bytes after planning
     # judged it absent, so apply_plan's own identity check refuses (#6617).
     "profile-destination-changed": (
@@ -301,6 +324,18 @@ _DECLARED_WRITES = ("apm.yml", "apm.lock.yaml", ".gitignore", "apm_modules/")
 _VERSION_PIN = re.compile(
     r"apm-version:\s*['\"]?(\d+\.\d+\.\d+)|apm-cli==(\d+\.\d+\.\d+)|microsoft/apm/\S*#v(\d+\.\d+\.\d+)"
 )
+# N3: only the apm-guide ref names the running release; another package's tag
+# that happens to equal it (apm-sample-package#v1.0.0 at APM 1.0.0) stays literal.
+_RELEASE_REF = re.compile(r"(apm-guide ?[#@])" + re.escape(RELEASE_TAG) + r"(?![\w.])")
+# A right-aligned column pads the masked ref by the real tag's width (v0.42.1 vs
+# v1.0.0); O1 compares that one padding run, never its width.
+_RELEASE_PAD = re.compile(r" {2,}(?=apm-guide ?[#@]<RELEASE>)")
+
+
+def _release_padless(lines: list[str]) -> list[str]:
+    return [_RELEASE_PAD.sub("  ", line) for line in lines]
+
+
 _FENCE = re.compile(
     r"^(?P<indent>[ \t]*)```(?P<info>[^\n]*)\n(?P<body>.*?)^(?P=indent)```[ \t]*$", re.M | re.S
 )
@@ -431,6 +466,24 @@ def _hint_filled(advice: str, hint: Mapping) -> str:
     for name, value in (hint.get("values") or {}).items():
         advice = advice.replace(str(name), str(value))
     return advice
+
+
+def designed_advice(journey: Mapping, n: int) -> str:
+    """The advice a later step runs for step *n*'s designed partial progress, or ""."""
+    advice = ""
+    for later in journey.get("steps") or ():
+        hint = later.get("hint") or {}
+        if hint.get("from") == n and hint.get("outcome"):
+            advice = _hint_filled(str(hint["advice"]), hint)
+    return advice
+
+
+def designed_remedy_argv(journey: Mapping, n: int) -> tuple[str, ...]:
+    """The argv step *n*'s designed remedy runs; never one with a '<placeholder>' token."""
+    argv = tuple(shlex.split(designed_advice(journey, n))[1:])
+    unfilled = [token for token in argv if "<" in token]
+    assert not unfilled, f"designed remedy for step {n} runs unfilled {unfilled}"
+    return argv
 
 
 def _promise_catalog() -> frozenset[str]:
@@ -799,6 +852,9 @@ class JourneyRun:
             if "reachable" in edit:
                 _unreachable(self.world.services).discard(edit["reachable"])
                 continue
+            if "rendered_by" in edit:
+                _rendered_by(self.world, edit)
+                continue
             path = _world_path(self.world, edit.get("append") or edit["replace"])
             text = path.read_text(encoding="utf-8") if path.exists() or "replace" in edit else ""
             if "append" in edit:
@@ -849,12 +905,12 @@ class JourneyRun:
             "<APM_HOME>": world.apm_home,
             "<HOME>": world.home,
             "<TMP>": world.root.parent,
-            "<RELEASE>": RELEASE_TAG,
             **({"<TWINS>": self.twins_root} if self.twins_root else {}),
         }
 
     def _normalize(self, text: str) -> str:
-        return norm.mask_commits(norm.normalize_text(text, self._paths()), self.commits)
+        text = norm.normalize_text(text, self._paths())
+        return norm.mask_commits(_RELEASE_REF.sub(r"\1<RELEASE>", text), self.commits)
 
     def _shell(self, line: str, world=None) -> CommandResult:
         world = world or self.world
@@ -903,7 +959,14 @@ class JourneyRun:
         world = world or self.world
         line = _sub(line)
         if line.split()[0] == "apm":
-            result = driver.run(world, line, scope=scope, preload=getattr(self, "_seam", None))
+            result = driver.run(
+                world,
+                line,
+                scope=scope,
+                preload=getattr(self, "_seam", None),
+                # A seam step's user_writes are the test actor's, not the command's (Law C).
+                actor_paths=getattr(self, "_seam_writes", ()),
+            )
         else:
             result = self._shell(line, world)
             words = shlex.split(line)
@@ -920,6 +983,38 @@ class JourneyRun:
         """One command's normalized stream, unwrapped around masked paths (N4)."""
         paths = [name for name, value in self._paths().items() if isinstance(value, Path)]
         return norm.unwrap_at_paths(self._normalize(text), paths)
+
+    def _designed_remedy(self, step, command: _Command, before: Observation) -> dict:
+        """Designed partial progress (I7): a failed step whose advice a later step runs.
+
+        The advice runs twice in place, as the remedy predicate needs, then the world
+        is put back, so the later step still runs it on the failed step's state.
+        """
+        argv = designed_remedy_argv(self.journey, step["n"])
+        if not argv or command.result.returncode == 0:
+            return {}
+
+        def project() -> dict[str, str]:
+            return {
+                entry.relative_path: f"{entry.kind}:{entry.fingerprint}"
+                for entry in self._roots().snapshot("project").entries
+                if entry.relative_path.rsplit("/", 1)[-1] not in _BOOKKEEPING_NAMES
+            }
+
+        # The user runs the advice later, without the step's injected fault (its env).
+        stashed = {k: self.world.env.pop(k) for k in step.get("env") or () if k in self.world.env}
+        try:
+            with restored(self.world.root):
+                remedy: RemedyRun | None = run_remedy(
+                    argv,
+                    run=lambda argv: self._execute(shlex.join(("apm", *argv))).result,
+                    snapshot=project,
+                )
+        finally:
+            self.world.env.update(stashed)
+        recorded = _lock_recorded(before.lock)
+        own = ("apm.yml", "apm.lock.yaml", "apm_modules", *recorded)
+        return {"own_writes": tuple(f"project:{path}" for path in own), "remedy": remedy}
 
     def _printed(self, n: int) -> str:
         """What step *n* printed, as a user sees it: ANSI and CRLF removed, nothing else.
@@ -940,8 +1035,9 @@ class JourneyRun:
         n = step["n"]
         cells = self._cells(n)
         saved = dict(self.world.env)
-        self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
+        self.world.env.update(_step_env(self.world, step))
         self._seam = _SEAMS[step["seam"]] if step.get("seam") else None
+        self._seam_writes = tuple(f"project:{path}" for path in step.get("user_writes") or ())
         seam_log = self.world.root / "seam-writes.json"
         seam_log.unlink(missing_ok=True)
         self.world.env["APM_TEST_SEAM_WRITES"] = str(seam_log)
@@ -980,6 +1076,7 @@ class JourneyRun:
             self.world.env.clear()
             self.world.env.update(saved)
             self._seam = None
+            self._seam_writes = ()
         facts = _StepFacts(step, commands, exits, start, end)
         if self.record_dir is not None:
             # Every step's transcript, for journey authors (goldens are only the O1 .txt files).
@@ -1028,7 +1125,10 @@ class JourneyRun:
         mutating = mutates(args)
         model = _JourneyModel(bool(step.get("converged")), cells, self.seen)
         before = self._observe(step)
-        command = self._execute(line, scope=scope)
+        world = None
+        if step.get("cwd"):
+            world = replace(self.world, project=_world_path(self.world, step["cwd"]))
+        command = self._execute(line, world, scope=scope)
         after = self._observe(step)
         model.allowed = self._allowed
         # The declared write set may depend on the outcome (a pin is recorded only on success).
@@ -1044,11 +1144,14 @@ class JourneyRun:
             # A gate verdict (approve, deny) only records a decision, as in the gate
             # machine (its one owner, VERDICTS); the next install applies it (I4).
             edit_only=args[0] in VERDICTS,
+            actor_paths=getattr(self, "_seam_writes", ()),
+            injected_fault=law_c.injected_fault(self.world.env),
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
             paired_output=(
                 {"audit": paired.result.stdout + paired.result.stderr} if paired else {}
             ),
+            **self._designed_remedy(step, command, before),
         )
         check_cross_cutting(before, after, command.result, model, op)
         return command
@@ -1097,12 +1200,19 @@ class JourneyRun:
         managed -= _personal_copies(project)
         user_bytes = _seam_user_bytes(step, self.world.root / "seam-writes.json")
         cache = Path(self.world.env["APM_CACHE_DIR"])
-        deployed, self._allowed = gate.observe(
+        consent = ConsentRoots(
             project,
             self.world.apm_home,
             cache,
             policy_source=self.world.env.get("APM_POLICY_SOURCE"),
             registry=self.world.services.registry_documents(),
+        )
+        deployed, self._allowed = gate.observe(
+            project,
+            self.world.apm_home,
+            cache,
+            policy_source=consent.policy_source,
+            registry=consent.registry,
         )
         return Observation(
             state=LifecycleStateSnapshot.capture(
@@ -1115,6 +1225,8 @@ class JourneyRun:
             lock=lock,
             managed_paths=frozenset(managed),
             user_bytes=user_bytes,
+            apm_home=apm_home_snapshot(self.world.apm_home),
+            consent=consent,
         )
 
     def _cells(self, n: int) -> dict[str, tuple[ExpectedCell, ...]]:
@@ -1184,6 +1296,8 @@ class JourneyRun:
             path = self.world.project / relative
             text = path.read_text(encoding="utf-8") if path.is_file() else ""
             found += [f"{relative} lacks {w!r}" for w in wanted if _sub(w) not in text]
+        if facts.step.get("outcome"):
+            found += _outcome_problems(self.world, facts.step["outcome"], f"step {facts.step['n']}")
         return found
 
     def _forbid(self, facts: _StepFacts) -> list[str]:
@@ -1228,18 +1342,31 @@ class JourneyRun:
     def _o11(self, facts: _StepFacts) -> list[str]:
         """Vendor files match the recorded vendor shape (``_VENDOR_SHAPES``).
 
-        A step with commands checks the vendor files it wrote; a command-less
-        (manual) step checks every vendor file the project holds.
+        A step with commands checks the vendor files it wrote and those under a
+        project folder its output names (an inspecting command such as ``apm deps
+        list``, #6513); a command-less (manual) step checks every vendor file the
+        project holds. Each file the step declares in ``vendor_files`` must exist and
+        is checked too, so a partial layout never credits O11 (#6839 review).
         """
         project = self.world.project
+        declared = list(facts.step.get("vendor_files", ()))
         if facts.commands:
-            candidates = sorted(set(_added(facts)) | _changed(facts))
+            candidates = sorted(
+                set(_added(facts))
+                | _changed(facts)
+                | _named_folder_files(project, facts.text)
+                | {r for r in declared if (project / r).is_file()}
+            )
         else:
             candidates = sorted(
                 p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()
             )
         checked: list[str] = []
-        found: list[str] = []
+        found: list[str] = [
+            f"{r}: the step declares this vendor file, but it is missing"
+            for r in declared
+            if not (project / r).is_file()
+        ]
         for relative in candidates:
             if relative.split("/")[0] in (*_UNTRACKED_ROOTS, "apm_modules"):
                 continue
@@ -1275,8 +1402,8 @@ class JourneyRun:
         golden = norm.golden_path(self.journey["id"], n)
         if not golden.is_file():
             return [f"no golden {golden.relative_to(REPO).as_posix()}; run regen_goldens.py"]
-        want = golden.read_text(encoding="ascii").splitlines()
-        got = rendered.splitlines()
+        want = _release_padless(golden.read_text(encoding="ascii").splitlines())
+        got = _release_padless(rendered.splitlines())
         facts.record("O1", Evidence(expected=norm.canonical(want), observed=norm.canonical(got)))
         if norm.canonical(want) == norm.canonical(got):
             return []
@@ -1477,8 +1604,10 @@ class JourneyRun:
         # records) by a hash of the resolved root, which a clone at another path orphans.
         # The world is then restored exactly: advice such as 'apm lifecycle trust' writes
         # APM_HOME, which a later step must not inherit (#6510).
-        env = {**self.world.env, **{k: str(v) for k, v in (step.get("env") or {}).items()}}
+        env = {**self.world.env, **_step_env(self.world, step)}
         probe = replace(self.world, env=env)
+        if step.get("cwd"):  # where the step's own commands ran (#7468)
+            probe = replace(probe, project=_world_path(self.world, step["cwd"]))
         # A warning step exits 0 already: the advice must also clear the warning (#6510).
         red = any(c.result.returncode for c in facts.apm)
         warned = [] if red else _advice_lines(facts.text, step["remediate"])
@@ -1570,7 +1699,7 @@ class JourneyRun:
         found += [f"the failing step already prints {p!r}" for p in promises if p in facts.text]
         # The same state as the failing step: a full clone of the world (project, HOME,
         # APM_HOME and caches) under the step's own environment.
-        env = {**self.world.env, **{k: str(v) for k, v in (facts.step.get("env") or {}).items()}}
+        env = {**self.world.env, **_step_env(self.world, facts.step)}
         destination = self.world.root.parent / f"o8b-{self.world.root.name}-{facts.step['n']}"
         probe = clone(replace(self.world, env=env), destination)
         try:
@@ -1775,6 +1904,7 @@ class JourneyRun:
                 + f"\n---\n{evidence}"
             )
         for law, evidence, result, facts in self._pending.pop(n, ()):
+            step_env = facts.step.get("env") or {}
             check_obligation(
                 f"J|{_journey_label(self.journey)}|{n}|{law}",
                 strength="e2e",
@@ -1782,6 +1912,12 @@ class JourneyRun:
                 after=facts.after,
                 result=result,
                 evidence=evidence,
+                # A step of several commands: each had its own Law C window (_checked).
+                single_command=len(facts.commands) == 1,
+                injected_fault=law_c.injected_fault(
+                    {**self.world.env, **{k: str(v) for k, v in step_env.items()}}
+                ),
+                actor_paths=[f"project:{p}" for p in facts.step.get("user_writes") or ()],
             )
 
     def check_seen(self) -> None:
@@ -1886,6 +2022,10 @@ def _markdown_shape(required: frozenset[str], allowed: frozenset[str] | None):
     return check
 
 
+_CLAUDE_COMMAND_SHAPE = _markdown_shape(
+    frozenset(), frozenset({"allowed-tools", "argument-hint", "description", "input", "model"})
+)
+_CLAUDE_AGENT_SHAPE = _markdown_shape(frozenset({"name", "description"}), None)
 _VENDOR_SHAPES = (
     ("*.sarif", _sarif_shape),
     ("*.claude-plugin/marketplace.json", _claude_marketplace_shape),
@@ -1893,14 +2033,12 @@ _VENDOR_SHAPES = (
     (".mcp.json", _mcp_json_shape),
     # Agent Skills: SKILL.md needs name and description.
     ("*skills/*/SKILL.md", _markdown_shape(frozenset({"name", "description"}), None)),
-    (
-        ".claude/commands/*.md",
-        _markdown_shape(
-            frozenset(),
-            frozenset({"allowed-tools", "argument-hint", "description", "input", "model"}),
-        ),
-    ),
-    (".claude/agents/*.md", _markdown_shape(frozenset({"name", "description"}), None)),
+    (".claude/commands/*.md", _CLAUDE_COMMAND_SHAPE),
+    (".claude/agents/*.md", _CLAUDE_AGENT_SHAPE),
+    # A native Claude plugin keeps the same command and agent shapes in its own tree
+    # (#6513: O11 checks the plugin folder an inspecting command names).
+    (".agents/plugins/*/commands/*.md", _CLAUDE_COMMAND_SHAPE),
+    (".agents/plugins/*/agents/*.md", _CLAUDE_AGENT_SHAPE),
 )
 
 
@@ -1947,6 +2085,38 @@ def _edit_lockfile(path: Path, edit: Mapping) -> None:
         for row in rows:
             row.update(edit.get(section) or {})
     dump_yaml(data, path)
+
+
+def _rendered_by(world, edit: Mapping) -> None:
+    """Leave a deployed file as an older apm rendered it, its recorded hashes with it.
+
+    Every lock, ledger and receipt value equal to the file's current hash takes
+    the hash of the new bytes, and the lock records the older writer.
+    """
+    from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    path = _world_path(world, edit["path"])
+    old = compute_file_hash(path)
+    path.write_text(_sub(edit["text"]), encoding="utf-8")
+    new = compute_file_hash(path)
+
+    def swap(value):
+        if isinstance(value, dict):
+            return {key: swap(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [swap(item) for item in value]
+        return new if value == old else value
+
+    lock_root = world.apm_home if str(edit["path"]).startswith(("$HOME/", "$APM_HOME/")) else None
+    lock_path = (lock_root or world.project) / "apm.lock.yaml"
+    lock = swap(load_yaml(lock_path))
+    lock["apm_version"] = str(edit["rendered_by"])
+    dump_yaml(lock, lock_path)
+    for root in {world.home, world.apm_home}:
+        for receipt in root.rglob("deployment-receipts/*.json"):
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            receipt.write_text(json.dumps(swap(data), indent=2), encoding="utf-8")
 
 
 def _record_current_hash(world, relative: str) -> None:
@@ -2152,6 +2322,16 @@ def _world_path(world, path: str) -> Path:
     return world.project / path
 
 
+def _step_env(world, step: Mapping) -> dict[str, str]:
+    """A step's ``env``; a ``$HOME/`` or ``$APM_HOME/`` value names that world path."""
+    return {
+        k: str(_world_path(world, str(v)))
+        if str(v).startswith(("$HOME/", "$APM_HOME/"))
+        else str(v)
+        for k, v in (step.get("env") or {}).items()
+    }
+
+
 def _sub(text: str) -> str:
     return str(text).replace("{release}", RELEASE_TAG)
 
@@ -2205,6 +2385,18 @@ def _o2_text(facts: _StepFacts, stream: str) -> str:
 
 def _help_root(facts: _StepFacts) -> bool:
     return any(driver.command_args(c.line) == ("--help",) for c in facts.apm)
+
+
+def _named_folder_files(project: Path, text: str) -> set[str]:
+    """Files under each project folder a command's output names (``.agents/plugins``)."""
+    found: set[str] = set()
+    for token in re.findall(r"(?<![\w./-])(\.?[\w-]+(?:/[\w.-]+)+)/?", text):
+        folder = project / token.rstrip("/.:")
+        if folder.is_dir() and not folder.is_symlink():
+            found.update(
+                p.relative_to(project).as_posix() for p in folder.rglob("*") if p.is_file()
+            )
+    return found
 
 
 def _added(facts: _StepFacts) -> list[str]:
@@ -2264,10 +2456,31 @@ def _matches(path: str, pattern: str) -> bool:
 
 
 def _announced(path: str, text: str) -> bool:
-    """An output line names *path* or one of its parent directories."""
+    """An output line names *path* or one of its parent directories, or (for a harness's
+    MCP config file) names it as "<Harness> MCP config", the product's uniform MCP label
+    (mcp_integrator.py; QL triage, J09 step 9)."""
     parts = path.split("/")
     names = [path] + ["/".join(parts[:k]) + "/" for k in range(2, len(parts))]
-    return any(name in text for name in names)
+    return any(name in text for name in names) or any(
+        label in text for label in _mcp_config_labels(path)
+    )
+
+
+def _mcp_config_labels(path: str) -> list[str]:
+    """The "<Harness> MCP config" labels of the harnesses whose project root holds the
+    MCP config file *path*; none for any other file."""
+    from apm_cli.adapters.client._remote_shapes import harness_label
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    root, _, name = path.rpartition("/")
+    if not (name.startswith("mcp") and name.endswith(".json")):
+        return []
+    top = root.split("/", 1)[0]
+    return [
+        f"{harness_label(target)} MCP config"
+        for target, profile in KNOWN_TARGETS.items()
+        if profile.root_dir == top
+    ]
 
 
 def _declared(path: str, step: dict) -> bool:
@@ -2291,12 +2504,7 @@ _NODE = "tests/lifecycle/journeys/test_journeys.py::test_journey[{}]"
 # known-failing id citing the open issue that makes it checkable. journey_witnesses
 # refuses a row the runner now credits (drop the row when its issue lands) and a
 # row that names no catalogue cell.
-_UNCHECKED: dict[str, str] = {
-    # #6513: O11 on a manual harness-check step. The runner checks the deployed vendor
-    # files there, but no apm command names them (apm list shows the plugin's settings
-    # entry only), so no CLI result anchors a receipt; the real-harness lane credits it.
-    "J|J05|4|O11": "#6513",
-}
+_UNCHECKED: dict[str, str] = {}
 
 
 def _credited(step: dict, law: str) -> bool:

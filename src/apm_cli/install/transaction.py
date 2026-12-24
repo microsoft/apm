@@ -19,9 +19,7 @@ from apm_cli.install.manifest_journal import manifest_link_identity, register_ma
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
     restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
 )
-from apm_cli.install.manifest_journal import (
-    rollback_manifest as _maybe_rollback_manifest,
-)
+from apm_cli.install.manifest_journal import rollback_manifest as _maybe_rollback_manifest
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
@@ -34,72 +32,12 @@ if TYPE_CHECKING:
     from apm_cli.install.manifest_journal import ManifestJournal
 
 
-class ApplyRestoreIncomplete(Exception):
-    """A failed fast apply could not put every path back; the full run must not start."""
-
-    def __init__(self, issues: list[tuple[Path, str]]) -> None:
-        self.issues = issues
-        super().__init__(
-            "Some deployed files could not be restored. Close programs using them, "
-            "then copy them back from the retained pre-install copies before retrying."
-        )
-
-
-@contextlib.contextmanager
-def journaled_apply(
-    contain: Path, *, until_lockfile_commits: bool = False
-) -> Iterator[DeployJournal]:
-    """Journal one verified fast apply (install/diff_apply.py) like an install's deploys.
-
-    The caller records each path it creates; every path written at the
-    integrator write seam inside the block is recorded, with its expected
-    bytes and its post-write seal, too. If the block raises, every recorded
-    path is restored before the exception propagates; a restore that leaves
-    any path behind raises :class:`ApplyRestoreIncomplete`. Call it under the
-    lifecycle lock, after the install entry replayed any journal a killed
-    install left (#4863).
-
-    *until_lockfile_commits* keeps the journal past a successful block while
-    the command's writer scope holds a staged lockfile: a commit that fails, or
-    a command abandoned before it, restores every recorded path too, and the
-    commit discards the journal.
-    """
-    from apm_cli.core.scope import get_apm_home
-    from apm_cli.install.deploy_snapshot import DeployJournal
-    from apm_cli.integration import write_seam
-
-    store_parent = get_apm_home() / "install-snapshots"
-    journal = DeployJournal(store_parent)
-    # *contain* (the project) bounds the rollback only; nothing is persisted for replay.
-    journal.contain = Path(os.path.abspath(contain))
-
-    def seam(
-        path: Path, contents: bool, expected: str | None = None, size: int | None = None
-    ) -> None:
-        journal.record(path, contents=contents, expected=expected, size=size)
-
-    write_seam.listen(seam, journal.after_write, journal=journal.token)
-    try:
-        yield journal
-    except BaseException as exc:
-        write_seam.stop_listening(seam)
-        if issues := journal.restore():
-            raise ApplyRestoreIncomplete(issues) from exc
-        raise
-    write_seam.stop_listening(seam)
-    from apm_cli.install.transaction_journal import _defer_to_lockfile_commit
-
-    if until_lockfile_commits and _defer_to_lockfile_commit(journal):
-        return
-    journal.discard()
-
-
 def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
     """Journal a local-bundle install's deploy writes like a package install's (#5046).
 
     The journal follows the bundle's lockfile: it names the lockfile once it
-    is on disk and settles, or settles when
-    the command ends without one, so in process nothing is restored. Only a
+    is on disk and settles; an abandoned command (an interrupt, a refusal, an
+    uncommitted lockfile) puts every journaled path back in process (#7262). Only a
     process killed mid-deploy leaves it for the next install, which replays
     it under the #4863 rules. Wrap the install inside its lockfile writer,
     under the lifecycle lock; a dry run writes nothing and is not journaled.
@@ -119,15 +57,15 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
 def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
     from apm_cli.deps import lockfile_write_authority as authority
+    from apm_cli.install import transaction_journal as journals
     from apm_cli.install.deploy_snapshot import DeployJournal
-    from apm_cli.install.transaction_journal import _deploy_root_of
     from apm_cli.integration import write_seam
 
     apm_modules_dir = get_modules_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
     workspace = Path(os.path.abspath(apm_modules_dir)).parent
     journal = DeployJournal(
         get_apm_home() / "install-snapshots",
-        root=_deploy_root_of(apm_modules_dir),
+        root=journals._deploy_root_of(apm_modules_dir),
         workspace=workspace,
     )
 
@@ -144,12 +82,15 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
 
     write_seam.listen(seam, journal.after_write)
     try:
-        yield
-    finally:
+        with journals.local_bundle_deploy_journal(journal, workspace, seam):
+            yield
+    except BaseException as error:
         write_seam.stop_listening(seam)
-        authority.unless_lockfile_commits(journal.discard)
-        authority.before_lockfile_write(journal._note_intent)
-        authority.after_lockfile_commit(settle, first=True)
+        abandoned = not authority.commits_on_failure(error)
+        journals.bind_bundle_journal(journal, settle, abandoned=abandoned)
+        raise
+    write_seam.stop_listening(seam)
+    journals.bind_bundle_journal(journal, settle)
 
 
 def _committed_lockfile(apm_dir: Path) -> str | None:
@@ -179,11 +120,15 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.install.manifest_journal import replay_abandoned_manifest, settle_marker
     from apm_cli.install.transaction_journal import _deploy_root_of, _receipts_directory
+    from apm_cli.utils.atomic_io import discard_staging_leftovers
 
     try:
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
         store_parent = get_apm_home() / "install-snapshots"
         stores = entries_named(store_parent, "deploy-", probe=True)  # unlistable: raise
+        from apm_cli.install.deploy_replay_state import recall_settled_commit, settle_commit_marker
+
+        recall_settled_commit(apm_dir)  # a recovery killed before it published (#7007)
         # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
         # short, the lockfile goes back first: the manifest record is bound to it (#6398).
         aborted = any(present(store / PRIOR_LOCK) for store in stores)
@@ -206,6 +151,8 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
             raise InstallFailureAlreadyRendered(str(exc)) from None
         if aborted:
             replay_abandoned_manifest(apm_dir, logger, manifest_path)
+        if outcome.settled:
+            settle_commit_marker({"workspace": str(apm_dir)})  # a kept journal settles again
         if logger is None:
             return
         from apm_cli.core.remediation import kept_note
@@ -225,6 +172,8 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     finally:  # a replay that completed unmarks, even one ending "No apm.yml found"
         if sys.exc_info()[0] is None:
             settle_marker(Path(os.path.abspath(apm_modules_dir)).parent, manifest_path)
+            # Then the project root's staging leftovers; never APM home (-g) (#7223).
+            discard_staging_leftovers(manifest_path.parent, unless=get_apm_home())
 
 
 def replay_before_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:
@@ -252,24 +201,11 @@ def _report_kept_journal(exc: Any, logger: Any) -> None:
             "An interrupted install left a deploy journal that cannot be replayed "
             "safely; nothing was restored:"
         )
+    from apm_cli.install.transaction_journal import kept_journal_remedy
+
     for path, reason in exc.issues:
         logger.error(f"  {path}: {reason}")
     logger.error(kept_journal_remedy(exc.store))
-
-
-def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
-    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
-    import shlex
-
-    if windows:  # PowerShell: a literal path, single quotes doubled
-        quoted = "'" + str(store).replace("'", "''") + "'"
-        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
-    else:
-        remove = f"rm -r {shlex.quote(str(store))}"
-    return (
-        f"Review the listed paths against their pre-install copies in {store}, then run "
-        f'"{remove}" and run the command again.'
-    )
 
 
 def _report_group_writable_home(exc: Any, logger: Any) -> None:
@@ -355,6 +291,7 @@ class InstallTransaction:
             self._ref_pins = open_ref_pin_stage(accept_changes=accept_ref_changes)
             # Commit reachability verdicts of this attempt; written on commit only.
             self._verdicts = open_verdict_stage()
+            self._staged_consent: tuple | None = None  # a trust "yes" and its baseline (#6825)
             if journal_packages:
                 self._journal_manifest(list(journal_packages), journal_options)
         except BaseException:
@@ -504,9 +441,18 @@ class InstallTransaction:
                     self._settle_materialization_moves()
                     self._ref_pins.commit()
                     self._verdicts.commit()
+                    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+                    from apm_cli.install.trust_question import persist_staged_trust
+
+                    # A trust "yes" is saved once the lockfile write lands (#6825 review).
+                    after_lockfile_commit(lambda: persist_staged_trust(self._staged_consent))
                     self._completed = True
-                    cleanup_issues.extend(self._resolution.remove_abandoned_roots())
                     self._report_resolution_cleanup_issues(cleanup_issues)
+                    after_lockfile_commit(  # a dead run's backups are recovery data until then
+                        lambda: self._report_resolution_cleanup_issues(
+                            self._resolution.remove_abandoned_roots(reclaim_redeployed=True)
+                        )
+                    )
                     self._publish_deploy_evidence()
                     self._settle_manifest_journal()
                 if (
@@ -638,6 +584,15 @@ class InstallTransaction:
         if journal is not None:
             journal.record(path, contents=contents, expected=expected, size=size)
 
+    def wrote(self, path: Path) -> bool | None:
+        """Whether this attempt wrote *path* (``None`` when no deploy journal is open)."""
+        journal = self._deploy_journal
+        if journal is None:
+            return None
+        # The journal's own first-touch index (no file system call): the path, or a folder
+        # holding it, was recorded before this attempt wrote it.
+        return journal._unit_of(Path(os.path.abspath(path))) is not None
+
     def _seal_deploy_write(self, path: Path) -> None:
         """Seal what this attempt just wrote at *path* (#4863)."""
         journal = self._deploy_journal
@@ -758,8 +713,7 @@ class InstallTransaction:
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # The journal names the exact lockfile bytes just before they are
-        # written, and marks the commit once they are on disk (#6383).
+        # The journal names the lockfile bytes before their write, marks the commit after (#6383).
         authority.before_lockfile_write(journal._note_intent)
         # Settle at the durable commit, before any fallible post-commit action.
         self._manifest_waits = True
@@ -864,6 +818,10 @@ class InstallTransaction:
 
         report_deploy_restore(self._logger, journal.restore())
 
+    def stage_consent(self, *consent: Any) -> None:
+        """Hold a trust "yes" (allow, deny, baseline, user scope) until the lockfile lands."""
+        self._staged_consent = consent
+
     def rollback(self) -> None:
         """Restore the manifest, journaled deploy paths and resolution paths."""
         with self._lock:
@@ -893,11 +851,7 @@ class InstallTransaction:
     def fail(self, error: BaseException) -> InstallResult:
         """Rollback and return a structured failed install result."""
         self.rollback()
-        return InstallResult(
-            disposition=InstallDisposition.FAILED,
-            exit_code=1,
-            error=error,
-        )
+        return InstallResult(disposition=InstallDisposition.FAILED, exit_code=1, error=error)
 
     def __enter__(self) -> InstallTransaction:
         """Enter this install attempt."""
@@ -996,3 +950,14 @@ def stage_existing_copy(ctx: Any, path: Path, locked: Any, *, skip: bool = False
         return
     if present(path):
         resolution_for_context(ctx).prepare_path(path)
+
+
+def __getattr__(name: str) -> Any:
+    """``journaled_apply`` and ``ApplyRestoreIncomplete`` live in install/transaction_journal.py
+    (light, so ``apm prune`` never loads this module, #7250); this historical import path
+    resolves them lazily, so importing the install transaction loads no extra module."""
+    if name in ("journaled_apply", "ApplyRestoreIncomplete"):
+        from apm_cli.install import transaction_journal
+
+        return getattr(transaction_journal, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

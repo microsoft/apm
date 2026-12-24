@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.core.remediation import (
+    UNINSTALL_EVIDENCE_DENIED_HOOK,
     UNINSTALL_EVIDENCE_REINSTALL,
     UNINSTALL_EVIDENCE_REMOVE,
     UNINSTALL_EVIDENCE_TRUST_LOCKFILE,
+    scoped_command,
 )
 from apm_cli.integration import write_seam
 from apm_cli.utils.file_ops import retry_on_sharing_violation
@@ -26,6 +28,10 @@ if TYPE_CHECKING:
 
 
 EDITED = "edited"
+
+
+# Bytes equal to the hash the lock records, but not today's render: no edit shown.
+RECORDED = "recorded"
 
 
 UNPROVEN = "unproven"
@@ -176,7 +182,7 @@ def _emit_dir_failure(diagnostics, rel_path, exc, dep_key, failed_path_retained)
             (
                 f"Could not remove skill directory {rel_path}: {exc}. "
                 "Path retained in lockfile; will retry on next "
-                "'apm install'."
+                f"'{scoped_command('apm install')}'."
             ),
             package=dep_key,
         )
@@ -194,6 +200,7 @@ def _emit_dir_failure(diagnostics, rel_path, exc, dep_key, failed_path_retained)
 _REFUSAL_REASONS = {
     UNPROVEN: "no local deployment receipt or render of the locked package version",
     EDITED: "edited since APM deployed it",
+    RECORDED: "it is the file APM recorded, but not what this version of APM would write",
     UNREADABLE: "its content could not be read to verify it",
     SYMLINKED: "replaced by a symbolic link, so its directory cannot be removed",
 }
@@ -205,25 +212,49 @@ def refusal_reason(verdict: str) -> str:
 
 
 def uninstall_evidence_remedies(
-    *, user_scope: bool, trust_lockfile: bool = False, packages: Iterable[str] = ()
+    *,
+    user_scope: bool,
+    trust_lockfile: bool = False,
+    packages: Iterable[str] = (),
+    denied_hooks: tuple[LockFile, Iterable[str]] | None = None,
 ) -> tuple[str, ...]:
     """Return the runnable remedies when uninstall lacks deletion evidence.
 
     The ``--trust-lockfile`` remedy is offered only when *trust_lockfile*: at
     least one refused file is deletable under that consent (#4295). It reruns
-    the uninstall of *packages*, the identifiers the user passed.
+    the uninstall of *packages*, the identifiers the user passed. When
+    *denied_hooks* (the lockfile and the refused files) holds a hook file of a
+    package whose hooks are denied, no install renders it, so reinstalling
+    never proves it: the only step printed is removing the files and rerunning.
     """
     remove = UNINSTALL_EVIDENCE_REMOVE
     reinstall = UNINSTALL_EVIDENCE_REINSTALL
     trust = UNINSTALL_EVIDENCE_TRUST_LOCKFILE
     if user_scope:
-        reinstall = reinstall.with_command("apm install -g")
-        remove = remove.with_command("apm uninstall -g")
+        reinstall = reinstall.for_scope(user_scope=True)
+        remove = remove.for_scope(user_scope=True)
         trust = trust.with_command("apm uninstall -g {packages} --trust-lockfile")
-    trust = trust.bind(packages=" ".join(shlex.quote(package) for package in packages))
+    named = " ".join(shlex.quote(package) for package in packages)
+    trust = trust.bind(packages=named)
     reinstall = reinstall.bind(uninstall=remove.command)
     remedies = (reinstall.sentence(), remove.sentence())
+    if denied_hooks and denied_hook_claims(*denied_hooks):
+        denied = UNINSTALL_EVIDENCE_DENIED_HOOK.for_scope(user_scope=user_scope)
+        remedies = (denied.bind(packages=named).sentence(),)
     return (*remedies, trust.sentence()) if trust_lockfile else remedies
+
+
+def denied_hook_claims(lockfile: LockFile, claims: Iterable[str]) -> bool:
+    """Whether any of *claims* is a hook file of a package whose hooks are denied."""
+    from apm_cli.security.executables import TRUST_DENIED
+
+    denied = {
+        path
+        for dep in lockfile.dependencies.values()
+        if getattr(dep, "exec_status", None) == TRUST_DENIED
+        for path in dep.deployed_files
+    }
+    return any(claim in denied and "hooks" in Path(claim).parts for claim in claims)
 
 
 def _cowork_gate_passes(stale_path: str, cowork_root: Path, resolved_root: Path) -> bool:

@@ -18,6 +18,7 @@ from apm_cli.policy.explicit_source import (
     active_explicit_policy_source,
     compose_explicit_policy,
     explicit_policy_scope,
+    replacing_policy_scope,
 )
 from apm_cli.policy.matcher import check_dependency_allowed
 from apm_cli.policy.outcome_routing import (
@@ -58,6 +59,21 @@ def test_scope_normalizes_and_restores(project: Path) -> None:
         assert bound == str((project / "p.yml").resolve())
         assert active_explicit_policy_source() == bound
     assert active_explicit_policy_source() is None
+
+
+def test_an_audit_policy_reaches_every_reader_and_ends_with_its_command(project: Path) -> None:
+    # #7192: audit --ci --policy replaces discovery for every policy reader of the
+    # command (a reader that names no source sees it), and the binding ends with the
+    # command, even when it exits early.
+    (project / "sel.yml").write_text(_DENY_B, encoding="utf-8")
+
+    with pytest.raises(SystemExit), replacing_policy_scope(str(project / "sel.yml")):
+        inside = discover_policy_with_chain(project)
+        raise SystemExit(1)
+    after = discover_policy_with_chain(project)
+
+    assert inside.outcome == "found" and inside.source.endswith("sel.yml"), inside
+    assert after.policy is None and "sel.yml" not in (after.source or ""), after
 
 
 def test_explicit_local_file_applies_without_remote(project: Path) -> None:
@@ -395,3 +411,34 @@ def test_binding_an_unreadable_selection_never_crashes_user_scope(
         locked.chmod(0o700)
 
     assert os.environ["APM_POLICY_SOURCE"] == str(Path.cwd() / "locked" / "policy.yml")
+
+
+def test_the_ignored_policy_source_note_is_rendered_by_the_command_logger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 Copilot (_helpers.py:771): the -g note that APM_POLICY_SOURCE does not
+    apply goes through the running command's logger, which owns stream routing in
+    JSON mode; it is never printed past it."""
+    from apm_cli.commands._helpers import note_ignored_policy_variable
+    from apm_cli.core.command_logger import CommandLogger, library_output
+
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text('name: org\nversion: "1.0"\n', encoding="utf-8")
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(policy))
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+
+    class _Recording(CommandLogger):
+        def __init__(self) -> None:
+            super().__init__("update")
+            self.lines: list[str] = []
+
+        def info(self, message: str, symbol: str = "info", *, soft_wrap: bool = False):
+            self.lines.append(message)
+
+    logger = _Recording()
+    with library_output(logger):
+        note_ignored_policy_variable(user_scope=True)
+        note_ignored_policy_variable(user_scope=False)
+
+    assert len(logger.lines) == 1, logger.lines
+    assert logger.lines[0].startswith("APM_POLICY_SOURCE does not apply to user-scope (-g)")

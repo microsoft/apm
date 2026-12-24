@@ -8,7 +8,9 @@ description: >-
   [Unreleased] CHANGELOG bullets into a dated version block and
   sanitize it so each change has one line in one section
   (dedupe across sections, condense, add Highlights, drop
-  internal-only churn), bump
+  internal-only churn), check it against the release bar (no
+  known issues; a 1.x patch is fixes only, at most 10 bullets) and
+  get the operator's approval of its exact text and sha256, bump
   pyproject.toml + uv.lock, run the CI-mirror lint chain, and open
   the release PR. Activate on "ship a release", "cut v0.x",
   "release prep", "bump and PR", "open release PR", "what kind of
@@ -154,7 +156,9 @@ migration. `scripts/changelog_fragments.py` assembles both:
 [release policy](../../../docs/src/content/docs/reference/compatibility.md#versions-and-deprecations)
 and write nothing when it fails: a patch release
 refuses `Breaking changes` and, from 0.41.0, `Added`, `Removed` and
-`Upgrade notes` entries. A `src/apm_cli/core/deprecations.py` entry
+`Upgrade notes` entries; from 1.0.0 it also refuses `Changed` and
+`Deprecated`: a 1.x patch has only Highlights, Fixed and Security,
+and a behaviour change waits for the next minor. A `src/apm_cli/core/deprecations.py` entry
 must warn in two distinct tagged minors before removal. A patch is
 not another minor, and `since` alone is not evidence. Only a matching
 removal announced in a tag before 0.41.0 is exempt. Fetch tags and history
@@ -162,6 +166,11 @@ removal announced in a tag before 0.41.0 is exempt. Fetch tags and history
 the latest `v*` tag). A `--base-ref` that does not resolve fails the
 release. Do not work around a refusal: cut a minor release, or move
 the change out of the release.
+
+THE RELEASE BAR. No release, patch, minor or major, ever has a
+Known issues section. An open known issue means do not cut: fix it
+first, then cut. If the operator asks to list one, refuse and name
+the fix to land instead.
 
 Then load `assets/entry-sanitizer.md` and the format contract it
 points at (`.github/instructions/changelog.instructions.md`).
@@ -180,13 +189,15 @@ entries added PR by PR drift into duplicates and paragraphs:
    deployed, and name the command that removes what it left behind.
    Only the history of how the bug happened moves to the PR.
    A patch release has no Upgrade notes section; a fix with a user
-   step goes under Fixed or Changed with the step inline. Move every
+   step goes under Fixed with the step inline. Move every
    upgrade-notes fragment there and drop no step. In a minor or
    major release, `### Upgrade notes` is rare: only a must-act change
    that is not a fix (a deprecation needing action, a new required
    setting). Everything else goes in
    exactly one of Added, Changed, Deprecated, Removed, Fixed,
-   Security.
+   Security. From 1.0.0 a patch has only Highlights, Fixed and
+   Security; a `changed` or `deprecated` fragment waits for the
+   next minor.
 2. Each line: user-visible effect first, 25 words or fewer, ending
    with `(#PR)`. Keep `-- by @author` credits and caveats that
    matter.
@@ -197,11 +208,23 @@ entries added PR by PR drift into duplicates and paragraphs:
    themed lines as stay clear; related PRs share one line.
 5. Drop INTERNAL PRs entirely (the script flagged most of them;
    the rubric in entry-sanitizer.md confirms).
+   Fixed lists only bugs present in a published release: a fix for
+   a bug introduced and fixed inside this cycle (a feature that never
+   shipped before this version) is dropped; the feature's Added line
+   keeps its PRs discoverable. Keep every community-reported fix.
 6. Remove any `### Highlights` a PR added, then write 2-4 short
    Highlights pointers last. Highlights are the only allowed
    repeat of a change and exist only in released versions.
 7. Check that every user-facing `#NNNN` ref and `@user` credit in
-   the old block survives in the new one.
+   the old block survives in the new one. The only exemptions are
+   internal PRs (rule 5) and fixes dropped as in-cycle bugs (rule 5's
+   published-release rule); list each dropped in-cycle ref for the
+   operator at checkpoint 2.
+8. SHORT AND REASSURING. The block is a plain-language summary a
+   user reads in 30 seconds, not a ledger. A patch block has at
+   most 10 bullets, Highlights included: group fixes into
+   user-visible themes (rule 4), with the PR refs kept in the line.
+   No internal detail, no caveat lists, no Known issues.
 
 Rewrite the new version block in place; the result is:
 
@@ -228,8 +251,24 @@ Keep an empty `[Unreleased]` placeholder above the new version
 heading. The date is today (read from the operator's environment,
 not recall).
 
-Show the operator the unified diff against CHANGELOG.md. Wait for
-confirm before continuing.
+Then run the release bar on the written block:
+
+```
+python scripts/changelog_fragments.py --root <repo> release-check \
+  --version X.Y.Z
+```
+
+It fails (`[x]`) on a Known issues heading in any release, on any
+section but Highlights, Fixed and Security in a patch from 1.0.0,
+and on more than 10 bullets in such a patch, and it always prints
+`[i] sha256 <hex>`, the digest of the exact block text. Fix every
+`[x]` line before checkpoint 2; never edit the bar away.
+
+CHECKPOINT 2 is the CEO approval of the exact text: show the
+operator the final block verbatim, its sha256, and the unified diff
+against CHANGELOG.md. Wait for an explicit approval of that text.
+Any later edit to the block changes the digest and needs a new
+approval. Record the approved digest for the PR body.
 
 ### Phase 4 -- bump version files
 
@@ -277,24 +316,39 @@ will claim CI is green; that claim must hold.
    `v0.16.1` -- used by the post-merge `git tag` block, since the
    release workflow's stable-release regex requires the `v` prefix
    per `.github/workflows/build-release.yml`), `{date}`,
-   `{bump_rationale}`, and (if BREAKING) `{breaking_summary}`.
+   `{bump_rationale}`, `{approved_sha256}` (the digest approved at
+   checkpoint 2), and (if BREAKING) `{breaking_summary}`.
 5. `gh pr create --base main --head <branch> --title
    "chore: release vX.Y.Z" --body-file <tmpfile>`.
 6. Echo the PR URL.
-7. Surface the post-merge step explicitly: "Post-merge: tag
-   `vX.Y.Z` to trigger the release workflow." Do NOT tag.
+7. Surface the post-merge step explicitly, as ONE chained command
+   run on the merged main (a failed check stops the tag and push):
+
+   ```
+   python3 .apm/skills/cut-release/scripts/changelog_fragments.py release-check --version X.Y.Z --approved-sha256 <approved> && git tag -a vX.Y.Z -m "approved-sha256: <approved>" && git push origin vX.Y.Z
+   ```
+
+   The annotated tag message carries the approved digest. The tag
+   run's Release Plan job reads it back
+   (`release-check --approved-sha256-from-tag vX.Y.Z`) and fails
+   closed on a lightweight tag, a missing digest or a different
+   block; the GitHub Release body is the approved block without its
+   heading line, never generated notes. Do NOT tag.
 
 ### Phase 7 -- update plan and exit
 
 Mark each plan.md todo as done. The session ends here. Tagging is
-the operator's decision and lives outside this skill.
+the operator's decision and lives outside this skill: the chained
+tag command of Phase 6 step 7 runs `release-check --approved-sha256`
+first, and only then creates and pushes the annotated tag.
 
 ## Anti-patterns this skill refuses
 
 - TAGGING. Tagging is a separate, human-gated step. If asked to
   tag inside this session, decline and remind the operator that
-  the release workflow expects `git tag vX.Y.Z && git push --tags`
-  after PR merge.
+  the release workflow expects the chained command of Phase 6 step 7
+  (release-check, then `git tag -a vX.Y.Z -m "approved-sha256:
+  <approved>"`, then `git push origin vX.Y.Z`) after PR merge.
 - BUMP-TO-MAJOR-UNPROMPTED. 0.x -> 1.0.0 is a positioning
   decision. ESCALATE per `assets/semver-rubric.md`.
 - HAND-ROLLED PR TITLES. Every changelog entry must be backed by
@@ -308,6 +362,17 @@ the operator's decision and lives outside this skill.
 - SKIPPED LINT. Do not skip Phase 5 even if the diff looks
   trivial. The lint mirror catches code-duplication drift on the
   merge commit, which is invisible to a local diff inspection.
+- KNOWN ISSUES LISTED. A release never ships with a Known issues
+  section; `release-check` refuses it for every version. An open
+  known issue blocks the cut until it is fixed. It is never moved
+  into a caveat in another line either.
+- CHANGED IN A PATCH. From 1.0.0 a patch has only Highlights, Fixed
+  and Security. A behaviour change, doc rewrite or deprecation waits
+  for the next minor; it is not relabelled as a fix.
+- UNAPPROVED TEXT. The tag and the GitHub Release body use the block
+  whose sha256 the CEO approved, byte for byte. A lightweight tag, or
+  an annotated tag without `approved-sha256: <hex>` in its message,
+  fails the tag run before anything builds or publishes.
 - RE-TAG FOR PERF. perf-budget red = budget gap, not a failed
   release; never re-tag for it. The `perf-budget` job (#6279) is
   non-gating and runs after `create-release`; a red check after
@@ -319,7 +384,9 @@ This skill does NOT:
 
 - Tag the release.
 - Run the test suite or build PyInstaller binaries.
-- Publish a GitHub Release body, blog post, or announcement.
+- Publish a GitHub Release body, blog post, or announcement (the
+  Release body, published outside this skill, is the approved block
+  verbatim).
 - Decide whether a release should happen -- the operator decided
   that by activating this skill.
 - Bump to >= 1.0.0 without explicit operator confirmation.

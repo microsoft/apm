@@ -1,0 +1,19 @@
+{
+  "issue": 7227,
+  "pr": 7226,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci stalled forever when a named pipe sat where APM keeps a hook ownership record (e.g. .claude/apm-hooks.json beside a Claude settings.json whose hooks came from a package): install/drift.py diff_scratch_against_project read every project file with Path.read_bytes(), which blocks on a FIFO. The diff now reads project files through utils/path_security.read_regular_file (the #5328 non-blocking regular-file reader); a non-regular file raises OSError, which the diff already reports as a finding, so audit returns with the existing unreadable-record refusal.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "filesystem.regular_files_only",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_sidecar_fifo_lifecycle.py::test_a_fifo_hook_sidecar_from_a_package_never_stalls_a_command",
+    "tests/integration/test_hook_sidecar_fifo_lifecycle.py::test_audit_judges_a_hook_sidecar_link_as_before_and_never_waits_behind_one"
+  ],
+  "why_missed": "The #5328 FIFO cells tampered with the sidecar of a local bundle, whose hooks the local-bundle-hooks check refuses before drift runs; no cell put a FIFO sidecar under hooks that came from a package, where the drift diff is the first reader.",
+  "negative_control": "On 970ee2ed [audit] and [link-to-fifo] hit the 120 s runner timeout, while [install], [update], [uninstall], [link-to-regular] and [untouched] return with the results asserted here (same exit code and findings as main). Mutation: read the project file with project_path.read_bytes() again -> [audit] and [link-to-fifo] time out again."
+}

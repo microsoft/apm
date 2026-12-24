@@ -30,7 +30,13 @@ from apm_cli.security.executables_support import (
     ExecDecision,
     LockedApproval,
     _deny_glob_match,
+    _is_content_bound_key,
+    _readable_lockfile,
+    _strip_version,
     build_approval_key,
+    deny_decision,
+    denying_entry,
+    replacement_deny_names,
     trust_remedy,
 )
 from apm_cli.security.executables_support import (
@@ -44,6 +50,7 @@ from ..core.remediation import (
     EXECUTABLES_IDENTITY_UNLOCKED,
     EXECUTABLES_PIN_MALFORMED,
     MCP_EXECUTABLES_UNTRUSTED,
+    scoped_command,
 )
 
 # Executable type constants used as keys in the allowExecutables block.
@@ -324,16 +331,8 @@ class ExecTrustContext:
     # pinned grant as "any content"; only security/trust.py consumes them.
     project_items: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     user_items: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
-
-
-def _strip_version(package_key: str) -> str:
-    """Return the version-blind canonical name from an approval key."""
-    return package_key.split("#", 1)[0]
-
-
-def _is_content_bound_key(package_key: str) -> bool:
-    """Return whether an approval key identifies one exact content digest."""
-    return "@sha256:" in package_key
+    # Deny-only: declared names a consumer ``replace:`` rule points at each selected source.
+    replaced_names: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 # Placeholder tokens let glob deny patterns pass through DependencyReference
@@ -421,18 +420,7 @@ def _map_denies(
     exec_type: str,
 ) -> bool:
     """Return True if *deny_map* denies *exec_type* for any spelling of the package."""
-    if _map_grants(deny_map, package_key, exec_type):
-        return True
-    if not deny_map or _is_content_bound_key(package_key):
-        return False
-    identity = canonical_exec_identity(package_key)
-    return any(
-        isinstance(entry, dict)
-        and entry.get(exec_type, False) is True
-        and not _is_content_bound_key(stored_key)
-        and canonical_exec_identity(stored_key) == identity
-        for stored_key, entry in deny_map.items()
-    )
+    return denying_entry(deny_map, package_key, exec_type) is not None
 
 
 def _org_denies(ctx: ExecTrustContext, name: str, exec_type: str) -> tuple[bool, str | None]:
@@ -478,20 +466,11 @@ def resolve_exec_decision(
 
     name = _strip_version(package_key)
 
-    # 1. ORG deny ceiling (absolute).
-    denied, layer = _org_denies(ctx, name, exec_type)
-    if denied:
-        return ExecDecision(False, layer, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type))
-
-    # 2. USER deny / PROJECT deny (narrowing; both win over any grant).
-    if _map_denies(ctx.user_deny, package_key, exec_type):
-        return ExecDecision(
-            False, LAYER_USER_DENY, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type)
-        )
-    if _map_denies(ctx.project_deny, package_key, exec_type):
-        return ExecDecision(
-            False, LAYER_PROJECT_DENY, TRUST_DENIED, _shadowed_grants(ctx, name, exec_type)
-        )
+    # 1/2. ORG deny ceiling (absolute), then USER and PROJECT deny (narrowing):
+    # each wins over any grant, for the key and every other name of its package.
+    denial = deny_decision(ctx, package_key, exec_type)
+    if denial is not None:
+        return denial
 
     enforce_active = name in ctx.org_enforce
 
@@ -568,12 +547,11 @@ class ApprovalSpecError(ValueError):
 def canonical_approval_spec(spec: str, lockfile: Any, *, selected_key: str | None = None) -> str:
     """Return the approval-store identity a spec names (#4189, #4245).
 
-    The single owner shared by ``apm approve``, ``apm deny``, ``apm policy
-    explain`` and the store reader. *selected_key* is the ``apm.lock.yaml``
-    row the dependency selector (``select_installed_lock_key``, the owner
-    ``apm uninstall`` and ``apm audit PACKAGE`` use) matched; its locked
-    approval identity is the store key. Without a selection, a marketplace
-    spec (``plugin@marketplace[#ref]``) resolves through the lock's recorded
+    The single owner shared by ``apm approve``, ``apm deny``, ``apm policy explain`` and the
+    store reader. *selected_key* is the ``apm.lock.yaml`` row the dependency selector
+    (``select_installed_lock_key``, the owner ``apm uninstall`` and ``apm audit PACKAGE``
+    use) matched; its locked approval identity is the store key. Without a selection, a
+    marketplace spec (``plugin@marketplace[#ref]``) resolves through the lock's recorded
     provenance, and any other spec is already an identity spelling.
 
     Raises:
@@ -599,26 +577,12 @@ def canonical_approval_spec(spec: str, lockfile: Any, *, selected_key: str | Non
         )
         raise ApprovalSpecError(
             f"{spec}: {why} {plugin}@{marketplace}. Name the package as "
-            "'apm approve --pending' lists it."
+            f"'{scoped_command('apm approve --pending')}' lists it."
         )
     return _strip_version(locked_dependency_approval(matches[0]).identity)
 
 
 _CANONICALIZED_KEYS_NOTED: set[tuple[str, str]] = set()
-
-
-def _readable_lockfile(root: Path) -> Any:
-    """The scope's lockfile for store-key migration, or None when unreadable.
-
-    The lockfile's own reader reports a malformed or conflicted file to the
-    command that needs it; migration simply does not apply then.
-    """
-    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, get_lockfile_path
-
-    try:
-        return LockFile.read(get_lockfile_path(root))
-    except (LockfileFormatError, OSError):
-        return None
 
 
 def canonicalize_store_keys(
@@ -691,6 +655,25 @@ def local_bundle_approval_key(
 # -------------------------------------------------------------------
 
 
+def _skill_dirs_any_route(install_path: Path, deployable_skill_dirs: Any) -> list[Path]:
+    """The ``.apm/skills`` children and the receipt's skill sources, deduped by
+    realpath: the union of the directories either skill deploy route reads.
+
+    cost: one more ``is_dir`` of ``.apm/skills`` per scan, plus one listing and one
+    ``is_dir`` and ``realpath`` per child when it exists (``deployable_skill_dirs``
+    lists it too); a package without ``.apm/skills`` pays one stat.
+    """
+    found: dict[str, Path] = {}
+    apm_skills = install_path / ".apm" / "skills"
+    if apm_skills.is_dir():  # followed like the deploy route does (#6940 review)
+        for child in sorted(apm_skills.iterdir()):
+            if child.is_dir():
+                found.setdefault(os.path.realpath(child), child)
+    for source in deployable_skill_dirs(install_path).values():
+        found.setdefault(os.path.realpath(source), source)
+    return list(found.values())
+
+
 def scan_package_executables(
     install_path: Path,
     package_name: str,
@@ -701,12 +684,14 @@ def scan_package_executables(
     is_transitive: bool = False,
     parent_name: str | None = None,
     original_identity: str | None = None,
+    skill_hooks: bool = False,
 ) -> ExecutableDeclaration:
     """Scan a materialised package directory for executable primitives.
 
     Checks for:
     - ``.apm/hooks/*.json`` and ``hooks/*.json`` -- hook definitions
-      (mirrors :meth:`HookIntegrator.find_hook_files`)
+      (mirrors :meth:`HookIntegrator.find_hook_files`); with *skill_hooks*,
+      each ``SKILL.md`` whose frontmatter declares hooks
     - ``bin/`` directory -- bin executables
     - MCP and LSP are declared in the package's ``apm.yml`` under
       ``dependencies.mcp`` and ``dependencies.lsp`` -- so we parse those.
@@ -727,6 +712,13 @@ def scan_package_executables(
                 sorted(f for f in hook_dir.glob("*.json") if f.is_file() and not f.is_symlink())
             )
     hook_details = [f.name for f in hook_files]
+    if skill_hooks:  # the gate is on: a SKILL.md declaring hooks is a hook item
+        from .frontmatter_hooks import hooked_skill_files
+        from .trust_fingerprint import hook_item_key
+
+        hooked_skills = hooked_skill_files(install_path)
+        hook_files.extend(hooked_skills)
+        hook_details.extend(hook_item_key(install_path, skill) for skill in hooked_skills)
 
     # 2. Bin executables: top-level bin/ AND each deployable skill's bin/
     bin_files: list[Path] = []
@@ -735,10 +727,12 @@ def scan_package_executables(
             bin_files.extend(
                 f for f in bin_dir.iterdir() if f.is_file() and not f.name.startswith(".")
             )
-    # Also scan skill-level bin/ directories
+    # Also scan skill-level bin/ directories: every directory any deploy route can
+    # ship, so a skill-sources receipt never shadows a .apm/skills/<name>/bin/ that
+    # a non-plugin package still deploys (fails closed; #6940 review).
     from ..deps.plugin_parser import deployable_skill_dirs
 
-    for skill_dir in deployable_skill_dirs(install_path).values():
+    for skill_dir in _skill_dirs_any_route(install_path, deployable_skill_dirs):
         skill_bin = skill_dir / "bin"
         if skill_bin.is_dir():
             bin_files.extend(
@@ -818,10 +812,10 @@ def scan_package_executables(
 
 
 def _is_interactive() -> bool:
-    """Return True when stdin is a TTY and not suppressed by env vars."""
-    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
-        return False
-    return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+    """Whether the approval prompt can reach a user (the one trust-prompt owner)."""
+    from apm_cli.utils.env_prompt import trust_prompt_allowed
+
+    return trust_prompt_allowed()
 
 
 def prompt_executable_approval(
@@ -944,16 +938,25 @@ def _record_prompt_approval(
 ) -> None:
     """Record an approval pinned to the definitions *listed* to the user (#3902).
 
-    ``--trust-all`` lists nothing, so it pins the definitions as they are now.
+    ``--trust-all`` lists nothing, so it pins the definitions as they are now. A
+    native plugin is approved only by its whole-plugin pin: without a usable one the
+    stored approval is left as it was, never a content-blind grant (#6825 review).
     """
     from .trust import record_pins
 
+    shown = [] if decl.install_path is None else (_prompt_pins(decl) if listed is None else listed)
+    pins = [pin for pin in shown if pin.fingerprint is not None]
+    if decl.native_plugin and not any(pin.exec_type == PLUGIN_GRANT_KEY for pin in pins):
+        return
     if decl.install_path is None:
         result[decl.package_key] = {t: True for t in decl.exec_types}
         return
-    shown = _prompt_pins(decl) if listed is None else listed
-    pins = [pin for pin in shown if pin.fingerprint is not None]
-    record_pins(result, _strip_version(decl.package_key), decl.exec_types, pins)
+    # A native plugin's whole-plugin pin decides every type: no content-blind true for
+    # bin, LSP or canvas beside it, only the item pins listed (#6825 review).
+    types = decl.exec_types
+    if decl.native_plugin:
+        types = [t for t in types if t in ITEM_EXEC_TYPES]
+    record_pins(result, _strip_version(decl.package_key), types, pins)
 
 
 def _is_fully_approved(
@@ -1077,13 +1080,18 @@ def closed_exec_map(allow_map: object) -> object:
 def package_type_approved(allow_map: object, package_keys: Any, exec_type: str) -> bool:
     """Return the package-level approval of *exec_type* for any of *package_keys*.
 
-    Pinned items are not read here; ``security/trust.py`` admits them.
+    Pinned items are not read here; ``security/trust.py`` admits them. A deny on
+    any of the keys wins (they name the same bytes; see :func:`denied_exec_types`).
     """
     if exec_map_authorizes_all(allow_map):
         return True
     if not isinstance(allow_map, dict):
         return False
-    return any(is_package_approved(allow_map, key, exec_type) for key in package_keys)
+    keys = tuple(package_keys)
+    ctx = getattr(allow_map, "trust_context", None)
+    return any(is_package_approved(allow_map, key, exec_type) for key in keys) and not (
+        ctx is not None and len(keys) > 1 and denied_exec_types(ctx, keys, (exec_type,))
+    )
 
 
 def package_type_approvals(allow_map: object, package_keys: Any) -> dict[str, bool]:
@@ -1190,19 +1198,13 @@ def denied_exec_types(
     candidate_keys: list[str],
     exec_types: tuple[str, ...] | list[str],
 ) -> frozenset[str]:
-    """Return the exec types a deny layer refuses for every candidate key.
-
-    A type counts as denied only when no candidate key allows it and at least
-    one resolves to ``denied``; a default-deny (approvable) gate is not a deny.
-    """
-    denied: set[str] = set()
-    for exec_type in exec_types:
-        decisions = [resolve_exec_decision(ctx, key, exec_type) for key in candidate_keys]
-        if any(d.allowed for d in decisions):
-            continue
-        if any(d.trust_state == TRUST_DENIED for d in decisions):
-            denied.add(exec_type)
-    return frozenset(denied)
+    """Exec types a deny layer refuses for ANY candidate key (the keys name the same
+    bytes, so a deny wins over another key's allow; an approvable gate is no deny)."""
+    return frozenset(
+        t
+        for t in exec_types
+        if any(resolve_exec_decision(ctx, k, t).trust_state == TRUST_DENIED for k in candidate_keys)
+    )
 
 
 def build_effective_exec_map(
@@ -1259,7 +1261,7 @@ def exec_trust_context_for_project(
         project_data=project_data,
         migrate_user_legacy=migrate_user_legacy,
         include_user=include_user,
-        lockfile=_readable_lockfile(manifest_path.parent),
+        lockfile=lambda: _readable_lockfile(manifest_path.parent),
     )
     if logger is not None:
         from .trust import warn_content_blind_grants_once
@@ -1732,16 +1734,119 @@ def _migrate_legacy_approvals(
     return allow
 
 
-def load_user_executables(
-    *,
-    migrate_legacy: bool = True,
-) -> tuple[dict[str, dict[str, bool]], dict[str, dict[str, bool]]]:
-    """Load personal executable consent from ``~/.apm/config.json``.
+_STAGED_CONSENT = "staged-user-executables"
 
-    Returns ``(allow, deny)``. On first read, any legacy
-    ``~/.apm/approvals.yml`` is folded into ``allow`` and deleted, and the
-    migrated state is persisted back to the config so the fold happens once.
+
+def stage_user_executables(allow: dict, deny: dict, baseline: dict | None = None) -> bool:
+    """Hold personal consent for this command until its install commits (#6825 review).
+
+    :func:`load_user_executables` serves it for the rest of the command. False
+    outside a command scope, where there is no commit to wait for. *baseline* is the
+    allow map the question was seeded from (read before it was asked); the first
+    staged "yes" keeps it.
     """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    if memo is None:
+        return False
+    # What the saved consent was when this command's first question was seeded: the
+    # commit merges only this command's changes onto the consent saved by then, so a
+    # revoke made while the question was open stays revoked (#6940 review).
+    seed = dict(baseline) if baseline is not None else _saved_user_executables()[0]
+    memo.setdefault("baseline", seed)
+    memo["consent"] = (allow, deny)
+    return True
+
+
+def staged_consent_baseline() -> dict | None:
+    """The saved personal allow map this command's first staged "yes" started from."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    return None if memo is None else memo.get("baseline")
+
+
+def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, dict[str, Any]]:
+    """``(allow, deny, refused)`` to save: the saved consent read now, plus each entry
+    this command changed against *baseline* (#6940 review).
+
+    Consent is compared per package identity, the way admission matches it: every
+    version-blind spelling of a package (``acme/hooks#1.0.0`` and ``acme/hooks``) is
+    one group, and a content-bound key is its own group. A deny of the group saved
+    meanwhile wins, and a group whose saved entries changed since the question (a
+    revoke or another approval) is never overwritten: both are *refused*, each
+    mapped to the deny it hit (empty for a changed entry). A key this command
+    removed (a re-approval replacing a versioned alias) is removed too, unless its
+    group was refused or its saved value changed meanwhile.
+    """
+    saved_allow, saved_deny = _saved_user_executables()
+    merged = dict(saved_allow)
+    refused: dict[str, Any] = {}
+    held: set[str] = set()
+    for key, entry in allow.items():
+        if baseline.get(key) == entry:
+            continue
+        identity = _consent_identity(key)
+        denied = _identity_denies(saved_deny, identity)
+        if _denies_a_granted_type(entry, denied) or (
+            _identity_entries(saved_allow, identity) != _identity_entries(baseline, identity)
+        ):
+            refused[key] = denied
+            held.add(identity)
+            continue
+        merged[key] = entry
+    for key, entry in baseline.items():
+        if (
+            key not in allow
+            and saved_allow.get(key) == entry
+            and _consent_identity(key) not in held
+        ):
+            merged.pop(key, None)
+    return merged, saved_deny, refused
+
+
+def _consent_identity(key: str) -> str:
+    """The consent group of a stored key: its version-blind package identity, or the
+    exact key when it is content-bound (one digest, never merged with another)."""
+    return key if _is_content_bound_key(key) else canonical_exec_identity(key)
+
+
+def _identity_entries(consent: dict, identity: str) -> dict:
+    """The entries of *consent* stored under any spelling of *identity*."""
+    return {key: entry for key, entry in consent.items() if _consent_identity(key) == identity}
+
+
+def _identity_denies(deny: dict, identity: str) -> Any:
+    """The saved deny of *identity* across its spellings: the union of their denied
+    types, or a non-type deny (which denies every type) as stored."""
+    union: dict[str, bool] = {}
+    for entry in _identity_entries(deny, identity).values():
+        if not isinstance(entry, dict):
+            if entry:
+                return entry
+            continue
+        union.update({exec_type: True for exec_type, value in entry.items() if value})
+    return union
+
+
+def _denies_a_granted_type(entry: Any, denied: Any) -> bool:
+    """Whether a saved deny refuses a type *entry* grants: a deny of another type
+    (a ``bin`` deny next to a hooks grant) does not conflict (#6940 review).
+
+    A whole-plugin pin (``plugin``) grants every type the plugin declares, so any
+    saved deny of the package conflicts with it: a contested pin is never saved.
+    """
+    if not isinstance(denied, dict) or not isinstance(entry, dict):
+        return bool(denied)
+    if entry.get(PLUGIN_GRANT_KEY) and any(denied.values()):
+        return True
+    return any(value and denied.get(exec_type) for exec_type, value in entry.items())
+
+
+def _saved_user_executables(*, presence: bool = False) -> tuple:
+    """``(allow, deny)`` as ``~/.apm/config.json`` holds them now, nothing staged; with
+    *presence*, also whether the config has an ``executables`` section at all."""
     import json
 
     cfg_path = _user_config_file()
@@ -1752,13 +1857,39 @@ def load_user_executables(
         except (OSError, ValueError):
             cfg = {}
     section = cfg.get("executables") if isinstance(cfg.get("executables"), dict) else {}
-    allow = dict(section.get("allow") or {})
-    deny = dict(section.get("deny") or {})
+    saved = dict(section.get("allow") or {}), dict(section.get("deny") or {})
+    return (*saved, "executables" in cfg) if presence else saved
+
+
+def staged_user_executables() -> tuple[dict, dict] | None:
+    """The consent :func:`stage_user_executables` holds for this command, if any."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    return None if memo is None else memo.get("consent")
+
+
+def load_user_executables(
+    *,
+    migrate_legacy: bool = True,
+) -> tuple[dict[str, dict[str, bool]], dict[str, dict[str, bool]]]:
+    """Load personal executable consent from ``~/.apm/config.json``.
+
+    Returns ``(allow, deny)``. On first read, any legacy
+    ``~/.apm/approvals.yml`` is folded into ``allow`` and deleted, and the
+    migrated state is persisted back to the config so the fold happens once.
+    Consent staged by this command (not yet committed) is served instead.
+    """
+
+    staged = staged_user_executables()
+    if staged is not None:
+        return dict(staged[0]), dict(staged[1])
+    allow, deny, in_config = _saved_user_executables(presence=True)
 
     migrate_legacy = migrate_legacy and not _SPECULATIVE_CONSENT
     original_allow = {key: dict(value) for key, value in allow.items()}
     migrated = _migrate_legacy_approvals(allow, persist=migrate_legacy)
-    if migrate_legacy and (migrated != original_allow or (allow and "executables" not in cfg)):
+    if migrate_legacy and (migrated != original_allow or (allow and not in_config)):
         allow = migrated
         save_user_executables(allow, deny)
     else:
@@ -1807,6 +1938,8 @@ def build_exec_trust_context(
         policy: The merged org :class:`~apm_cli.policy.schema.ApmPolicy`
             (or ``None`` when no policy applies).
         project_data: Raw project ``apm.yml`` data (or ``None``).
+        lockfile: The scope's lockfile, or a callable that reads it; read only
+            when a grant key needs folding onto its package identity.
 
     The gate is enabled when ANY layer opts in: the project declares an
     ``executables``/``allowExecutables`` block (even empty), the user has a
@@ -1819,6 +1952,13 @@ def build_exec_trust_context(
     user_raw_allow, user_raw_deny = (
         load_user_executables(migrate_legacy=migrate_user_legacy) if include_user else ({}, {})
     )
+    # The lockfile only folds grant keys (#4189): with no grant, it is never read.
+    if lockfile is not None and (
+        project_raw_allow or project_raw_deny or user_raw_allow or user_raw_deny
+    ):
+        lockfile = lockfile() if callable(lockfile) else lockfile
+    else:
+        lockfile = None
     if lockfile is not None:
         project_raw_allow, project_raw_deny, user_raw_allow, user_raw_deny = (
             canonicalize_store_keys(grants, lockfile, store=store)
@@ -1883,6 +2023,7 @@ def build_exec_trust_context(
         user_deny=user_deny,
         project_items=project_items,
         user_items=user_items,
+        replaced_names=replacement_deny_names(data),
     )
 
 

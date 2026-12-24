@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apm-cli"
-version = "0.42.0"
+version = "1.0.1"
 description = "MCP configuration tool"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -221,7 +221,8 @@ markers = [
     "integration: marks tests as integration tests that may require network access",
     "live: marks tests that hit real GitHub repos (requires network + optional GITHUB_TOKEN)",
     "slow: marks tests as slow running tests",
-    "home_harnesses: the lifecycle world keeps its harness home folders (~/.claude, ~/.codex, ~/.copilot) for a project-scope cell; otherwise they appear with the first user-scope command",
+    "home_harnesses: the lifecycle world keeps its harness home folders (~/.claude, ~/.codex, ~/.copilot) for a project-scope cell; otherwise they appear with a user-scope Scenario or the first user-scope command",
+    "bare_home: the lifecycle world never gets harness home folders, even at user scope, so a harness home the product creates shows in the changed set",
     "benchmark: marks performance benchmark tests (deselected by default, run with -m benchmark)",
     "windows_compat: load-bearing cross-platform regression contract family (CRLF-safe atomic writes, portable path formatting, git-executable resolution, socket/thread shutdown); runs on every OS and is additionally selected by the PR-time Windows Compatibility Gate -- NOT a requires_windows skip-gate, do not use requires_windows for this",
     "trusted_executable: native trusted git/gh discovery and real consumer regressions; additionally selected on Windows Python 3.11",

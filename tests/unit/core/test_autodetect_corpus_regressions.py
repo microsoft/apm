@@ -84,14 +84,23 @@ def test_workflows_and_prose_are_never_harness_markers(
     } == before
 
 
-def test_every_class_is_checked_here_or_pending_the_record() -> None:
-    """No row passes silently: a class is a MATCH or CONTROL cell, or waits for the record."""
+def test_every_live_class_is_checked_here_or_on_the_developer_axis() -> None:
+    """No row passes silently: a live class is a MATCH or CONTROL cell here, or a
+    developer-axis class (team and personal expectations, #5955 record 7778116911)
+    checked in tests/integration/test_autodetect_developer_axis.py. Only C16 is retired."""
     data = yaml.safe_load(CORPUS.read_text(encoding="utf-8"))
-    pending = {row["id"] for row in data["classes"] if row["expected"].get("pending_record")}
+    retired = {row["id"] for row in data["classes"] if row.get("retired")}
+    axis = {
+        row["id"]
+        for row in data["classes"]
+        if "personal" in row["expected"] and not row.get("retired")
+    }
     checked = {entry.id for entry in (*_MATCH, *_CONTROL)}
 
-    assert checked.isdisjoint(pending)
-    assert checked | pending == {row["id"] for row in data["classes"]}
+    assert retired == {"C16"}
+    assert not any("pending_record" in row["expected"] for row in data["classes"])
+    assert checked.isdisjoint(axis)
+    assert checked | axis == {row["id"] for row in data["classes"]} - retired
 
 
 def test_the_world_snapshot_catches_an_in_place_byte_change(tmp_path: Path) -> None:

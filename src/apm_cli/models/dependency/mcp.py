@@ -1,6 +1,7 @@
 """MCP dependency model."""
 
 import json
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -151,6 +152,12 @@ def opencode_enabled_matches(current: dict, stored: dict) -> bool:
 
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 
+# ``<UPPER_NAME>`` placeholders, removed from apm.yml MCP config in v1.0.0 (#6297).
+_REMOVED_PLACEHOLDER_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
+_PLACEHOLDERS_REMOVED = "<VAR> placeholders were removed in v1.0.0."
+# Leads the hold-back notice; the MCP view silences repeats by it.
+HELD_BACK_PREFIX = "Held back MCP server"
+
 
 class TrustedEnvLiteral(str):
     """Literal environment value introduced by a trusted APM integration."""
@@ -158,6 +165,113 @@ class TrustedEnvLiteral(str):
 
 class ManifestHeaderValue(str):
     """Header value authored in a manifest, not supplied by registry JSON."""
+
+
+def _ascii(value: object) -> str:
+    return ascii(str(value))[1:-1]
+
+
+def _authored_values(
+    env: object, headers: object, args: object, url: object
+) -> list[tuple[str, object]]:
+    """``(field, value)`` for each authored env, headers, args and url value."""
+    values: list[tuple[str, object]] = []
+    for section, mapping in (("env", env), ("headers", headers)):
+        if isinstance(mapping, dict):
+            values.extend((f"{section}.{_ascii(key)}", value) for key, value in mapping.items())
+    if isinstance(args, list):
+        values.extend((f"args[{index}]", value) for index, value in enumerate(args))
+    elif isinstance(args, dict):
+        values.extend((f"args.{_ascii(key)}", value) for key, value in args.items())
+    values.append(("url", url))
+    return values
+
+
+def _removed_placeholder_hits(
+    env: object, headers: object, args: object, url: object
+) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (field_name, variable)
+        for field_name, value in _authored_values(env, headers, args, url)
+        if isinstance(value, str)
+        for variable in _REMOVED_PLACEHOLDER_RE.findall(value)
+    )
+
+
+def warn_pack_redacted(dependencies: Any, logger: Any) -> None:
+    """Warn once when bundle MCP values deploy the sentinel ``apm pack`` wrote (#7314)."""
+    if (message := pack_redacted_warning(dependencies)) is not None:
+        logger.warning(message)
+
+
+def pack_redacted_warning(dependencies: Any) -> str | None:
+    """The one install warning for bundle MCP values ``apm pack`` replaced (#7314).
+
+    APM 1.0.0 packed even a pure ``${VAR}`` reference as the sentinel, and install
+    deploys it as written, so the server would receive the sentinel text. Names
+    each ``server.field`` holding it; None when no value does.
+    """
+    from apm_cli.utils.credential_rendering import PACK_REDACTED
+
+    hits = [
+        f"{_ascii(dependency.name)}.{field_name}"
+        for dependency in dependencies
+        for field_name, value in [
+            ("command", dependency.command),
+            *_authored_values(dependency.env, dependency.headers, dependency.args, dependency.url),
+        ]
+        if isinstance(value, str) and PACK_REDACTED in value
+    ]
+    if not hits:
+        return None
+    return (
+        f"Bundle MCP config deploys {PACK_REDACTED}, the placeholder its packer wrote in "
+        f"place of a value, so the server receives that text: {', '.join(hits)}. Re-pack the bundle with "
+        "APM 1.0.1 or later, which keeps ${VAR} references, or set the real value in "
+        "your MCP configuration."
+    )
+
+
+def _removed_placeholder_refusal(
+    name: object, hits: tuple[tuple[str, str], ...], where: str
+) -> str | None:
+    found = _describe_removed_placeholders(hits)
+    if found is None:
+        return None
+    uses, fix = found
+    return (
+        f"MCP server '{_ascii(name)}' in {where} uses {uses}; "
+        f"{_PLACEHOLDERS_REMOVED} Write {fix} instead."
+    )
+
+
+def authored_removed_placeholders(entry: object) -> tuple[tuple[str, str], ...]:
+    """:meth:`MCPDependency.removed_placeholders` of one raw apm.yml MCP entry, read
+    without parsing it: a string (registry shorthand) or a non-mapping declares none."""
+    if not isinstance(entry, dict):
+        return ()
+    return _removed_placeholder_hits(
+        entry.get("env"), entry.get("headers"), entry.get("args"), entry.get("url")
+    )
+
+
+def authored_removed_placeholder_refusal(entry: object, where: str) -> str | None:
+    """:meth:`MCPDependency.removed_placeholder_refusal` of one raw apm.yml MCP entry."""
+    hits = authored_removed_placeholders(entry)
+    return _removed_placeholder_refusal(entry.get("name"), hits, where) if hits else None
+
+
+def _describe_removed_placeholders(hits: tuple[tuple[str, str], ...]) -> tuple[str, str] | None:
+    """``("'<A>' in env.A, args[1]", "'${A}'")`` for *hits*, grouped by variable."""
+    fields: dict[str, list[str]] = {}
+    for field_name, variable in hits:
+        named = fields.setdefault(variable, [])
+        if field_name not in named:
+            named.append(field_name)
+    if not fields:
+        return None
+    uses = " and ".join(f"'<{name}>' in {', '.join(where)}" for name, where in fields.items())
+    return uses, ", ".join(f"'${{{name}}}'" for name in fields)
 
 
 @dataclass
@@ -301,6 +415,30 @@ class MCPDependency:
             instance.validate(strict=False)
 
         return instance
+
+    def removed_placeholders(self) -> tuple[tuple[str, str], ...]:
+        """``(field, variable)`` for each removed ``<VAR>`` placeholder this declares (#6297).
+
+        Reads only the authored env, headers, args and url; parsing and lock
+        round-trips stay tolerant, so the install entry and the MCP view decide.
+        """
+        return _removed_placeholder_hits(self.env, self.headers, self.args, self.url)
+
+    def removed_placeholder_refusal(self, where: str) -> str | None:
+        """The install refusal for a ``<VAR>`` server authored in *where*, else None."""
+        return _removed_placeholder_refusal(self.name, self.removed_placeholders(), where)
+
+    def removed_placeholder_hold_back(self, package: str) -> str | None:
+        """The warning for a dependency's ``<VAR>`` server held back from install, else None."""
+        found = _describe_removed_placeholders(self.removed_placeholders())
+        if found is None:
+            return None
+        uses, fix = found
+        return (
+            f"{HELD_BACK_PREFIX} '{_ascii(self.name)}' from package "
+            f"'{_ascii(package)}': it uses {uses}; {_PLACEHOLDERS_REMOVED} "
+            f"Ask the package author to write {fix}."
+        )
 
     @property
     def is_registry_resolved(self) -> bool:

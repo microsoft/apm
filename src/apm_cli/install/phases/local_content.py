@@ -237,8 +237,11 @@ class LocalPackageSource:
     content: bytes | None = None
 
 
-def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> LocalPackageSource:
-    """Admit local input before replacing a prior package or target output."""
+def read_local_package_source(
+    dep_ref: DependencyReference, base_dir: Path, *, judge_bundle: bool = True
+) -> LocalPackageSource:
+    """Admit local input before replacing a prior package or target output (a bundle's
+    integrity is judged unless *judge_bundle* is false: a shape check, before resolve)."""
     from apm_cli.deps._shared import has_marketplace_deployable_manifest
     from apm_cli.install.primitive_classification import (
         PrimitiveKind,
@@ -253,6 +256,10 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
     try:
         local = selected.resolve(strict=True)
         if local.is_dir():
+            from apm_cli.install.bundle_admission import declared_bundle_refusal
+
+            if judge_bundle and (refusal := declared_bundle_refusal(local)):
+                raise LocalPackageError(refusal)
             if (
                 manifest_file(local).exists()
                 or (local / "SKILL.md").exists()
@@ -372,6 +379,9 @@ def materialize_local_package_for_replay(
     dep_ref: DependencyReference, base_dir: Path, modules_dir: Path
 ) -> Path:
     """Write the package image install would copy into a scratch replay root."""
+    from apm_cli.install.bundle_admission import mute_bundle_warnings
+
+    mute_bundle_warnings()
     return materialize_local_package(dep_ref, dep_ref.get_install_path(modules_dir), base_dir)
 
 
@@ -652,9 +662,27 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     )
     if source_dir is None:
         return False
+    from apm_cli.install.bundle_admission import declared_bundle_refusal
+
+    if declared_bundle_refusal(Path(source_dir), warn=False):
+        return False  # copied, so its admission refuses it
     return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
     ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
+
+
+def record_fetched_selector(ctx, dep_ref, install_path) -> None:
+    """Record the request a remote fetch serves, before it runs (Copilot local_content:626).
+
+    A restart pass that reaches the same selector and pick then reuses this run's copy
+    (:func:`keeps_local_image`) instead of staging it again; a changed selector or pick
+    still re-fetches, and :func:`retire_failed_pass` drops the record if the fetch fails.
+    """
+    if dep_ref.is_local and dep_ref.local_path:
+        return
+    request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
+    staged = ctx.__dict__.setdefault("_staged_selectors", {})
+    staged.setdefault(install_path, (request, dep_ref.get_unique_key()))
 
 
 def retire_failed_pass(ctx, transitive_failures: list, callback_failures: set) -> None:

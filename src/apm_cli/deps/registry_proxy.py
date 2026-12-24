@@ -164,6 +164,10 @@ class RegistryConfig:
         port = None if origin[2] == default_port(parsed.scheme) else origin[2]
 
         token = os.environ.get("PROXY_REGISTRY_TOKEN") or _read_deprecated_token()
+        if token:
+            from apm_cli.utils.secret_registry import register_secret
+
+            register_secret(token)
 
         if token and not http_token_allowed(parsed.scheme, host):
             _warn_http_token_withheld(url)
@@ -260,7 +264,7 @@ class RegistryConfig:
             if dep.source == "local":
                 continue
             host = dep.host or "github.com"
-            host_info = AuthResolver.classify_host(host)
+            host_info = AuthResolver.classify_host(host, port=dep.port)
             if host_info.kind in ("github", "ghe_cloud", "ghes"):
                 conflicts.append(dep)
         return conflicts

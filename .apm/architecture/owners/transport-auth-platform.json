@@ -18,6 +18,7 @@
         "src/apm_cli/deps/anonymous_ref_listing.py",
         "src/apm_cli/deps/download_strategies.py",
         "src/apm_cli/install/validation.py",
+        "src/apm_cli/install/virtual_validation.py",
         "src/apm_cli/marketplace/resolver.py",
         "src/apm_cli/marketplace/version_resolver.py"
       ],
@@ -71,6 +72,7 @@
         "src/apm_cli/core/credential_handle.py",
         "src/apm_cli/core/host_providers.py",
         "src/apm_cli/core/listing_route.py",
+        "src/apm_cli/core/ssh_origins.py",
         "src/apm_cli/core/token_manager.py",
         "src/apm_cli/deps/artifactory_orchestrator.py",
         "src/apm_cli/drift.py",
@@ -91,7 +93,11 @@
         "transport-platform-github-host-env-owner",
         "transport-platform-hidden-forbidden-routing",
         "transport-platform-host-credential-resolution",
-        "transport-platform-private-not-found-owner"
+        "transport-platform-host-lookup-port",
+        "transport-platform-https-api-port",
+        "transport-platform-private-not-found-owner",
+        "transport-platform-ssh-port-anonymous",
+        "transport-platform-url-authority-owner"
       ]
     },
     {
@@ -104,8 +110,9 @@
     {
       "id": "url-path-containment-decoding",
       "decision": "Symlink-component containment, filesystem-aware (case-insensitive) path containment and strict percent-encoded URL-path decoding",
-      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310)",
+      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310); the -g delete link preflight (utils/link_preflight.py, re-exported by path_security) judges links with path_security's verdicts (#7279); a path under a resolved HOME is rebased to the configured HOME only by logical_home_path, which receipt lookup and deploy-path validation call (#7488)",
       "selectors": [
+        "src/apm_cli/utils/link_preflight.py",
         "src/apm_cli/utils/path_security.py",
         "src/apm_cli/utils/realpath.py",
         "src/apm_cli/utils/user_link_policy.py"
@@ -113,7 +120,8 @@
       "guards": [
         "transport-platform-url-path-security",
         "install-deployment-link-creation-sites",
-        "install-deployment-user-link-roots-from-catalog"
+        "install-deployment-user-link-roots-from-catalog",
+        "transport-platform-logical-home-rebase"
       ]
     },
     {
@@ -147,8 +155,12 @@
     {
       "id": "git-cache-key-normalization",
       "decision": "Git repository cache-key normalization",
-      "owner": "cache/url_normalize.py (normalize_repo_url / cache_shard_key)",
-      "selectors": ["src/apm_cli/cache/url_normalize.py", "src/apm_cli/cache/git_cache.py"],
+      "owner": "cache/url_normalize.py (normalize_repo_url / cache_shard_key); deps/cache_remote.py (cache_remote: the one remote every persistent Git cache reader and writer keys and contacts for a dependency)",
+      "selectors": [
+        "src/apm_cli/cache/url_normalize.py",
+        "src/apm_cli/cache/git_cache.py",
+        "src/apm_cli/deps/cache_remote.py"
+      ],
       "guards": ["transport-platform-git-cache-identity"]
     },
     {
@@ -296,16 +308,17 @@
     {
       "id": "egress-route-policy",
       "decision": "Route of every outbound request (direct, proxy-only or refused) and registry-only (PROXY_REGISTRY_ONLY) enforcement, with the org policy fetch kept direct as the documented governance-channel exception",
-      "owner": "deps/egress_route.py (EgressSurface, EgressRoute, route_for, is_refused, is_proxy_only); deps/registry_proxy.py parses the flag (is_enforce_only) for the owner only; consumers: install/pipeline.py, install/validation.py, install/phases/integrate.py, install/helpers/ref_reuse.py, deps/git_reference_resolver.py, deps/git_semver_resolver.py, deps/artifactory_orchestrator.py, models/dependency/reference.py, commands/view.py, commands/outdated.py, registry/client.py, marketplace/client.py, policy/_policy_http.py",
+      "owner": "deps/egress_route.py (EgressSurface, EgressRoute, route_for, is_refused, is_proxy_only); deps/registry_proxy.py parses the flag (is_enforce_only) for the owner only; consumers: install/pipeline.py, install/validation.py, install/virtual_validation.py, install/phases/integrate.py, install/helpers/ref_reuse.py, deps/git_reference_resolver.py, deps/git_semver_resolver.py, deps/artifactory_orchestrator.py, models/dependency/reference.py, commands/view.py, commands/outdated.py, registry/client.py, marketplace/client.py, policy/_policy_http.py",
       "selectors": ["src/apm_cli/deps/egress_route.py"],
       "guards": ["transport-platform-egress-route-policy"]
     },
     {
       "id": "credential-value-rendering",
-      "decision": "How credential values render in command output: stored secrets show a fixed mask with presence reported, other config values drop URL userinfo, mask URL query values and redact labelled secrets and credential flag values, every apm config output call renders values through the owner, and free-text diagnostics, debug logs, script logs and SBOM export redact through one pattern and one URL userinfo stripper",
-      "owner": "utils/credential_rendering.py (render_credential_value, render_config_value, is_credential_key, redact_secrets, SECRET_RE, redact_url_userinfo, mask_known_values; strip_url_userinfo_for_storage, the storage parse that strips only RFC 3986 userinfo and never the display heuristic); consumers: personal/store.py (strip_userinfo, persisted and compared sources), commands/config.py (_echo_setting, _add_table_row, every output call), core/auth.py (SecretRedactionFilter), core/auth_outcome.py (sanitize_diagnostic_detail), core/script_executors.py, export/purl.py (scrub_url), install/mcp/warnings.py, deps/registry_proxy.py, deps/registry/client.py, deps/registry/auth.py, deps/registry/resolver.py, models/apm_package.py; hook commands print only through hook_contract.display_hook_command (closed world of hook command readers)",
+      "decision": "How credential values render in command output: stored secrets show a fixed mask with presence reported, other config values drop URL userinfo, mask URL query values and redact labelled secrets and credential flag values, every apm config output call renders values through the owner, and free-text diagnostics, debug logs, script logs and SBOM export redact through one pattern and one URL userinfo stripper; every resolved credential value, and every form APM builds from it, is registered once (utils/secret_registry.py) and redact_secrets masks it whatever its shape (#6768)",
+      "owner": "utils/secret_registry.py (register_secret, mask_registered, secret_forms: the resolved-value registry; resolution points core/token_manager.py, core/auth.py, core/azure_cli.py, core/catalog_credentials.py, deps/registry_proxy.py, deps/registry/auth.py, utils/http_credentials.py register); utils/credential_rendering.py (render_credential_value, render_config_value, is_credential_key, redact_secrets, SECRET_RE, redact_url_userinfo, mask_known_values; strip_url_userinfo_for_storage, the storage parse that strips only RFC 3986 userinfo and never the display heuristic); consumers: personal/store.py (strip_userinfo, persisted and compared sources), commands/config.py (_echo_setting, _add_table_row, every output call), core/auth.py (SecretRedactionFilter), core/auth_outcome.py (sanitize_diagnostic_detail), core/script_executors.py, export/purl.py (scrub_url), install/mcp/warnings.py, deps/registry_proxy.py, deps/registry/client.py, deps/registry/auth.py, deps/registry/resolver.py, models/apm_package.py; hook commands print only through hook_contract.display_hook_command (closed world of hook command readers)",
       "selectors": [
         "src/apm_cli/utils/credential_rendering.py",
+        "src/apm_cli/utils/secret_registry.py",
         "src/apm_cli/commands/config.py"
       ],
       "guards": [
@@ -313,13 +326,18 @@
         "transport-platform-hook-command-display",
         "transport-platform-resolved-ref-display",
         "transport-platform-userinfo-redaction-owner",
-        "transport-platform-gitlab-token-mask-owner"
+        "transport-platform-gitlab-token-mask-owner",
+        "transport-platform-resolved-value-sinks",
+        "transport-platform-resolved-value-registration",
+        "transport-platform-direct-output-sites",
+        "transport-platform-inherited-stdio-children",
+        "transport-platform-unmasked-output-owner"
       ]
     },
     {
       "id": "archive-extraction-limits",
-      "decision": "Which limits every archive extraction applies, for every accepted format (tar.gz and zip): entry-count cap, streamed uncompressed-size cap, and refusal of links, special files, absolute or traversing paths, duplicate entries and names a filesystem would rewrite (#4235)",
-      "owner": "utils/archive.py (safe_extract_tar, safe_extract_zip, read_zip_member; shared _archive_member_target, _claim_member, _stream_member and portable_name_problem, which bundle/unpacker.py also applies to lockfile paths); consumers: deps/registry/extractor.py, bundle/unpacker.py, bundle/local_bundle.py, deps/download_strategies.py",
+      "decision": "Which limits every archive extraction applies, for every accepted format (tar.gz and zip): entry-count cap, streamed uncompressed-size cap, and refusal of special files, absolute or traversing paths, duplicate entries and names a filesystem would rewrite (#4235); link members either refuse the archive (bundles) or, with materialize_links (proxy and registry), become copies planned by the git link resolver, charged to both caps before any write and never written as a filesystem link (#3110)",
+      "owner": "utils/archive.py (safe_extract_tar, safe_extract_zip, read_zip_member, _LinkTable; utils/git_sparse.py plan_member_links over _LinkResolver; shared _archive_member_target, _claim_member, _stream_member and portable_name_problem, which bundle/unpacker.py also applies to lockfile paths); consumers: deps/registry/extractor.py, bundle/unpacker.py, bundle/local_bundle.py, deps/download_strategies.py",
       "selectors": [
         "src/apm_cli/utils/archive.py",
         "src/apm_cli/deps/registry/extractor.py"

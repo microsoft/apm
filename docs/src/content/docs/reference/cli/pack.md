@@ -20,7 +20,7 @@ apm pack [OPTIONS]
 - `targets:` (or deprecated singular `target:`) field containing `claude`, `copilot`, or `codex` -> ecosystem-specific `plugin.json` files.
 - Both blocks present -> bundle plus selected marketplace artifacts in a single run.
 
-The bundle is built from `apm.lock.yaml`. An enriched copy of the lockfile (per-file SHA-256 in `bundle_files`, plus `pack:` metadata) is embedded inside the bundle so `apm install <bundle>` can verify integrity at install time. In the default Claude plugin format, a project with no `apm.lock.yaml` (for example `dependencies: {}` with only local primitives) still gets an embedded lockfile with an empty dependency list and the full `bundle_files` manifest. `--format agent-plugin` needs the lockfile only when `apm.yml` declares dependencies, so a fresh `apm plugin init` scaffold packs as is; `--format apm` requires the project lockfile.
+The bundle is built from `apm.lock.yaml`. An enriched copy of the lockfile (per-file SHA-256 in `bundle_files`, plus `pack:` metadata) is embedded inside the bundle so `apm install <bundle>` can verify integrity at install time. A project that declares dependencies needs `apm.lock.yaml`: without it, pack exits 1 with `apm.lock.yaml not found -- run 'apm install' ...` and writes nothing. With nothing to resolve (for example `dependencies: {}` with only local primitives, or a fresh `apm plugin init` scaffold), the Claude plugin and `agent-plugin` formats pack without a lock, embedding one with an empty dependency list and the full `bundle_files` manifest. The Claude plugin format packs MCP and LSP servers declared in `apm.yml` directly, so only APM package dependencies need the lock there. `--format apm` always requires the project lockfile. A lock that lacks a dependency `apm.yml` declares still packs; pack names each omitted dependency in one `[!]` line with the `apm install` that adds it.
 
 Bundles are target-agnostic. The consumer's project decides where files land at install time -- the bundle carries no harness binding. Flags whose scope does not match the detected outputs are silent no-ops, not errors, so the same `apm pack` invocation works in CI across projects that produce only a bundle, only a marketplace, or both.
 
@@ -325,12 +325,13 @@ The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `
 
 #### Credential stripping (Claude `mcpServers`)
 
-`.mcp.json` routinely embeds secrets that an MCP host injects at startup, so they are removed before the manifest is written -- a committed `plugin.json` never leaks them. Stripping is recursive and applies at any nesting depth:
+`.mcp.json` routinely embeds secrets that an MCP host injects at startup, so they are removed before the manifest is written -- a committed `plugin.json` never leaks them. The same stripping applies to the `.mcp.json` a Claude plugin bundle carries. Stripping is recursive and applies at any nesting depth:
 
 - Credential-bearing keys are dropped: `env`/`environment`/`headers`/`authorization` blocks, plus any key whose name contains `token`, `secret`, `password`, `credential`, `apikey`, or `key`.
-- Secret-shaped values are redacted even when the key name is innocuous: `user:pass@host` URL userinfo, inline `--token=...` flags, space-separated `--token value` pairs, shell `ENV=secret` prefixes, `Bearer`/`Basic` auth headers, and bare provider tokens (GitHub, OpenAI, Slack, AWS, Google, GitLab, npm, PyPI, HuggingFace, Stripe, SendGrid, Supabase, Databricks, and other recognised provider token prefixes) passed as positional `args`.
+- Secret-shaped values are redacted (replaced with `***REDACTED***`) even when the key name is innocuous: `user:pass@host` URL userinfo, inline `--token=...` flags, space-separated `--token value` pairs, shell `ENV=secret` prefixes, `Bearer`/`Basic` auth headers, and bare provider tokens (GitHub, OpenAI, Slack, AWS, Google, GitLab, npm, PyPI, HuggingFace, Stripe, SendGrid, Supabase, Databricks, and other recognised provider token prefixes) passed as positional `args`.
+- A pure reference (`${MY_TOKEN}`, `$MY_TOKEN`, `${env:MY_TOKEN}`, `${{ secrets.MY_TOKEN }}`) names a value held elsewhere, so it is kept wherever a redaction would apply: as the value after `--token`, in `--token=${MY_TOKEN}` and `MY_TOKEN=${MY_TOKEN}`, and as the value of a credential-named key. Of an `env` or `headers` block only its pure-reference entries are kept. A reference with a default (`${MY_TOKEN:-value}`) or joined to other text (`Bearer ${MY_TOKEN}`, `${{ secrets.MY_TOKEN }}-suffix`) is not pure and is stripped as before.
 
-A warning lists everything dropped or redacted, led by the consequence (secrets withheld from commit).
+A warning lists everything dropped or redacted, led by the consequence (secrets withheld from commit). A bundle packed by APM 1.0.0 may carry `***REDACTED***` in place of a pure reference; `apm install` of such a bundle prints one warning naming each server and field that deploys it.
 
 #### Overwrite and dry-run
 

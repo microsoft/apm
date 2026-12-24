@@ -126,9 +126,40 @@ def bind_selected_policy_source(*, user_scope: bool = False) -> None:
     os.environ[POLICY_SOURCE_ENV] = str(_expand_policy_path(ref).absolute())
 
 
+def display_policy_source(ref: str) -> str:
+    """*ref* as output names a policy-source value (#6826 review FiEr6).
+
+    A URL renders through the one policy-ref redactor ``apm policy status`` uses
+    (userinfo, query and fragment dropped), and its credential components are
+    declared to the process-output masker so any other sink masks them by value.
+    A local policy file prints as stored: ``#`` and ``?`` belong to its name.
+
+    cost: one urlsplit of the value per printed line; no I/O.
+    """
+    if "://" not in ref:
+        return ref
+    from apm_cli.utils.credential_rendering import note_declared_source
+
+    note_declared_source(ref)
+    return _redact_policy_ref(ref)
+
+
 def selected_source_label(ref: str) -> str:
     """Name the selected source in output: the variable and the redacted ref."""
     return f"{_ORIGIN.get()} {_redact_policy_ref(ref)}"
+
+
+def explicit_source_kind(source: str) -> str:
+    """How the explicit *source* of a failed result was chosen (#7586).
+
+    A selected source carries the label :func:`selected_source_label` gave it;
+    any other explicit source was named by ``--policy``.
+    """
+    if source.startswith(f"{POLICY_SOURCE_ENV} "):
+        return f"a source set by {POLICY_SOURCE_ENV}"
+    if source.startswith(f"{_USER_LABEL} "):
+        return f"a source set by the {USER_POLICY_SOURCE_KEY} config key"
+    return "a named --policy source"
 
 
 def unsupported_selected_source(ref: str) -> str | None:

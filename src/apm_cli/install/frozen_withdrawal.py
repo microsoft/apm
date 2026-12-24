@@ -81,6 +81,28 @@ def after_frozen_verdict(action: Callable[[], None]) -> bool:
     return True
 
 
+@contextmanager
+def held_until_released() -> Iterator[None]:
+    """Hold the verdict-queued actions (personal publish) of the block until it ends
+    without raising, then queue them on: the frozen verdict, else the lockfile commit.
+
+    With an unchanged lockfile nothing is staged, so "once the lockfile commits" runs
+    at once; the ``unmanaged_files`` release gate refuses later (#6980). A refused
+    install, which raises out of the block, never runs them (Law C).
+    """
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    held: list[Callable[[], None]] = []
+    token = _VERDICT.set(held)
+    try:
+        yield
+    finally:
+        _VERDICT.reset(token)
+    for action in held:
+        if not after_frozen_verdict(action):
+            after_lockfile_commit(action)
+
+
 def _receipts(deploy_root: Path, lockfile_dir: Path, *, user_scope: bool) -> dict[str, str]:
     from apm_cli.integration.cleanup import DeploymentEvidence
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -186,20 +208,6 @@ def _unrecorded_files(
                         yield owner, rel
 
 
-def _proven_personal(project_root: Path) -> frozenset[str]:
-    """This clone's personal copies whose bytes are still the ones APM recorded (#6608 I7).
-
-    Each is the developer's own, not the team deploy's to withdraw or to name.
-    """
-    from apm_cli.install.overlay_state import file_digest, load_receipt
-
-    return frozenset(
-        name
-        for name, entry in load_receipt(project_root).items()
-        if file_digest(project_root / name) == entry.sha256
-    )
-
-
 def withdraw_unrecorded_deployments(
     candidates: Iterable[LockFile],
     unclaimed: set[str],
@@ -211,6 +219,7 @@ def withdraw_unrecorded_deployments(
     receipts_after: Mapping[str, str],
 ) -> Withdrawal:
     """Remove the unrecorded files this invocation wrote; name every file kept."""
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps, proven_personal
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -218,10 +227,18 @@ def withdraw_unrecorded_deployments(
     before = journal.receipts if journal is not None else receipts_after
     fresh = {path: digest for path, digest in receipts_after.items() if before.get(path) != digest}
     protected = {(deploy_root / path).resolve().as_posix() for path in committed_paths}
-    personal = frozenset() if user_scope else _proven_personal(deploy_root)
+    # The ownership owner decides (t5a): this clone's personal copies, and every path a
+    # personal record claims that git tracks, are never withdrawn.
+    unrecorded = list(_unrecorded_files(candidates, unclaimed, deploy_root))
+    personal = (
+        frozenset()
+        if user_scope
+        else proven_personal(deploy_root)
+        | cleanup_keeps(deploy_root, [rel for _owner, rel in unrecorded])
+    )
     outcome = Withdrawal()
     by_owner: dict[str, list[str]] = {}
-    for owner, rel in _unrecorded_files(candidates, unclaimed, deploy_root):
+    for owner, rel in unrecorded:
         resolved = (deploy_root / rel).resolve().as_posix()
         if resolved in protected or rel in personal:
             continue  # the committed lock or this clone's personal receipt owns it
@@ -257,7 +274,27 @@ def withdraw_unrecorded_deployments(
             dict.fromkeys((p for p in result.skipped_unmanaged if p not in outcome.kept), "adopted")
         )
     _remove_created_directories(deleted, deploy_root, journal, BaseIntegrator)
+    if not user_scope:
+        _unkeep_tracked(outcome.kept, deploy_root)
     return outcome
+
+
+def _unkeep_tracked(kept: dict[str, str], deploy_root: Path) -> None:
+    """Drop each pre-existing file git tracks from *kept*: it is the team's committed
+    copy, never one to delete (Law A). It stays in place, and the refusal's tip says to
+    record it and commit apm.lock.yaml. cost: one batched ``git ls-files``, on the
+    refusal path only."""
+    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_paths
+
+    adopted = [path for path, reason in kept.items() if reason == "adopted"]
+    if not adopted:
+        return
+    try:
+        tracked = tracked_paths(deploy_root, adopted)
+    except TrackingUnknownError:
+        return  # unknown is never "tracked": the generic advice stays
+    for path in tracked:
+        del kept[path]
 
 
 def _remove_created_directories(
@@ -301,7 +338,8 @@ def refusal_tip(
         done = f"{done}, {', '.join(stayed)} {'stays' if len(stayed) == 1 else 'stay'} as it was"
     return (
         f"Tip: {done} and apm.lock.yaml is unchanged. "
-        f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()}"
+        f"{remediation.FROZEN_LOCKFILE_WITHHELD.sentence()} "
+        f"{remediation.FROZEN_LOCKFILE_STILL_REPORTED}"
     )
 
 

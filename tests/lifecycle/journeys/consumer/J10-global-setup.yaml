@@ -1,6 +1,7 @@
 # J10 Global (-g) setup: a marketplace plugin and an MCP server at user scope,
 # then list, frozen replay and uninstall; the project is never touched (#4110).
 # Steps 6-9 add a hidden-Unicode user package and run its printed hints (#6462, #6572).
+# Steps 18-23 refresh a user-scope Copilot hook an older apm rendered (#6449).
 # Schema: test_journeys.py. <pkg> is the world's p-skill plugin, listed by the
 # world marketplace registered in setup (docs form: <plugin>@<marketplace>).
 schema: 1
@@ -222,6 +223,221 @@ steps:
     exit: 0
     files: []
     key_lines: ["User-scope (-g) installs, updates and uninstalls now enforce it."]
+  # Step 18 (#6912 review, #6277 lane 3): Copilot Cowork deploys at user scope only,
+  # so 'targets add --local' refuses it (before any clone state is read) and prints
+  # the user-scope install, which runs as printed. The Cowork skills folder is
+  # APM_COPILOT_COWORK_SKILLS_DIR under HOME (no OneDrive); the project is untouched.
+  - n: 18
+    env: {APM_COPILOT_COWORK_SKILLS_DIR: ~/cowork-skills}
+    run: [apm experimental enable copilot-cowork, apm targets add copilot-cowork --local]
+    exit: [0, 2]
+    files: []
+    key_lines:
+      - "The 'copilot-cowork' target requires --global (user scope)"
+      - "Run 'apm install --target copilot-cowork --global --only=apm' to deploy its skills to Copilot Cowork at user scope."
+    remediate:
+      - advice: apm install --target copilot-cowork --global --only=apm
+        outcome: {has: {$HOME/cowork-skills/p-skill/SKILL.md: [p-skill]}}
+    rerun: [apm install --target copilot-cowork --global --only=apm]
+  # Step 19 (#6912 review): step 18's refusal also prints the package form, for a
+  # package the user manifest does not hold yet; it runs as printed for a local skill
+  # package kept in ~/cw-pkg, which lands in the Cowork folder.
+  - n: 19
+    env: {APM_COPILOT_COWORK_SKILLS_DIR: ~/cowork-skills}
+    edit:
+      - {append: $HOME/cw-pkg/apm.yml, text: "name: cw-pkg\nversion: 1.0.0\n"}
+      - append: $HOME/cw-pkg/.apm/skills/cw-skill/SKILL.md
+        text: "---\nname: cw-skill\ndescription: A Cowork skill\n---\nCowork skill body.\n"
+    hint:
+      from: 18
+      advice: apm install <package> --target copilot-cowork --global --only=apm
+      values: {<package>: ~/cw-pkg}
+      outcome: {has: {$HOME/cowork-skills/cw-skill/SKILL.md: [Cowork skill body.]}}
+    run: ["apm install ~/cw-pkg --target copilot-cowork --global --only=apm"]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  # Steps 20-25 (#6449, #6277 lane 3): a user package's Copilot hook, approved
+  # and deployed (20-22), that an older apm then leaves in a shape this release
+  # retired. Audit, run from the user-scope workspace (cwd), names it stale, not
+  # drift, with the -g remedy (install/retired_renders.py::_refresh) (23);
+  # step 24 runs that remedy as printed and re-renders the current shape byte
+  # for byte; step 25 audits clean.
+  - n: 20
+    edit:
+      - {append: $HOME/hook-pkg/apm.yml, text: "name: hook-pkg\nversion: 1.0.0\n"}
+      - append: $HOME/hook-pkg/.apm/hooks/events.json
+        text: |
+          {
+            "hooks": {
+              "SessionStart": [
+                {
+                  "hooks": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+    run: ["apm install -g ~/hook-pkg --target copilot"]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: ["[+] ~/hook-pkg (local)"]
+    forbidden_lines: ["[x]"]
+  - n: 21
+    run: ["apm approve -g ~/hook-pkg"]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 22
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 23
+    edit:
+      - rendered_by: 0.39.2
+        path: $HOME/.copilot/hooks/hook-pkg-events.json
+        text: |
+          {
+            "hooks": {
+              "sessionStart": [
+                {
+                  "hooks": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                }
+              ]
+            },
+            "version": 1
+          }
+    run: [apm audit --ci --no-policy]
+    cwd: $APM_HOME/
+    exit: 0
+    files: []
+    drift: true
+    key_lines:
+      - "rendered by an older apm; run 'apm install -g' to render it in the current shape"
+    forbidden_lines: ["[x]"]
+  - n: 24
+    hint:
+      from: 21
+      advice: apm install -g
+      # The current shape, byte for byte: flat handlers, no nested groups.
+      outcome:
+        lacks: {$HOME/.copilot/hooks/hook-pkg-events.json: ['"hooks": [']}
+        has:
+          $HOME/.copilot/hooks/hook-pkg-events.json:
+            - |
+              {
+                "hooks": {
+                  "sessionStart": [
+                    {
+                      "command": "echo start",
+                      "type": "command"
+                    }
+                  ]
+                },
+                "version": 1
+              }
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]
+  - n: 25
+    run: [apm audit --ci --no-policy]
+    cwd: $APM_HOME/
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]", "[!]", "rendered by an older apm"]
+  # Step 26 (QL T2): user scope has no team, so an enforce refusal of a -g run names
+  # the user-scope selection holding the enforced harness, never the project's
+  # 'apm targets add'; that remedy runs as printed and deploys claude.
+  - n: 26
+    edit:
+      - replace: $HOME/org-policy.yml
+        old: "enforcement: warn\n"
+        new: "enforcement: block\ncompilation:\n  target:\n    enforce: claude\n"
+    run: [apm install -g --target codex]
+    scope: user
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm install -g --target codex,claude' to select the enforced harness."
+    forbidden_lines: ["apm targets add"]
+    remediate:
+      - advice: apm install -g --target codex,claude
+        outcome: {has: {$HOME/.claude/skills/p-skill/SKILL.md: [p-skill]}}
+    # The refused flag itself states a selection without claude, so the converged
+    # repeat is the remedy's selection.
+    rerun: ["apm install -g --target codex,claude"]
+  # Step 27 (#7468 T5): outside a git checkout an enforce refusal of `apm compile -t`
+  # names a compile with the enforced harness, never an install the compile's own
+  # flag would override; that remedy runs as printed and writes CLAUDE.md.
+  - n: 27
+    edit:
+      - append: $HOME/standalone/apm.yml
+        text: "name: standalone\nversion: 1.0.0\n"
+      - append: $HOME/standalone/.apm/instructions/style.instructions.md
+        text: "---\ndescription: style\napplyTo: \"**\"\n---\nUse four spaces.\n"
+    env: {APM_POLICY_SOURCE: $HOME/org-policy.yml}
+    cwd: $HOME/standalone/
+    run: [apm compile -t codex]
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm compile --target codex,claude' to select the enforced harness."
+      - "[x] Compile blocked by org policy (compilation target) -- nothing was written."
+    forbidden_lines: ["apm targets add", "apm install -g --target"]
+    remediate:
+      - advice: apm compile --target codex,claude
+        outcome:
+          has:
+            $HOME/standalone/CLAUDE.md: ["@AGENTS.md"]
+            $HOME/standalone/AGENTS.md: [Use four spaces.]
+    # The converged repeat is the remedy's own compile: it passes and rewrites nothing.
+    rerun: ["apm compile --target codex,claude"]
+  # Step 28 (#7520): outside a git checkout, with nothing chosen, auto-detection renders
+  # every harness; a policy allowing cursor and codex refuses that compile and names the
+  # allowed harnesses detected here as a --target, which runs as printed (AGENTS.md).
+  - n: 28
+    edit:
+      - append: $HOME/allowed/apm.yml
+        text: "name: allowed\nversion: 1.0.0\n"
+      - append: $HOME/allowed/.apm/instructions/style.instructions.md
+        text: "---\ndescription: style\napplyTo: \"**\"\n---\nUse four spaces.\n"
+      - append: $HOME/allowed/.cursor/README
+        text: "cursor\n"
+      - append: $HOME/allowed/.codex/README
+        text: "codex\n"
+      - append: $HOME/allow-policy.yml
+        text: "name: allow\nversion: '1.0'\nenforcement: block\ncompilation:\n  target:\n    allow: [cursor, codex]\n"
+    env: {APM_POLICY_SOURCE: $HOME/allow-policy.yml}
+    cwd: $HOME/allowed/
+    run: [apm compile]
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm compile --target codex,cursor' to compile only the targets the policy allows."
+      - "[x] Compile blocked by org policy (compilation target) -- nothing was written."
+    forbidden_lines: ["apm targets add"]
+    remediate:
+      - advice: apm compile --target codex,cursor
+        outcome:
+          has: {$HOME/allowed/AGENTS.md: [Use four spaces.]}
+          absent: [$HOME/allowed/CLAUDE.md, $HOME/allowed/GEMINI.md]
+    rerun: ["apm compile --target codex,cursor"]
 harness_variants:
   targets: [pi]
   replace:

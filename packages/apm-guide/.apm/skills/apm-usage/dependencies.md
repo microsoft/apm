@@ -2,6 +2,8 @@
 
 ## String forms (in apm.yml `dependencies.apm`)
 
+`dependencies.apm` and `dependencies.mcp` (and their `devDependencies` twins) are lists. A single value such as `apm: ./pkg` (or a mapping) is refused with the fix, write `apm: ["./pkg"]`; the [manifest reference](https://microsoft.github.io/apm/reference/manifest-schema/#4-dependencies) lists the commands that refuse it.
+
 ```yaml
 dependencies:
   apm:
@@ -120,6 +122,13 @@ escape the repository, are broken or loop fail the install with an error
 naming the link. See [Install packages: when things go
 wrong](https://microsoft.github.io/apm/consumer/install-packages/#when-things-go-wrong).
 
+Archives from `PROXY_REGISTRY_URL` or a registry (`zip` or `tar.gz`, tar
+hard links included) follow the same rule: a link that stays inside the
+archive installs as a copy, and an absolute, escaping, broken or looping link
+fails the install. Copies count toward the archive size and entry limits. A
+`path:` dependency resolves only the links inside that subdirectory.
+Bundles (`apm install ./bundle`) still refuse links.
+
 ### Line endings in dependency checkouts
 
 APM checks out dependencies with `core.autocrlf=false` and `core.eol=lf` on
@@ -140,6 +149,8 @@ fallback enabled with `--allow-protocol-fallback`).
 - Use the `ssh://` form to specify an SSH port
   (e.g. `ssh://git@host:7999/owner/repo.git`). The SCP shorthand
   `git@host:path` **cannot** carry a port -- the `:` is the path separator.
+  `apm install` keeps that `ssh://` URL in `apm.yml` (`git:` form). An entry
+  written before 1.0.1 as `host:PORT/...` was lossy: re-add it with its `ssh://` URL.
 - For HTTPS, prefer a full URL or object form when entering a custom port.
   APM may write the dependency to `apm.yml` as
   `host:PORT/owner/repo[#ref]`; the parser accepts this shorthand and
@@ -196,7 +207,10 @@ Cross-protocol retry remains off unless `--allow-protocol-fallback`,
 `APM_ALLOW_PROTOCOL_FALLBACK=1`, or
 `apm config set allow-protocol-fallback true` enables it.
 The selected protocol also governs remote tag enumeration when APM resolves a
-Git-source semver range.
+Git-source semver range. It also governs the install checks: under SSH, APM checks that the
+repository exists over SSH (a private github.com repository installs with an
+SSH key and no token), and the `--update` access check of a non-GitHub host
+runs over SSH too.
 
 Match local `git clone` behavior by configuring `insteadOf` once:
 
@@ -575,9 +589,10 @@ registries:
 
 dependencies:
   apm:
-    # String shorthand -- requires a default registry; always needs a semver ref
+    # String shorthand -- requires a default registry; always needs a version selector
     - acme/foo#^1.2.3                      # semver range -> default registry
     - acme/bar#1.4.0                       # exact semver -> default registry
+    - acme/baz#stable                      # label, matched exactly -> default registry
 
     # Object form -- whole package via the default registry
     - id: acme/toolkit
@@ -606,10 +621,11 @@ Object-form fields:
 | Field | Required | Notes |
 |-------|----------|-------|
 | `id` | yes | `owner/repo` identity at the registry |
-| `version` | yes | Exact semver version or semver range (e.g. `1.4.0`, `^2.0.0`, `>=1.2.0 <2.0.0`). Non-semver refs (labels like `stable`/`latest`, `v`-prefixed tags, branch names, SHAs) are rejected when routed to a registry. Ranges skip pre-releases unless the range names a pre-release on the same `major.minor.patch` |
+| `version` | yes | Version selector: an exact semver version or semver range (e.g. `1.4.0`, `^2.0.0`, `>=1.2.0 <2.0.0`), or any other label (`stable`, `v1.4.2`, `main`), matched exactly against the versions the registry publishes. A malformed range (`^`, `~a.b`) is rejected. Ranges skip pre-releases unless the range names a pre-release on the same `major.minor.patch` |
 | `registry` | no | Name from the merged registry map; defaults to the effective default |
-| `path` | no | Sub-path to a file or directory within the published package |
+| `path` | no | Install only this file or directory of the published package; a missing path fails the install |
 | `alias` | no | Install-directory name (`^[a-zA-Z0-9._-]+$`), excluding exactly `.` and `..`. Dotted names such as `my-skill.v2` are valid. |
+| `skills` | no | Skills to install from the package; omit for all. `apm install owner/repo#<version> --skill <name>` writes this form when a default registry is active and the package's host is `GITHUB_HOST` (or `github.com` if that is unset); for any other host, including one that comes only from `default_host:`, the pin stays on Git, even where a plain install uses the registry |
 
 Routing rules when a default registry is active:
 
@@ -621,11 +637,17 @@ Routing rules when a default registry is active:
 | `- git:` object | Git (explicit override) |
 | `- path:` object | Local filesystem |
 
+A project's `registries.default` routes only that manifest's own
+shorthand dependencies; a transitive shorthand uses the registry only if
+its intermediate package's `apm.yml` declares `registries.default`, or a
+user-scope default (`apm config set registry.<name>.default true`) is
+set, which applies to direct and transitive dependencies alike.
+
 A shorthand entry with no ref (`acme/foo`) is **rejected** when routed to a
-registry -- a semver version selector is always required. Non-semver refs
-(labels, `v`-prefixed tags, branch names) are also rejected for registry
-sources; use `- git:` to keep a dep on Git when a default registry is
-active. Registry-routed deps add `source: registry`, `version`,
+registry -- a version selector is always required. A non-semver label
+(`stable`, `v1.4.2`, `main`) must match a published version exactly; the
+registry does not look up Git tags or branches, so use `- git:` to keep a
+dep on Git when a default registry is active. Registry-routed deps add `source: registry`, `version`,
 `resolved_url`, and `resolved_hash` (sha256 of the archive bytes) to
 their lockfile entry, and the lockfile is promoted to
 `lockfile_version: "2"` when any dep is registry-sourced OR carries
@@ -672,8 +694,10 @@ package-content validation still apply. The actual package shape -- APM package
 time. See [install validation](commands.md#install-validation-chain-virtual-subdirectory-packages).
 
 Compatibility-only `.codex-plugin/plugin.json` uses the same local or pinned
-Git dependency syntax, not a new reference format. Use `-g --target codex`
-with the entire bundle and its executable types approved. See the
+Git dependency syntax, not a new reference format. Use `-g --target codex`;
+with the executables gate on, approve the entire bundle first (with the gate
+off, the default, it registers without an approval; a bundle that ships `bin/`
+also needs `--trust-bin` in a non-interactive run). See the
 [native Codex contract](https://microsoft.github.io/apm/consumer/installing-from-marketplaces/#codex-compatibility-bundles-through-apm)
 for exact version, scope, and measured-platform limits. Do not select a skill subset. Native
 transport generations never replace the original dependency pin or publisher
@@ -784,6 +808,12 @@ dependencies:
       transport: stdio                          # stdio|sse|http|streamable-http (MCP transport names, not URL schemes; remote connects over HTTPS)
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # A static value here (LOG_LEVEL: debug) is written as authored only by
+        # OpenCode (not for an oci package); Codex, Hermes, Windsurf and
+        # user-scope Antigravity write the apm.yml value; project-scope
+        # Antigravity skips the server. Other targets write a runtime reference
+        # (${VAR}; ${env:VAR} for Cursor and JetBrains): export the variable
+        # (Claude Code and Copilot warn when it is unset).
       args: ["--port", "3000"]
       version: "1.5.0"
       package: npm                              # npm|pypi|oci
@@ -807,7 +837,7 @@ dependencies:
         #                            Gemini: kept as ${VAR}; Gemini expands it.
         #                            Windsurf: resolved at install time.
         #                            Codex (project and -g): a stdio env value that
-        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            is exactly KEY: ${KEY} (or ${env:KEY})
         #                            becomes env_vars = ["KEY"], read from the
         #                            environment that launches Codex and never
         #                            written. Any other env reference cannot be
@@ -828,7 +858,9 @@ dependencies:
         #                            and reinstall with the same scope/targets.
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
-        #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        #   <VAR>                 -> removed in v1.0.0: install fails and names
+        #                            the ${VAR} fix; a dependency's server is
+        #                            held back with one warning
         # A server a DEPENDENCY declares with a value starting with "!" is not
         # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;

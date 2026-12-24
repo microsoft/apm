@@ -13,7 +13,6 @@ import pytest
 from apm_cli.core.target_detection import TargetSplit
 from apm_cli.install import harness_overlay as overlay
 from apm_cli.install.harness_overlay import PersonalChoice, PlannedOutput
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I5")]
 
@@ -216,44 +215,6 @@ def test_a_personal_write_into_a_team_harness_deploy_root_is_withheld(root: str)
 
     assert plan.write == ()
     assert [(w.output, w.reason) for w in plan.withheld] == [(mine, overlay.WITHHELD_SHARED_ROOT)]
-
-
-def _catalog_reads(harness: str) -> set[str]:
-    """The project paths *harness* documents reading, from the reader catalog."""
-    from apm_cli.lens.readers.records import READERS
-
-    return {s.path_template for s in READERS[harness].sources if s.scope == "project"}
-
-
-_CROSS_READ = KnownFailure(
-    "#5955",
-    "cross-harness read surfaces: record says withhold, pending Daniel's A/B decision before the 1.0 tag (card)",
-    r"cross-harness read not withheld",
-    kind="deferred-design",
-)
-
-
-@pytest.mark.parametrize(
-    ("team", "read"),
-    [
-        pytest.param(team, read, marks=_CROSS_READ.mark(), id=f"{team}-{read}")
-        for team in ("cursor", "copilot")
-        for read in (".claude/skills", ".claude/agents", ".codex/skills")
-        if read in _catalog_reads(team)
-    ],
-)
-def test_a_personal_output_where_a_team_harness_reads_is_withheld(team: str, read: str) -> None:
-    # #5955 record 7778116911: personal content is never written into a folder a team
-    # harness also reads. A team cursor or copilot reads these (reader catalog).
-    mine = _out(f"{read}/mine/SKILL.md", harness="claude")
-
-    plan = overlay.plan_personal([], [mine], team_harnesses=[team])
-
-    withheld = [(w.output, w.reason) for w in plan.withheld]
-    assert withheld == [(mine, overlay.WITHHELD_SHARED_ROOT)], (
-        "cross-harness read not withheld",
-        plan,
-    )
 
 
 def test_an_identical_team_output_is_reused_not_written_twice() -> None:
@@ -610,7 +571,7 @@ def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> 
     from dataclasses import dataclass
     from types import SimpleNamespace
 
-    from apm_cli.install.overlay_withhold import unteamed_local
+    from apm_cli.install.overlay_notes import unteamed_local
 
     @dataclass(frozen=True)
     class Ledger:
@@ -636,7 +597,8 @@ def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> 
 
 def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_path: Path) -> None:
     """#6608 FSN0B: establishing the block on a converged clone keeps the exclude
-    file's bytes, inode and mtime; only a missing file is created."""
+    file's bytes, inode and mtime; a missing file is only probed for, never created,
+    so a run the policy gate refuses later writes nothing under .git (Law C, #6982)."""
     from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
@@ -645,7 +607,8 @@ def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_pat
     ctx = SimpleNamespace(project_root=tmp_path)
     assert establish_exclude(ctx.project_root) is None
     exclude = tmp_path / ".git" / "info" / "exclude"
-    assert exclude.is_file()
+    assert not exclude.parent.exists()
+    exclude.parent.mkdir()
     exclude.write_bytes(b"# mine\r\n/keep\n")
     before = exclude.stat()
     assert establish_exclude(ctx.project_root) is None

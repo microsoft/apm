@@ -19,7 +19,7 @@ from apm_cli.install.outcome import (
     diagnostic_error_count,
     finalize_install_result,
 )
-from apm_cli.models.results import InstallResult
+from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.themed_console import _rich_blank_line
 
 
@@ -112,6 +112,10 @@ def render_post_install_summary(
     Returns:
         Structured completion state for the command adapter.
     """
+    if apm_diagnostics is None:
+        # No package pipeline ran (an MCP-only install): the MCP policy gate recorded
+        # its findings on the logger's collector, the one the pipeline uses (#6587).
+        apm_diagnostics = getattr(logger, "diagnostics", None)
     if apm_diagnostics and apm_diagnostics.has_diagnostics:
         apm_diagnostics.render_summary()
     else:
@@ -125,6 +129,13 @@ def render_post_install_summary(
             force=force,
         )
     apply_install_command_outcome(result)
+    refused = False
+    if result.disposition is InstallDisposition.DRY_RUN:
+        # A block verdict this dry run showed means the real run is refused and
+        # writes nothing, so the summary counts nothing (#7426).
+        from apm_cli.policy.install_preflight import dry_run_refused
+
+        refused = dry_run_refused()
     logger.install_summary(
         apm_count=apm_count,
         mcp_count=mcp_count,
@@ -133,5 +144,6 @@ def render_post_install_summary(
         stale_cleaned=logger.stale_cleaned_total,
         elapsed_seconds=elapsed_seconds,
         disposition=result.disposition,
+        refused=refused,
     )
     return result

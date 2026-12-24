@@ -17,6 +17,7 @@ invented and no file is deleted.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -399,3 +400,26 @@ def move_to_root_explicit_key(
     session._history.rekey(key, explicit)
     if key in session._written:
         session._written[explicit] = session._written.pop(key)
+
+
+def moved_copy_settled(row, current: Path, target: Path) -> bool:
+    """Whether an interrupted re-anchor already moved *row*'s copy to *target* (#7250).
+
+    The move runs before the lock commits, so a kill between them leaves the lock
+    naming *current* while the copy sits at *target*. It counts as moved only when
+    *current* is gone and *target* is a real directory that hashes as the row
+    records; anything else refuses as before. Read only on that path: a normal
+    re-anchor hashes nothing here.
+    """
+    if os.fspath(current) == os.fspath(target) or os.path.lexists(current):
+        return False
+    recorded = getattr(row, "content_hash", None)
+    if not recorded or target.is_symlink() or not target.is_dir():
+        return False
+    from ..install.phases.local_content import compute_local_package_hash
+
+    try:
+        framed = bool(getattr(row, "content_hash_framed", True))
+        return compute_local_package_hash(target, framed=framed) == recorded
+    except (OSError, ValueError, TypeError):
+        return False

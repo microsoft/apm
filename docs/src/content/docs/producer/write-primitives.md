@@ -147,7 +147,7 @@ relative to the hook file.
 APM merges it into `.claude/settings.json` for Claude Code, writes
 `.github/hooks/<package>-format.json` for Copilot, and copies
 `scripts/format.sh` where each harness can run it. Event names are renamed per
-harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode gets no hooks.
+harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode and Windsurf get no hooks.
 Each entry under an event must be an object: a bare string such as
 `"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"` is never written; APM skips that entry for
 each target with one warning and deploys the rest. The exception is a hook-only package
@@ -160,7 +160,7 @@ punctuation) fails the install before anything is written. Every other hook harn
 gets only the events its docs list: an unknown event is skipped for that harness with one
 warning, never written as a hook it would not run.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
-APM prints a hook command as written only when every word is a plain literal (such as `python3 hooks/check.py`); any other command prints as its program word followed by `[REDACTED]`. `${CLAUDE_PROJECT_DIR}` before a plain relative path is shown by name, never expanded.
+APM prints a hook command as written only when every word is a plain literal (such as `python3 hooks/check.py`); any other command prints as its program word followed by `[REDACTED]`. A relative Windows path (`hooks\check.py`) prints like its `/` spelling; a drive or UNC path is absolute and prints as `[REDACTED]`. `${CLAUDE_PROJECT_DIR}` before a plain relative path is shown by name, never expanded.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
 prompts, as described above.
@@ -230,6 +230,12 @@ See [design patterns](../../docs/patterns.md).
 When APM copies a primitive into a consumer's harness folder, it rewrites the
 link so it still points at the file, now inside `apm_modules/`. Links inside
 one skill folder are not rewritten, because the folder is copied whole.
+
+One exception: when a link names a context file by path and your package also
+registers a context file with the same file name (in `.apm/context/` or
+`.apm/memory/`), install points the link at that registered copy instead of
+the file you linked. A link with a `#fragment` or `?query` keeps the file you
+linked.
 
 A link to a file in one of your skills, such as `../skills/review/SKILL.md`,
 points at the deployed copy instead (for example

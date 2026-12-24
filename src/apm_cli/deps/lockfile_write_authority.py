@@ -733,11 +733,25 @@ def _commit(scope: _WriteScope) -> None:
         action()
 
 
+_publishes: dict[Path, int] = {}
+
+
+def lockfile_publishes(path: Path) -> int:
+    """How often this process changed *path* on disk (wrote, restored, removed); #7112.
+
+    A caller compares two counts, so a write by any scope, nested ones included,
+    is seen without reading the lockfile.
+    """
+    return _publishes.get(_key(path), 0)
+
+
 def _note_published(path: Path, data: bytes | None) -> None:
     """Tell the previous-generation owner what this command left at *path* (#6330)."""
     from .previous_user_state import note_published
 
-    note_published(_key(path), data)
+    key = _key(path)
+    _publishes[key] = _publishes.get(key, 0) + 1
+    note_published(key, data)
 
 
 def persist_retired_lockfile(lockfile: object, path: Path) -> None:

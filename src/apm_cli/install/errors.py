@@ -365,6 +365,14 @@ class RequiredIntegrationError(RuntimeError):
     """Raised when a declared MCP or LSP write cannot be completed."""
 
 
+class McpOwnershipRefusal(RequiredIntegrationError):
+    """A removal refused because the native entry does not prove APM's unchanged content.
+
+    The one refusal a caller may turn into a kept-entry warning; a malformed config,
+    a link refusal or a failed write keeps its own diagnosis (#4864).
+    """
+
+
 class AuthenticationError(RuntimeError):
     """Raised when a remote host rejects credentials or none are available.
 
@@ -424,12 +432,12 @@ class FrozenInstallError(RuntimeError):
 
 def symlinked_deploy_cause(error: BaseException) -> Exception | None:
     """The symlinked-deploy refusal behind *error*, however it was wrapped (#5287)."""
-    from apm_cli.utils.path_security import SymlinkedDeployError
+    from apm_cli.utils.path_security import LinkedDestinationError, SymlinkedDeployError
 
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
-        if isinstance(current, SymlinkedDeployError):
+        if isinstance(current, (SymlinkedDeployError, LinkedDestinationError)):
             return current
         seen.add(id(current))
         # An implicit context counts only when not suppressed (``raise ... from None``).

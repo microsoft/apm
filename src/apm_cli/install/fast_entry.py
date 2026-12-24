@@ -30,6 +30,17 @@ def _decide_only() -> bool:
     return os.environ.get("APM_INSTALL_FAST_PATH", "").strip().lower() == "decide"
 
 
+def _declines_removed_placeholders(root: Any) -> bool:
+    """The project manifest still uses ``<VAR>``: the full run renders its refusal (#6297)."""
+    from apm_cli.install import diff_apply
+    from apm_cli.install.removed_placeholders import declares_removed_placeholders
+
+    if not declares_removed_placeholders(root):
+        return False
+    diff_apply._trace("full run (removed <VAR> MCP placeholder)")
+    return True
+
+
 def _exit_decided(**_kwargs: Any) -> None:
     click.get_current_context().exit(DECIDE_EXIT)
 
@@ -97,8 +108,12 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
         # Deciding only reads: no lifecycle lock (it writes lock state) and no cache upkeep.
         # The fast path never migrates personal consent; the full install does (#5428).
         with read_only_caches() if decide else lifecycle_operation(), speculative_consent():
+            if not decide and not {"-g", "--global"}.intersection(argv):
+                from apm_cli.utils.atomic_io import discard_staging_leftovers
+
+                discard_staging_leftovers(root)  # the project root's leftovers too (#7223)
             try:
-                done = diff_apply.try_apply(
+                done = not _declines_removed_placeholders(root) and diff_apply.try_apply(
                     options, argv, root, frozen_disposition=disposition, decide_only=decide
                 )
             except ApplyRestoreIncomplete as exc:

@@ -163,14 +163,8 @@ def _declaring_targets() -> list[str]:
     return sorted(name for name, p in KNOWN_TARGETS.items() if p.mcp_json is not None)
 
 
-def _exec_prefix_declaring_targets() -> list[str]:
-    from apm_cli.mcp_env_reference import env_reference
-
-    return [name for name in _declaring_targets() if env_reference(name, False).exec_prefix]
-
-
 @pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
-@pytest.mark.parametrize("target", _exec_prefix_declaring_targets())
+@pytest.mark.parametrize("target", _declaring_targets())
 def test_every_declaring_target_keeps_the_proven_row(target: str, user_scope: bool) -> None:
     """A data edit that switches off a rule the encoder tests prove fails here."""
     from apm_cli.mcp_env_reference import env_reference
@@ -245,7 +239,7 @@ def test_a_malformed_registry_package_is_left_to_its_own_server(target: str) -> 
 
 
 @pytest.mark.parametrize("shape", sorted(_EXEC_VALUES))
-@pytest.mark.parametrize("target", _exec_prefix_declaring_targets())
+@pytest.mark.parametrize("target", _declaring_targets())
 def test_a_declared_value_the_harness_would_run_is_refused_before_render(
     target: str, shape: str
 ) -> None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -32,6 +32,9 @@ class GovernedScan:
     files: list[tuple[str, Path]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
+    # refusal line -> the resolved path of the root it refuses (#7100): two layers
+    # may word one refused root differently.
+    refused_roots: dict[str, str] = field(default_factory=dict)
     # The governed entries walked (project-relative), and the harness local
     # files skipped by default, for judging projected writes the same way.
     roots: list[str] = field(default_factory=list)
@@ -256,15 +259,18 @@ def scan_governed_files(project_root: Path, directories: Sequence[str] | None) -
             entries.append(_workspace_entry(project_root, entry))
         except EntryOutsideProject as exc:
             scan.refused.append(str(exc))
+            scan.refused_roots[str(exc)] = root_identity(project_root, entry)
     if not directories:
         from apm_cli.integration.targets import default_governance_dirs
 
         for gov_dir in default_governance_dirs():
             if _symlink_escapes_workspace(project_root / gov_dir, project_root):
-                scan.refused.append(
+                line = (
                     f"governance directory '{gov_dir}' links outside the project; "
                     "replace the link with a directory inside the project"
                 )
+                scan.refused.append(line)
+                scan.refused_roots[line] = root_identity(project_root, gov_dir)
             else:
                 entries.append(gov_dir)
     named = {_walked_label(project_root, project_root / entry) for entry in entries}
@@ -315,3 +321,103 @@ def absolute_claims(
     claimed = {absolute(entry) for entry in deployed}
     prefixes = tuple(absolute(prefix) + "/" for prefix in dir_prefixes)
     return {rel for rel in wanted if rel in claimed or rel.startswith(prefixes)}
+
+
+_SEVERITY = {"warn": 1, "deny": 2}
+
+
+@dataclass
+class FloorFindings:
+    """What the ancestor floors surface beyond the effective layer (#7084)."""
+
+    files: dict[str, str] = field(default_factory=dict)  # path -> strictest floor action
+    refused: list[tuple[str, str]] = field(default_factory=list)  # (refusal line, action)
+    refused_roots: dict[str, str] = field(default_factory=dict)  # refusal line -> root
+    # path or refusal line -> the source of the floor that sets its action (#7091)
+    origins: dict[str, str | None] = field(default_factory=dict)
+
+
+def floor_flags(
+    project_root: Path,
+    policy,
+    scan: GovernedScan,
+    claimed: Callable[[str, Path], bool],
+    flagged: set[str],
+    projected: Callable[[Sequence[str], Sequence[str], set[str]], Iterable[str]] | None = None,
+) -> FloorFindings:
+    """Files, planned writes and refusals an ancestor layer still flags (#7084).
+
+    Tighten-only: a child policy's ``exclude`` or ``directories`` never suppress a
+    parent's check. Each floor (an ancestor's own effective rule, recorded by the
+    inheritance merge) flags a file or a planned write under its roots that none
+    of its excludes match, and keeps the refusals of its own scan. Entries the
+    effective layer already reports are skipped; each kept one carries the
+    strictest floor action. cost: one extra scan per distinct floor directory
+    set, only for a chained policy; none for a single-layer policy.
+    """
+    from .matcher import first_matching_pattern
+
+    found = FloorFindings()
+    floor_refusals: dict[str, str] = {}  # refusal line -> strictest floor action
+    reported = set(scan.refused)  # the effective layer already reports these
+    scans = {tuple(policy.directories or ()): scan}
+    for floor in policy.floors:
+        action = floor.effective_action
+        if action not in _SEVERITY:
+            continue
+        key = tuple(floor.directories or ())
+        if key not in scans:
+            scans[key] = scan_governed_files(project_root, floor.directories)
+        layer = scans[key]
+        exclude = floor.exclude or ()
+        candidates = [
+            rel
+            for rel, file_path in layer.files
+            if rel not in flagged
+            and not claimed(rel, file_path)
+            and first_matching_pattern(rel, exclude) is None
+        ]
+        if projected is not None:
+            candidates += projected(layer.roots, exclude, flagged)
+        for rel in candidates:
+            if _SEVERITY[action] > _SEVERITY.get(found.files.get(rel, ""), 0):
+                found.files[rel] = action
+                found.origins[rel] = floor.origin
+        for line in layer.refused:
+            if line in reported:
+                continue
+            if line in layer.refused_roots:
+                found.refused_roots[line] = layer.refused_roots[line]
+            if _SEVERITY[action] > _SEVERITY.get(floor_refusals.get(line, ""), 0):
+                floor_refusals[line] = action  # strictest across floors, as for files
+                found.origins[line] = floor.origin
+    found.refused = list(floor_refusals.items())
+    return found
+
+
+def root_identity(project_root: Path, entry: str) -> str:
+    """The resolved path a governance entry names, for comparing roots across layers."""
+    raw = entry.replace("\\", "/")
+    target = Path(raw) if os.path.isabs(raw) else project_root / raw
+    try:
+        return os.path.realpath(target)
+    except OSError:
+        return os.path.normpath(target)
+
+
+def refuses_outside_scope(project_root: Path, scan: GovernedScan, floors: FloorFindings) -> bool:
+    """Whether a floor refuses a root the effective scan neither walks nor refuses (#7100).
+
+    Only such a root shows the child narrowed its directories; the same root worded
+    differently by another layer does not. An unknown root counts as outside.
+    """
+    governed = {root_identity(project_root, root) for root in scan.roots}
+    governed |= set(scan.refused_roots.values())
+
+    def _inside(root: str) -> bool:
+        return any(root == g or root.startswith(g.rstrip(os.sep) + os.sep) for g in governed)
+
+    return any(
+        not floors.refused_roots.get(line) or not _inside(floors.refused_roots[line])
+        for line, _action in floors.refused
+    )

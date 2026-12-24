@@ -24,7 +24,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
+from functools import cached_property
+from pathlib import Path, PurePosixPath
 
 from ..utils.path_security import PathTraversalError, ensure_path_within
 from ..utils.paths import portable_relpath
@@ -181,9 +182,8 @@ def _agents_md_managed_section(project_root: Path) -> bool:
     return isinstance(agents_md, dict) and agents_md.get("mode") == "managed_section"
 
 
-def _managed_section_markers(project_root: Path) -> tuple[str, str]:
+def _managed_section_markers(agents_md: object) -> tuple[str, str]:
     """The managed-section markers compile uses (``apm.yml`` overrides the defaults)."""
-    agents_md = _compilation_config(project_root).get("agents_md")
     agents_md = agents_md if isinstance(agents_md, dict) else {}
     start = agents_md.get("start_marker")
     end = agents_md.get("end_marker")
@@ -197,7 +197,7 @@ def _managed_section_blocker(content: str, label: str, project_root: Path) -> st
     """Why compile cannot write the managed section of a hand-authored file, or None."""
     from .managed_section import ManagedSectionError, validate_managed_section
 
-    start, end = _managed_section_markers(project_root)
+    start, end = _managed_section_markers(_compilation_config(project_root).get("agents_md"))
     try:
         validate_managed_section(content, start, end)
     except ManagedSectionError:
@@ -379,6 +379,10 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
     instruction without a deployed rule of its own scope (always-on,
     directory-scoped, a compile-only project, or a same-named rule another
     source deployed) stays, so nothing is dropped.
+
+    Only for a project with no known team (outside git, or git cannot tell): a
+    team's AGENTS.md omits nothing and never depends on which rule files sit on
+    disk (#5393, #6981), so the caller skips this for it.
     """
     import copy
 
@@ -407,8 +411,93 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
     return filtered
 
 
+def _locked_claude_rules(base_dir: Path) -> dict[Path, set[str]]:
+    """Map each package root to the ``.claude/rules/`` names the committed lock records.
+
+    The lock is the team's record (personal deployments live in a per-clone
+    receipt), so every clone of one commit reads the same answer. No lock, or an
+    unreadable one, records nothing.
+    """
+    from ..deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(base_dir))
+    except Exception:
+        return {}
+    if lock is None:
+        return {}
+    prefix = ".claude/rules/"
+    recorded: dict[Path, set[str]] = {}
+    for key, dependency in lock.dependencies.items():
+        names = {
+            path[len(prefix) :]
+            for path in dependency.deployed_files
+            if path.startswith(prefix) and "/" not in path[len(prefix) :]
+        }
+        if not names:
+            continue
+        root = _locked_package_root(base_dir, key, dependency)
+        if root is not None:
+            recorded.setdefault(root, set()).update(names)
+    return recorded
+
+
+def _locked_package_root(base_dir: Path, key: str, dependency) -> Path | None:
+    """Where a locked package's sources sit; None when the entry does not say (kept)."""
+    from ..constants import APM_MODULES_DIR
+
+    if key == ".":
+        return base_dir.resolve()
+    try:
+        return Path(
+            dependency.to_dependency_ref().get_install_path(base_dir / APM_MODULES_DIR)
+        ).resolve()
+    except Exception:
+        return None
+
+
+def without_team_claude_rules(primitives, base_dir: Path):
+    """Leave out of AGENTS.md the instructions a declared Claude-only team reads as rules.
+
+    Under exactly ``targets: [claude]`` (#7014) Claude is AGENTS.md's only reader,
+    and install keeps every instruction it renders as a ``.claude/rules/`` file.
+    An instruction is left out when it is such a source (``<package>/.apm/
+    instructions/``) and the committed lock records its package's rule, so Claude
+    reads it exactly once. Everything else stays: a compile-only instruction, one
+    install did not deploy (a same-named rule another package won, a path holding
+    a file APM does not manage), and every instruction before the first install.
+    The verdict reads the sources and the lock, never rule files on disk.
+    """
+    import copy
+
+    recorded = _locked_claude_rules(base_dir)
+    if not recorded:
+        return primitives
+
+    def delivered(instruction) -> bool:
+        source = Path(instruction.file_path).resolve()
+        name = source.name
+        if not name.endswith(".instructions.md") or source.parent.name != "instructions":
+            return False
+        if source.parent.parent.name != ".apm":
+            return False
+        stem = name.removesuffix(".instructions.md")
+        return f"{stem}.md" in recorded.get(source.parent.parent.parent, ())
+
+    kept = [instruction for instruction in primitives.instructions if not delivered(instruction)]
+    if len(kept) == len(primitives.instructions):
+        return primitives
+    filtered = copy.copy(primitives)
+    filtered.instructions = kept
+    return filtered
+
+
 def pin_directory_placements(
-    placement_map: dict, base_dir: Path, warn_fn, source_dir: Path | None = None
+    placement_map: dict,
+    base_dir: Path,
+    warn_fn,
+    source_dir: Path | None = None,
+    ignored=None,
 ) -> dict:
     """Place each directory instruction in exactly ``<dir>/AGENTS.md``.
 
@@ -416,7 +505,8 @@ def pin_directory_placements(
     back to a parent; for Claude that would load directory guidance in every
     session. A directory that does not exist in the source project
     (*source_dir*, which ``apm compile --root`` separates from the output
-    *base_dir*) gets no file and a warning.
+    *base_dir*) gets no file and a warning; so does one *ignored* reports as
+    git-ignored and untracked, which only some checkouts hold (#7446).
     """
     pinned: dict[Path, list] = {}
     moved: list = []
@@ -428,7 +518,8 @@ def pin_directory_placements(
                 moved.append(instruction)
     for instruction in moved:
         prefix = directory_scope(instruction.apply_to)
-        if ((source_dir or base_dir) / prefix).is_dir():
+        held = not (ignored is not None and ignored(PurePosixPath(prefix).parts))
+        if held and ((source_dir or base_dir) / prefix).is_dir():
             pinned.setdefault(base_dir / prefix, []).append(instruction)
         else:
             warn_fn(
@@ -441,12 +532,13 @@ def pin_directory_placements(
 def without_directory_instructions(primitives, warn_fn):
     """Keep directory instructions out of a single-file ``AGENTS.md``.
 
-    A single root file would load them for every file. Declaring
-    ``compilation.strategy: single-file`` keeps them in ``.claude/rules/``.
+    A single root file would load them for every file, and AGENTS.md omits
+    nothing a ``.claude/rules/`` copy carries (#6981), so only a distributed
+    compile writes them.
     """
     import copy
 
-    from ..core.remediation import CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE
+    from ..core.remediation import CLAUDE_DIRECTORY_INSTRUCTION_DISTRIBUTED
 
     kept = [i for i in primitives.instructions if directory_scope(i.apply_to) is None]
     if len(kept) == len(primitives.instructions):
@@ -455,7 +547,7 @@ def without_directory_instructions(primitives, warn_fn):
         if directory_scope(instruction.apply_to) is not None:
             warn_fn(
                 f"{instruction.file_path.name} applies to one directory and is not written "
-                f"to a single-file AGENTS.md; {CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE.clause()}"
+                f"to a single-file AGENTS.md; {CLAUDE_DIRECTORY_INSTRUCTION_DISTRIBUTED.clause()}"
             )
     filtered = copy.copy(primitives)
     filtered.instructions = kept
@@ -577,6 +669,26 @@ class CompiledCoverage:
             return self._destination_carrier(apply_to, body)
         return None
 
+    @cached_property
+    def _markers(self) -> tuple[str, str] | None:
+        settings = _compilation_config(self.project_root).get("agents_md")
+        if isinstance(settings, dict) and settings.get("mode") == "managed_section":
+            return _managed_section_markers(settings)
+        return None
+
+    def _destination_text(self, directory: Path) -> str | None:
+        from .managed_section import ManagedSectionError, validate_managed_section
+
+        compiled = _read_text(directory / "AGENTS.md", self.project_root)
+        if compiled is None or self._markers is None:
+            return compiled
+        start, end = self._markers
+        try:
+            validate_managed_section(compiled, start, end)
+        except ManagedSectionError:
+            return None
+        return compiled.split(start, 1)[1].split(end, 1)[0]
+
     def _destination_carrier(self, apply_to: object, body: str) -> Path | None:
         """With no record for this root (a fresh clone), read the destination (#5344).
 
@@ -591,7 +703,7 @@ class CompiledCoverage:
             return None
         directory = self.project_root / prefix if prefix else self.project_root
         if directory not in self._texts:
-            self._texts[directory] = _read_text(directory / "AGENTS.md", self.project_root)
+            self._texts[directory] = self._destination_text(directory)
         compiled = self._texts[directory]
         carries = (
             compiled is not None

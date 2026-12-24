@@ -54,7 +54,7 @@
     {
       "id": "neutral-hook-contract",
       "decision": "Neutral hook source grammar, per-target native shape, shared-config APM-owned drift projection, ownership-sidecar comparison, and local-bundle hook ownership markers",
-      "owner": "hook_contract.py (HOOK_COMMAND_KEYS, parse_hook_source, _entries_to_ir), per-target renderers, hook_ownership.py (project_apm_owned_hook_entries, canonicalize_hook_sidecar, local_bundle_hook_source_marker); which entries of a merged config two install scopes share belong to the other scope is integration/hook_shared_scope.py (other_scope_owner, #5595); local bundle hooks register through HookIntegrator via install/local_bundle_hooks.py; Copilot hook file names come from integration/copilot_hook_paths.py (copilot_hook_target); whether an install or update merge adopts an exact unrecorded twin (R135) is integration/hook_merge_keeps.py (name_merge_kept_entries; an edited entry a merge keeps, merge_edited_keeps), which names what it keeps only through hook_ownership.unrecorded_entry_notices; whose retirement candidate an unmarked entry is when another owner's record in its slot runs its deployed script is integration/hook_candidate_scope.py (runs_another_owners_script, R179); which owners' identical records each prove an entry is integration/hook_live_owners.py (live_hook_owners, proving_owners, R163b); whether a hook writer reaches its target root, for the writers and the user-scope plan alike, is integration/hook_root_rule.py (hook_writer_reaches, #5488)",
+      "owner": "hook_contract.py (HOOK_COMMAND_KEYS, parse_hook_source, _entries_to_ir), per-target renderers, hook_ownership.py (project_apm_owned_hook_entries, canonicalize_hook_sidecar, local_bundle_hook_source_marker); which entries of a merged config two install scopes share belong to the other scope is integration/hook_shared_scope.py (other_scope_owner, #5595); local bundle hooks register through HookIntegrator via install/local_bundle_hooks.py; Copilot hook file names come from integration/copilot_hook_paths.py (copilot_hook_target); whether an install or update merge adopts an exact unrecorded twin (R135) is integration/hook_merge_keeps.py (name_merge_kept_entries; an edited entry a merge keeps, merge_edited_keeps), which names what it keeps only through hook_ownership.unrecorded_entry_notices; whose retirement candidate an unmarked entry is when another owner's record in its slot runs its deployed script is integration/hook_candidate_scope.py (runs_another_owners_script, R179); which owners' identical records each prove an entry is integration/hook_live_owners.py (live_hook_owners, proving_owners, R163b); whether a hook writer reaches its target root, for the writers and the user-scope plan alike, is integration/hook_root_rule.py (hook_writer_reaches, #5488); which entries of a dropped user-scope config this APM_HOME holds no write receipt for are removed or named is integration/hook_unrecorded_retire.py (retire_unrecorded)",
       "selectors": [
         "src/apm_cli/hook_contract.py",
         "src/apm_cli/integration/hook_ir.py",
@@ -74,10 +74,12 @@
         "src/apm_cli/integration/hook_live_owners.py",
         "src/apm_cli/integration/hook_reserved_container.py",
         "src/apm_cli/integration/hook_source_cleanup.py",
+        "src/apm_cli/integration/hook_unrecorded_retire.py",
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/integration/hook_root_rule.py",
-        "src/apm_cli/install/local_bundle_hooks.py"
+        "src/apm_cli/install/local_bundle_hooks.py",
+        "src/apm_cli/install/local_bundle_relocated_preview.py"
       ],
       "guards": [
         "contracts-tooling-hook-target-regular-read",
@@ -121,16 +123,19 @@
     },
     {
       "id": "mcp-env-prompt",
-      "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset",
-      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict)",
+      "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset; whether a trust prompt may run: only with terminals on stdin and stdout and neither CI nor APM_NON_INTERACTIVE set",
+      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal, trust_prompt_allowed); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict), install/trust_question.py (asks_trust) and security/executables.py (_is_interactive) return trust_prompt_allowed",
       "selectors": ["src/apm_cli/utils/env_prompt.py"],
       "guards": ["hooks-integrations-mcp-env-prompt-owner"]
     },
     {
       "id": "mcp-env-reference",
-      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, and a dependency value that starts with a prefix a harness executes",
-      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, RuntimeEnvSubstitution)",
-      "selectors": ["src/apm_cli/mcp_env_reference.py"],
+      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, a dependency value that starts with a prefix a harness executes, and an apm.yml <VAR> placeholder removed in v1.0.0 (#6297: refused in the project manifest before any write, held back for a dependency)",
+      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, RuntimeEnvSubstitution); MCPDependency.removed_placeholders detects <VAR>, install/removed_placeholders.py refuses a project manifest's and integration/mcp_config_view.py holds a dependency's back (every install path: the fast path declines to it), except declarations the package's own plugin files produce (deps/plugin_parser.py plugin_mcp_declarations)",
+      "selectors": [
+        "src/apm_cli/mcp_env_reference.py",
+        "src/apm_cli/install/removed_placeholders.py"
+      ],
       "guards": ["hooks-integrations-mcp-env-reference-owner"]
     },
     {
@@ -219,7 +224,7 @@
     },
     {
       "id": "claude-config-root-hook-containment",
-      "decision": "User-scope Claude hook bundle containment: an absolute CLAUDE_CONFIG_DIR outside HOME (never the filesystem root or an ancestor of HOME) is the containment root for deployed hook scripts; every other target keeps the deploy root (#4772)",
+      "decision": "User-scope hook bundle containment: for every target with a user-root variable that deploys hooks at user scope (derived from USER_ROOT_VARIABLES and the target registry: Claude, Codex, Copilot), an absolute value outside HOME (never the filesystem root or an ancestor of HOME) is the containment root for deployed hook scripts; every other target keeps the deploy root (#4772, #7229, #7267)",
       "owner": "integration/hook_bundle.py (hook_containment_root, consumed by copy_deployed_hook_bundle)",
       "selectors": ["src/apm_cli/integration/hook_bundle.py"],
       "guards": ["hooks-integrations-hook-containment-root"]

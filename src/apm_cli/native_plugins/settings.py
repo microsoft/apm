@@ -74,6 +74,9 @@ class SettingsChange:
     diagnostics: list[str] = field(default_factory=list)
     flipped: list[tuple[str, bool]] = field(default_factory=list)
     """``(key, new value)`` for an existing enable value APM changed (a managed key)."""
+    off: list[str] = field(default_factory=list)
+    """Declared plugins the file keeps ``false``: the user's choice stands, so the
+    harness will not load them after a reload (#7204)."""
 
     @property
     def changed(self) -> bool:
@@ -150,6 +153,8 @@ def apply_declaration(
                 change.flipped.append((key, True))
             enabled[key] = True
             change.added.append(f"{ENABLED_KEY}.{key}")
+        elif enabled[key] is False:
+            change.off.append(plugin)
     for plugin in sorted(declaration.suppressed - declaration.plugins):
         key = declaration.plugin_key(plugin)
         if key not in enabled or (plugin in managed and enabled[key] is True):
@@ -183,6 +188,17 @@ def apply_declaration(
 def settings_target(path: Path) -> Path:
     """The file a settings write lands in: a symlinked document is written through."""
     return path.resolve() if path.is_symlink() else path
+
+
+def declares_marketplace(path: Path, name: str) -> bool:
+    """Whether the settings document at *path* names marketplace *name*: its source or
+    an enable key under it."""
+    document = read_settings(settings_target(path))
+    marketplaces = document.get(MARKETPLACES_KEY)
+    enabled = document.get(ENABLED_KEY)
+    return (isinstance(marketplaces, dict) and name in marketplaces) or (
+        isinstance(enabled, dict) and any(str(key).endswith(f"@{name}") for key in enabled)
+    )
 
 
 def preview_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsChange:

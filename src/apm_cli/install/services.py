@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundary
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
+from apm_cli.core.scope import links_for_install_scope
 
 from . import deployed_paths as _paths
 from .deployed_paths import bundle_entry_within, log_package_tail, team_paths
@@ -36,6 +37,7 @@ from .local_bundle_paths import bundle_rule_format_id as _bundle_rule_format
 from .local_bundle_paths import bundle_slug_validation_error as _bundle_slug_error
 from .local_bundle_paths import deployable_bundle_pack_files as _deployable_pack_files
 from .local_bundle_paths import known_bundle_deploy_prefixes as _known_bundle_prefixes
+from .local_bundle_paths import report_bundle_skip as _report_skip
 from .local_bundle_paths import superseded_bundle_renderings as _superseded_renderings
 from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_prefixes
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
@@ -156,6 +158,7 @@ def _check_native_claude_transition(
         )
 
 
+@links_for_install_scope
 def integrate_package_primitives(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,
@@ -273,10 +276,11 @@ def integrate_package_primitives(  # noqa: PLR0913
     allowed_dep_targets = set(target_selection.consumer_allowed_targets)
     dep_targets_active = target_selection.consumer_restriction_active
 
+    held = getattr(deployment_plan.claude_native, "held", False)  # keeps every file (#6825)
     reconcile_package_targets = announced_reconcile(integrators.hook, logger, package_name, scope)
 
     def _reconcile_excluded_targets() -> None:
-        if target_selection.excluded_targets and callable(reconcile_package_targets):
+        if target_selection.excluded_targets and callable(reconcile_package_targets) and not held:
             reconcile_stats = reconcile_package_targets(
                 package_info,
                 project_root,
@@ -424,10 +428,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             package_name,
             " --global" if scope is InstallScope.USER else "",
         )
-        if not projection_targets:
-            from apm_cli.claude_plugins.admission import queue_native_claude
+        from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
 
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics)
+        if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
+            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
             return result
 
     if codex_native is not None:
@@ -944,6 +948,9 @@ def integrate_local_bundle(
     # link-resolution logic with the dependency-resolver pipeline.
     # TODO(#1098-v0.13): unify with integrate_package_primitives if/when
     # the bundle format grows primitive-typed transforms.
+    from .local_bundle_hooks import decide_hook_folders  # before any write (#7229)
+
+    decide_hook_folders(pack_files, targets, project_root, str(slug), _hooks_approved_bundle)
     for target in targets:
         _allowed_deploy_prefixes = _target_bundle_prefixes(target)
         # Resolve deploy root for this target.  Cowork targets can return
@@ -1016,11 +1023,7 @@ def integrate_local_bundle(
                     canvas_approved=_canvas_ok,
                     source=src,
                 ):
-                    if diagnostics is not None:
-                        diagnostics.warn(message=_skip_warning, package=str(slug))
-                    elif logger is not None:
-                        logger.warning(_skip_warning)
-                    skipped += 1
+                    skipped += _report_skip(_skip_warning, src, diagnostics, logger, str(slug))
                 continue
             _first_seg = _deploy_rel.split("/", 1)[0] if "/" in _deploy_rel else ""
             _staged = _first_seg == "instructions" and "instructions" not in target.primitives

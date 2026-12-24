@@ -241,6 +241,13 @@ def _reset_console() -> None:
         _console_stderr = False
 
 
+def _mask_resolved(text: Any) -> Any:
+    """*text* through the output sink owner: resolved credential values masked (#6768)."""
+    from apm_cli.utils.credential_rendering import mask_resolved_values
+
+    return mask_resolved_values(text)
+
+
 def emit_intentional_stdout(text: str) -> None:
     """Write *text* and a newline (LF) to the process's current stdout (fd 1).
 
@@ -258,6 +265,15 @@ def emit_intentional_stdout(text: str) -> None:
     data = (text + "\n").encode("utf-8")
     while data:
         data = data[os.write(1, data) :]
+
+
+def write_aborted() -> None:
+    """End an interrupt the way click ends one: a newline, then "Aborted!" (#7235).
+
+    Plain bytes on stderr, for an interrupt that arrives before click runs.
+    """
+    sys.stderr.write("\nAborted!\n")
+    sys.stderr.flush()
 
 
 def _rich_echo(
@@ -282,6 +298,7 @@ def _rich_echo(
     if symbol and symbol in STATUS_SYMBOLS:
         symbol_char = STATUS_SYMBOLS[symbol]
         message = f"{symbol_char} {message}"
+    message = _mask_resolved(message)
 
     err = err or color == "red" or symbol == "error"
     # A hard-wrapped URL is split into lines that no longer open (#3994).
@@ -370,6 +387,7 @@ def _rich_info(
 
 def _rich_panel(content: str, title: str = None, style: str = "cyan"):  # noqa: RUF013
     """Display content in a Rich panel with fallback."""
+    content = _mask_resolved(content)
     console = _get_console()
     if console and Panel:
         try:

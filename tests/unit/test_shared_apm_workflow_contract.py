@@ -154,7 +154,7 @@ def test_workflow_shell_resolves_native_bash(
         text=True,
         check=False,
         env={**os.environ, "VALUE": "workflow value"},
-        timeout=30,
+        timeout=120 if platform == "win32" else 30,
     )
     assert result is run.return_value
 

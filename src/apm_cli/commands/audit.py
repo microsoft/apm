@@ -18,7 +18,7 @@ from pathlib import Path
 
 import click
 
-from apm_cli.core.scope import manifest_file
+from apm_cli.core.scope import is_user_workspace, manifest_file
 
 from ..core.command_logger import CommandLogger
 from ..core.deployment_ledger import (
@@ -614,9 +614,10 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
         raise refusal_exit(error) from error
     import json as _json
 
-    from ..policy.models import CheckResult, CIAuditResult
+    from ..policy.models import CheckResult, CIAuditResult, NotRun
 
     ci_result = CIAuditResult(
+        not_run=[NotRun.stop("lockfile-fields-certifiable", needs_lockfile=True)],
         checks=[
             CheckResult(
                 name="lockfile-fields-certifiable",
@@ -624,7 +625,7 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
                 message=str(error).split("\n", 1)[0],
                 details=list(unknown),
             )
-        ]
+        ],
     )
     payload = ci_result.to_sarif() if report_format == "sarif" else ci_result.to_json()
     _write_ci_report(cfg, _json.dumps(payload, indent=2))
@@ -705,10 +706,14 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
     """Render CI check results as a Rich table (text format)."""
 
     console = _get_console()
+    for gap in ci_result.not_run:  # the report's own unrun parts (#7358)
+        _rich_info(printable_ascii_text(gap.line("audit")), symbol="info")
     for check in ci_result.checks:
         _render_coverage(check.coverage, CommandLogger("audit"))
         for note in check.notes:
             _rich_info(printable_ascii_text(note), symbol="info")
+        for gap in check.not_run:  # never claimed as checked (#7358)
+            _rich_info(printable_ascii_text(gap.line(check.name)), symbol="info")
 
     if console:
         try:
@@ -749,12 +754,14 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
                         bold=True,
                     )
                     # Details follow their header's stream (failed checks: stderr).
+                    # A multi-line detail keeps its lines, as install prints them.
                     for detail in check.details:
-                        _rich_echo(
-                            f"    - {printable_ascii_text(detail)}",
-                            color="dim",
-                            err=not check.warned,
-                        )
+                        for index, line in enumerate(str(detail).splitlines() or [""]):
+                            _rich_echo(
+                                f"    {'- ' if index == 0 else ''}{printable_ascii_text(line)}",
+                                color="dim",
+                                err=not check.warned,
+                            )
                     if check.next_step and not check.passed:
                         _rich_echo(f"    {printable_ascii_text(check.next_step)}", err=True)
 
@@ -1147,6 +1154,7 @@ def _audit_ci_gate(
                 policy_source=fetch_result.source,
                 audit=True,
             )
+            ci_result.not_run.extend(policy_result.not_run)  # the stops it made (#7358)
             if policy_obj.enforcement == "block":
                 ci_result.checks.extend(policy_result.checks)
             else:
@@ -1165,6 +1173,7 @@ def _audit_ci_gate(
                             warned=not check.passed,
                             notes=check.notes,
                             rule_hits=check.rule_hits,
+                            not_run=check.not_run,
                         )
                     )
 
@@ -1202,7 +1211,9 @@ def _audit_ci_gate(
                         policy_fetch=replay_fetch,
                     )
                     _echo_replay_summary(cfg.verbose)
-                drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)
+                drift_findings = stale_renders.add_checks(
+                    ci_result, drift_check, drift_findings, is_user_workspace(cfg.project_root)
+                )
     elif no_drift and cfg.output_format == "text":
         # In structured output (json/sarif), --no-drift is implicit from
         # the absence of the drift check entry; no need to pollute output.
@@ -1212,7 +1223,15 @@ def _audit_ci_gate(
             err=True,
         )
 
-    _add_generated_marking_check(ci_result, cfg.project_root)
+    from .audit_ci_checks import add_ci_report_checks
+
+    enforced = fetch_result.policy if fetch_result is not None and fetch_result.found else None
+    add_ci_report_checks(
+        ci_result,
+        cfg.project_root,
+        agents_md=not fail_fast or ci_result.passed,
+        policy=enforced,
+    )
 
     effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
@@ -1610,7 +1629,9 @@ def _audit_content_scan(
                     cache_only=True,
                     verbose=cfg.verbose,
                 )
-                drift_findings = stale_renders.warn_stale_files(drift_findings)
+                drift_findings = stale_renders.warn_stale_files(
+                    drift_findings, is_user_workspace(project_root)
+                )
                 drift_failed = not drift_check.passed
                 # Bare `apm audit` is advisory: drift_failed does not gate
                 # the exit code (that lives in --ci). But silence on a
@@ -1752,37 +1773,6 @@ def _audit_content_scan(
 
 
 # -- Command --------------------------------------------------------
-
-
-def _add_generated_marking_check(ci_result: "CIAuditResult", project_root: Path) -> None:
-    """The --ci report's one advisory check for .gitattributes block drift (#3207 GA14)."""
-    from ..core.scope import is_user_workspace
-    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
-    from ..policy.models import CheckResult
-
-    reason = None if is_user_workspace(project_root) else marking_drift(project_root)
-    if reason:
-        ci_result.checks.append(
-            CheckResult(
-                name=GENERATED_MARKING_CHECK,
-                passed=True,
-                warned=True,
-                advisory=True,
-                message=reason,
-            )
-        )
-
-
-def _warn_generated_marking_drift(project_root: Path) -> None:
-    """One WARN-level check (#3207 GA14): the .gitattributes block vs the lock.
-
-    Warn only: it never changes the exit code, and stderr keeps --ci reports clean.
-    """
-    from ..install.helpers.gitattributes import GENERATED_MARKING_CHECK, marking_drift
-
-    reason = marking_drift(project_root)
-    if reason:
-        _rich_warning(f"{GENERATED_MARKING_CHECK}: {reason}", symbol="warning", err=True)
 
 
 @click.command(
@@ -1986,7 +1976,12 @@ def audit(  # noqa: PLR0913 -- Click handler
     from ..integration.targets import user_scope_link_policy
 
     # A user-scope audit reads through the links -g writes through, as -g does (#5578).
-    ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
+    user_scope = is_user_workspace(project_root)
+    ctx.with_resource(user_scope_link_policy(user_scope))
+    from ..core.remediation import bind_remedy_scope
+
+    # Audited from APM_HOME, every remedy names its -g form (#7471, #7555).
+    bind_remedy_scope(user_scope=user_scope)
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).
@@ -2044,7 +2039,9 @@ def audit(  # noqa: PLR0913 -- Click handler
             )
 
         _warn_claude_marketplace_policy(project_root)
-        with _json_error_envelope(output_format):
+        from ..policy.explicit_source import replacing_policy_scope
+
+        with _json_error_envelope(output_format), replacing_policy_scope(policy_source):
             _audit_ci_gate(
                 cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
             )
@@ -2075,7 +2072,9 @@ def audit(  # noqa: PLR0913 -- Click handler
         if not file_path:
             _reject_invalid_manifest(project_root, logger)
             if not strip and not is_user_workspace(project_root):
-                _warn_generated_marking_drift(project_root)
+                from .audit_ci_checks import warn_generated_marking_drift
+
+                warn_generated_marking_drift(project_root)
             _warn_claude_marketplace_policy(project_root)
             _report_shared_marketplace(project_root)
         _audit_content_scan(

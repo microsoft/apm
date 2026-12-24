@@ -422,7 +422,9 @@ def test_a_user_scope_edit_refuses_beside_an_empty_home_lock(
     assert result.returncode == 1, text
     assert text.count("Cannot remove a hook entry") == 1, text
     assert "APM cannot prove it wrote it" in text, text
-    assert "it runs nothing" not in text, text  # never the S27 user-entry notice
+    assert "APM has no record of writing this entry" not in text, (
+        text
+    )  # never the S27 user-entry notice
     assert {path: path.read_bytes() if path.exists() else None for path in watched} == before
     assert {rel: (home / rel).read_bytes() for rel in scripts} == script_bytes
     assert _script_rows(config_root / "apm.lock.yaml", scripts) == rows  # A11

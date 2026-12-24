@@ -1,0 +1,17 @@
+{
+  "issue": 7356,
+  "pr": 7364,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <local bundle> whose MCP servers carry the ***REDACTED*** placeholder apm pack 1.0.0 wrote, with a later runtime's MCP write failing (rc 1), left the earlier runtime's config holding the placeholder without the warning that names it: the warning ran only after every write succeeded. It now runs in a finally in install/local_bundle_handler._wire_legacy_bundle_mcp_servers over the servers the write journal recorded, so a partially written install names each written placeholder server exactly once; the success path and #7335 (unwritten or unchanged servers are not named) are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_pack_pure_reference_lifecycle.py::test_the_sentinel_warning_names_a_written_server_when_a_later_write_fails"
+  ],
+  "why_missed": "The #7314 and #7335 cells covered a successful install (warn once, skip unwritten and unchanged servers); no cell failed a later MCP write after an earlier one had deployed the placeholder (law: nothing is skipped silently, the reported outcome matches the state).",
+  "negative_control": "On the T3 top 96d5240d (the warning after the writes, outside any finally) with this PR's test file, the cell fails at assert output.count(_WARNING) == 1 (assert 0 == 1): rc 1, .mcp.json holds srv-red's placeholder, and no warning names it. Moving the scan back out of the finally is that same code. The success-path and #7335 cells in the module pass on both."
+}

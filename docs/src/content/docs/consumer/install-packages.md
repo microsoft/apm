@@ -17,8 +17,8 @@ apm install microsoft/apm-sample-package#v1.0.0
 APM adds the entry to `apm.yml`, downloads the package and its dependencies
 into `apm_modules/`, and writes files where each harness (the agent tool that
 reads them) looks: `.github/` for GitHub Copilot, `.claude/` for Claude Code.
-It records the commit and file hashes in `apm.lock.yaml`. A failed install
-restores `apm.yml`.
+It records the commit and file hashes in `apm.lock.yaml`. A failed or killed
+install leaves `apm.yml` unchanged.
 
 You can also edit the manifest and run a bare `apm install`:
 
@@ -134,6 +134,14 @@ APM picks one transport per dependency and does not silently switch:
 | `https://...` or `http://...` | The scheme you wrote |
 | Shorthand with `--ssh`, `APM_GIT_PROTOCOL=ssh` or `apm config set prefer-ssh true` | SSH |
 | Any other shorthand | HTTPS |
+
+An Azure DevOps Services shorthand (`dev.azure.com/<org>/<project>/_git/<repo>`)
+selected for SSH connects to `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>`.
+
+The three SSH spellings behave the same. Under SSH, APM checks that the
+repository exists over SSH (a private github.com repository installs with an
+SSH key and no token), and the `--update` access check of a non-GitHub host
+runs over SSH too.
 
 Same-host git `insteadOf` rewrites still apply; rewrites that add
 credentials, downgrade to `http://` or change host are refused. Use

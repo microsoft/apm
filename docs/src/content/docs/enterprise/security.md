@@ -44,7 +44,7 @@ APM checks in two layers:
 | Verify | A download that differs from `content_hash` aborts the install; `--frozen` refuses a lockfile out of sync with `apm.yml` and deployed files that differ from their hashes | Verify signatures (no Sigstore, in-toto, SLSA or GPG) | `apm install --frozen` |
 | Scan | Hidden Unicode (36 character ranges, plus mid-file BOMs) at install, compile, pack and audit; critical findings block deployment | Detect malware, visible prompt injection or misleading text | `apm audit` |
 | Approve | Once the executables gate is on, hooks, MCP servers, LSP servers, `bin/` and canvas from dependencies are parked until approved | Sandbox approved code, or cover code a hook downloads at run time | `apm approve` |
-| Govern | Org policy allows or denies sources, MCP servers, transports and harnesses; inheritance tightens, never loosens; enforced at install and in `apm audit --ci` | Block anything under the default `warn`; govern user-scope (`-g`) installs | `apm audit --ci --policy org` |
+| Govern | Org policy allows or denies sources, MCP servers, transports and harnesses; inheritance tightens, never loosens; enforced at install and in `apm audit --ci` | Block anything under the default `warn`; govern user-scope (`-g`) installs unless `apm config set policy-source` or a machine policy selects one | `apm audit --ci --policy org` |
 | Detect drift | Replays the lockfile in a scratch folder and diffs the working tree | Watch files between runs; judge files APM did not write | `apm audit` |
 | Inventory | CycloneDX 1.5 or SPDX 2.3 from the lockfile; `apm find` traces a file to its package | Attest anything: it is an inventory, not an attestation | `apm lock export` |
 
@@ -99,7 +99,9 @@ risk that remains.
   and with which permissions; configure it there.
 - **Project installs, unless you opt user scope in.** Org policy is discovered from the repository's git remote, so
   when the `policy-source` key is unset, user-scope installs (`apm install -g`) are not governed by it. See
-  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs).
+  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs). A
+  [machine policy](../apm-policy/#set-a-machine-policy-as-an-administrator) still applies
+  there, with no opt-in.
 :::
 
 ## HTTPS transport trust

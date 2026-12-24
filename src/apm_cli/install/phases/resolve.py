@@ -22,6 +22,7 @@ from apm_cli.install.helpers.ref_reuse import (
 from apm_cli.install.helpers.ref_seed import seed_ref_resolver_from_lockfile
 from apm_cli.install.pipeline_entry import record_preview_resolution
 from apm_cli.install.presentation.resolution import report_resolved_dependencies
+from apm_cli.install.registry_wiring import replay_registry_selection
 from apm_cli.install.repository_access import not_found_next_step
 from apm_cli.install.source_helpers import (
     download_registry_package,
@@ -399,7 +400,11 @@ def _resolve_dependencies(
     )
     from apm_cli.install.local_plugin_image import record_resolved_local_plugin as record_image
     from apm_cli.install.package_selection import selected_dependency_keys
-    from apm_cli.install.phases.local_content import copy_local_dependency, keeps_local_image
+    from apm_cli.install.phases.local_content import (
+        copy_local_dependency,
+        keeps_local_image,
+        record_fetched_selector,
+    )
 
     # 3b. Dedicated registry resolver (design §3.1, §8)
     # Built when:
@@ -458,6 +463,7 @@ def _resolve_dependencies(
     from apm_cli.drift import (
         build_download_ref,
         detect_ref_change,
+        locked_dependency,
         should_force_ref_recheck,
     )
     from apm_cli.install.phases.policy_gate import PolicyGuardedResolver, _prefetch_policy_refusal
@@ -474,11 +480,8 @@ def _resolve_dependencies(
             modules_dir: Target apm_modules directory.
             parent_chain: Human-readable breadcrumb (e.g. "root > mid")
                 showing which dependency path led to this transitive dep.
-            parent_pkg: APMPackage that declared *dep_ref*, or None for direct
-                deps from the root project. For local deps we use its
-                ``source_path`` as the anchor for relative paths so a
-                transitive ``../sibling`` resolves against the declaring
-                package's directory rather than the root consumer (#857).
+            parent_pkg: APMPackage that declared *dep_ref* (None for a direct dep); a local
+                dep's ``../sibling`` resolves against its ``source_path``, not the root (#857).
         """
         if refuse_before_fetch(dep_ref):
             return None
@@ -494,20 +497,18 @@ def _resolve_dependencies(
             )
             # Cache reuse stays behind the canonical ref-drift owner.
             if install_path.exists():
-                _locked_for_recheck = (
-                    existing_lockfile.get_dependency(dep_ref.get_unique_key())
-                    if existing_lockfile
-                    else None
-                )
+                _locked_for_recheck = locked_dependency(existing_lockfile, dep_ref)
                 if not should_force_ref_recheck(
                     dep_ref,
                     _locked_for_recheck,
                     update_refs=update_refs or reselected(ctx, dep_ref),
                     package_path=install_path,
                     update_keys=update_keys,
+                    lockfile=existing_lockfile,
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
             replacement_path = staging_session.prepare_replacement(install_path)
+            record_fetched_selector(ctx, dep_ref, install_path)
             # Emit progress only after the cache fast path decides to fetch.
             if logger:
                 with callback_lock:
@@ -560,12 +561,8 @@ def _resolve_dependencies(
                     from apm_cli.drift import detect_ref_change as _detect_ref_change
 
                     if not _detect_ref_change(dep_ref, _locked_reg, update_refs=False):
-                        registry_resolver.download_from_lockfile(
-                            dep_ref,
-                            replacement_path,
-                            resolved_url=_locked_reg.resolved_url,
-                            resolved_hash=_locked_reg.resolved_hash,
-                            version=_locked_reg.version,
+                        replay_registry_selection(
+                            ctx, registry_resolver, dep_ref, replacement_path, _locked_reg
                         )
                         with callback_lock:
                             pending_callback_downloads[replacement_path] = (
@@ -836,7 +833,7 @@ def _resolve_dependencies(
         downloader,
         update_refs=update_refs,
         failed_keys=callback_failures | refuse_before_fetch.refused_keys(deps_to_install),
-        update_keys=update_keys,
+        update_keys=getattr(resolver, "_update_keys", update_keys),  # settled pass (a restart)
         existing_lockfile=existing_lockfile,
         semver_resolutions=ctx.git_semver_resolutions,
     )

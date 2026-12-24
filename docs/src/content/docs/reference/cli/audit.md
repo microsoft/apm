@@ -30,6 +30,9 @@ own `~/.apm` content needs no `apm_modules/`, so `apm audit --ci` passes after
 not enable cold replay for global installations.
 Scratch replay preserves each scope's installed-source layout so relative
 links, including Kiro prompt links, compare against their deployed equivalents.
+Replay deploys a package's `bin/` files when the lockfile records them (an
+`apm install --trust-bin` run), so they are compared with the package source,
+not reported as orphaned; org policy that denies them still fails the audit.
 
 Both modes also enforce the lockfile's canonical deployment ownership; see
 [Deployment-owner integrity](#deployment-owner-integrity).
@@ -172,6 +175,19 @@ and also carries `"warned": true`; `summary.warned` counts those checks (0 on
 a clean run). SARIF reports each one as a result at level `warning`, with the
 same rule ID and artifact it uses when it fails; the verdict and exit code do
 not change.
+A check never claims what it did not examine: such a part is listed in CI JSON
+under the check's `not_run` (`subject`, `reason`), counted in `summary.not_run`,
+and makes the top-level `complete` false (so does incomplete primitive coverage,
+which SARIF reports as `executionSuccessful: false`); text prints one
+`<check>: not run -- <subject>: <reason>` line and SARIF one `note`-level
+`toolExecutionNotifications` entry on the invocation (never a result, so no
+alert). `passed` and the exit code keep their meaning. For example,
+`config-consistency` reports the deployed MCP config files as not run.
+`complete` is false when any part went unexamined: a check's not-run part (the
+deployed MCP config files; a drift replay skipped for a cold install cache; a
+comparison whose install replay failed), the checks a stop left unrun (after a
+failure under the default fail-fast, listed in the report-level `not_run`; or
+after a lockfile the rest needs was refused), or incomplete primitive coverage.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -442,7 +458,7 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 
 ### CI checks (`--ci`)
 
-`--ci` runs the baseline lockfile consistency checks defined in `src/apm_cli/policy/ci_checks.py`: lockfile presence, canonical deployment-owner integrity (`deployment-ledger-owners`), legacy hash mirror agreement with the `deployments` ledger (`lockfile-mirror-consistent`), ref consistency, deployed-files presence, no orphaned packages, skill-subset consistency, MCP config consistency, content integrity, and an advisory `includes` consent check. A lockfile is required when `apm.yml` declares APM or MCP dependencies. For an MCP-only project, normal [`apm install`](../install/#behavior) creates or repairs the resolved MCP lock state; frozen install fails without writing when that state is missing or stale. Content integrity scans hidden Unicode across the whole-project deployed-file scope and checks SHA-256 drift only where the lockfile provides a baseline. Drift replay runs alongside and contributes to the exit code unless `--no-drift` is set; `--no-drift` never disables hidden-Unicode scanning. On a cold cache, CI mode self-hydrates a scratch install from the lockfile pins instead of reporting a green skip, so setup-only CI can still catch stale committed deployed files without rewriting the checkout. Audit also reports `unrecorded` drift when replay produces governed files that no lockfile entry claims. Missing gitignored deployed outputs do not fail `deployed-files-present`; audit-only CI can pass without them, but lacks deployed-byte integrity and drift coverage when no outputs are committed. Use full-install CI when those outputs need to be materialized. With policy discovery active, declared policy rules are evaluated against the resolved manifest. See [Baseline CI checks](../../baseline-checks/) for the full reference.
+`--ci` runs the baseline lockfile consistency checks defined in `src/apm_cli/policy/ci_checks.py`: removed `<VAR>` MCP placeholders in `apm.yml` (the same refusal as `apm install`), lockfile presence, canonical deployment-owner integrity (`deployment-ledger-owners`), legacy hash mirror agreement with the `deployments` ledger (`lockfile-mirror-consistent`), ref consistency, every dependency's deployed files and skill folders recorded (`lockfile-records-deployments`, listed only when it fails), deployed-files presence, no orphaned packages, skill-subset consistency, MCP config consistency, content integrity, and an advisory `includes` consent check. A lockfile is required when `apm.yml` declares APM or MCP dependencies. For an MCP-only project, normal [`apm install`](../install/#behavior) creates or repairs the resolved MCP lock state; frozen install fails without writing when that state is missing or stale. Content integrity scans hidden Unicode across the whole-project deployed-file scope and checks SHA-256 drift only where the lockfile provides a baseline. Drift replay runs alongside and contributes to the exit code unless `--no-drift` is set; `--no-drift` never disables hidden-Unicode scanning. On a cold cache, CI mode self-hydrates a scratch install from the lockfile pins instead of reporting a green skip, so setup-only CI can still catch stale committed deployed files without rewriting the checkout. Audit also reports `unrecorded` drift when replay produces governed files that no lockfile entry claims. Missing gitignored deployed outputs do not fail `deployed-files-present`; audit-only CI can pass without them, but lacks deployed-byte integrity and drift coverage when no outputs are committed. Use full-install CI when those outputs need to be materialized. With policy discovery active, declared policy rules are evaluated against the resolved manifest. See [Baseline CI checks](../../baseline-checks/) for the full reference.
 
 ### Mutual exclusions
 
@@ -468,7 +484,8 @@ line in text mode, a `"warned": true` check in `--ci` JSON and a
 | Code | Meaning |
 |---|---|
 | `0` | All checks passed. Warned checks, such as `stale-render`, do not fail the gate. |
-| `1` | One or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
+| `1` | An interrupted install is not settled yet (the message names the one command that finishes it), one or more checks failed (including deployment-owner integrity, drift, hash drift, or policy violations), an explicit `--policy` source could not be loaded, a required org policy (`policy.fetch_failure_default: block`) could not be resolved, `apm.lock.yaml` is in an unsupported lockfile format, or a newer APM wrote fields to `apm.lock.yaml` that this APM does not know (the message names them). Also an unexpected error; with `--format json` it prints the JSON error document below. |
+| `2` | Usage error, such as `--policy` with `--no-policy`, `--ci` with `--strip`, or `--no-policy` while `APM_POLICY_SOURCE` selects the source. |
 
 **Lockfile written by a newer APM.** Plain `apm audit` warns once and evaluates. `apm audit --ci` exits 1 when the newer APM wrote fields this APM does not know, and names them: an older APM cannot certify data it does not understand. Upgrade APM in CI; see [Compatibility](../../compatibility/).
 

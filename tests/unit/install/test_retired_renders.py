@@ -35,6 +35,10 @@ _SAMPLES = {
         },
         "event_map": {"PreToolUse": "preToolUse", "SessionStart": "sessionStart"},
     },
+    ("*", "skills"): {
+        "rendered": "Read [the guide](../../../.apm/m/docs/guide.md) and [notes](n.md#top).\n",
+        "links": {"../../../.apm/m/docs/guide.md": "../../../../real/.apm/m/docs/guide.md"},
+    },
 }
 
 # Released entries, in table order: (id, target, primitive, retired_in, retired_by, digest).
@@ -46,6 +50,14 @@ _RELEASED = (
         "0.41.0",
         "#6162",
         "d671f3b1ddfd4ce3e61bfdce37dac49696b048276307b0f67fe3aefe48608629",
+    ),
+    (
+        "pre-7410-link-spelling",
+        "*",
+        "skills",
+        "1.0.1",
+        "#7410",
+        "0ce27210cbf57dced6570c4b0b7658f53361ec909610fe216e88d8e110e66a45",
     ),
 )
 
@@ -250,3 +262,86 @@ def test_any_owning_render_can_prove_a_retired_file(tmp_path) -> None:
             retired_renders._CAPTURES.pop(str(root), None)
 
     assert owned is True
+
+
+def _external_copilot_world(tmp_path, deployed: bytes):
+    """User scope with COPILOT_HOME outside HOME: one replayed, locked Copilot hook (#6449)."""
+    from apm_cli.install.audit_target_roots import external_replay_root
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    scratch, home = (tmp_path / "scratch").resolve(), (tmp_path / "home").resolve()
+    copilot_home = (tmp_path / "profiles" / "copilot-home").resolve()
+    target = replace(KNOWN_TARGETS["copilot"], resolved_deploy_root=copilot_home)
+    rel = "hooks/kit-events.json"
+    live = copilot_home / rel
+    live.parent.mkdir(parents=True)
+    live.write_bytes(deployed)
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: target-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: user\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(live.read_bytes()).hexdigest()}\n"
+    )
+    replay_root = external_replay_root(scratch, target)
+    retired_renders.begin_capture(scratch)
+    retired_renders.note_render_inputs(
+        "copilot", "hooks", replay_root / rel, **_SAMPLES[("copilot", "hooks")]
+    )
+    return scratch, home, lock, target, live
+
+
+@pytest.mark.parametrize(
+    ("edit", "kind"), [(b"", "stale"), (b" ", "modified")], ids=["untouched", "edited"]
+)
+def test_an_external_copilot_home_retired_render_is_stale_only_when_untouched(
+    tmp_path, edit, kind
+) -> None:
+    """The finding names the absolute live path; the capture sits under the replay root (#6449)."""
+    from apm_cli.install.drift import DriftFinding
+
+    retired = RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]).encode()
+    scratch, home, lock, target, live = _external_copilot_world(tmp_path, retired + edit)
+    finding = DriftFinding(path=str(live), kind="modified", inline_diff="diff")
+
+    try:
+        marked = retired_renders.mark_stale([finding], scratch, home, lock, [target])
+    finally:
+        retired_renders._CAPTURES.pop(str(scratch), None)
+
+    assert [(f.path, f.kind) for f in marked] == [(str(live), kind)]
+
+
+@pytest.mark.parametrize("text", ["# No link here.\n", "Read [the guide](../guide.md).\n"])
+def test_a_frozen_user_scope_markdown_write_hashes_nothing_more(
+    tmp_path, monkeypatch, text
+) -> None:
+    """#7410 cost: under a frozen user-scope install, writing a Markdown file the lock
+    records with the same bytes costs no hash beyond the writer's own, with or without
+    links, and writes it as before."""
+    import hashlib
+
+    from apm_cli.integration import write_seam
+
+    home, apm_home = tmp_path / "home", tmp_path / "home" / ".apm"
+    apm_home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+    lock = LockFile()
+    lock.local_deployed_files = ["plain.md", "frozen.md"]
+    recorded = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    lock.local_deployed_file_hashes = {"plain.md": recorded, "frozen.md": recorded}
+    lock.write(apm_home / "apm.lock.yaml")
+    made: list[str] = []
+    real = hashlib.sha256
+    monkeypatch.setattr(hashlib, "sha256", lambda *a, **k: (made.append("x"), real(*a, **k))[1])
+
+    def hashes_for(path) -> int:
+        made.clear()
+        write_seam.write_text_lf(path, text)
+        assert path.read_text(encoding="utf-8") == text
+        return len(made)
+
+    plain = hashes_for(home / "plain.md")
+    with retired_renders.frozen_scope(apm_home / "apm.lock.yaml"):
+        assert retired_renders.frozen_user_scope()
+        frozen = hashes_for(home / "frozen.md")
+    assert frozen == plain

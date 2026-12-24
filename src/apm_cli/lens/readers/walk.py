@@ -3,8 +3,8 @@
 Never raises for anything found on disk: every outcome is a status word
 (``read``, ``absent``, ``unreadable``, ``truncated``) plus a short reason.
 
-* One ``os.scandir`` per visited directory, ``d_type`` only; links below a
-  root are reported, never followed or descended.
+* One ``os.scandir`` per visited directory, ``d_type`` only; links (and
+  Windows junctions) below a root are reported, never followed or descended.
 * A root that is itself a link is followed only when the current user owns it
   (dotfile managers); otherwise ``unreadable: link not followed``.
 * Walks stop at ``MAX_ENTRIES`` per root and report ``truncated``.
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from apm_cli.utils.path_security import open_regular_file, user_owned_link
+from apm_cli.utils.path_security import is_link_stat, open_regular_file, user_owned_link
 
 MAX_ENTRIES = 2000
 FRONTMATTER_FIRST_READ = 8 * 1024
@@ -120,8 +120,13 @@ _NOFOLLOW_DIR = getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FD_LISTING = os.name == "posix" and os.scandir in os.supports_fd and bool(_NOFOLLOW_DIR)
 
 
-def _list_dir(directory: str, *, below_root: bool) -> list[tuple[str, bool, bool, bool]]:
+def _list_dir(
+    directory: str, *, below_root: bool, allowance: int = MAX_ENTRIES
+) -> list[tuple[str, bool, bool, bool]]:
     """``(name, is_link, is_dir, is_file)`` per entry, sorted by name.
+
+    At most *allowance* + 1 entries are drained, so a huge directory costs only
+    the walk's remaining budget (the extra entry proves the cap was reached).
 
     Below the root, the directory is opened with ``O_NOFOLLOW`` and listed by
     descriptor (POSIX), so a folder swapped for a link after it was listed is
@@ -131,23 +136,33 @@ def _list_dir(directory: str, *, below_root: bool) -> list[tuple[str, bool, bool
         descriptor = os.open(directory, os.O_RDONLY | _NOFOLLOW_DIR)
         try:
             with os.scandir(descriptor) as iterator:
-                return _entries(iterator)
+                return _entries(iterator, allowance)
         finally:
             os.close(descriptor)
     with os.scandir(directory) as iterator:
-        return _entries(iterator)
+        return _entries(iterator, allowance)
 
 
-def _entries(iterator) -> list[tuple[str, bool, bool, bool]]:
+# Windows junctions are directories to ``DirEntry.is_symlink``; there the
+# entry's own (free) stat is judged by the canonical link predicate.
+_JUNCTIONS = os.name == "nt"
+
+
+def _entries(iterator, allowance: int) -> list[tuple[str, bool, bool, bool]]:
+    """At most *allowance* + 1 entries, sorted by name; the rest are never read."""
     rows = []
     for child in iterator:
         try:
-            is_link = child.is_symlink()
+            is_link = child.is_symlink() or (
+                _JUNCTIONS and is_link_stat(child.stat(follow_symlinks=False))
+            )
             is_dir = not is_link and child.is_dir(follow_symlinks=False)
             is_file = not is_link and child.is_file(follow_symlinks=False)
         except OSError:
             is_link, is_dir, is_file = False, False, False
         rows.append((child.name, is_link, is_dir, is_file))
+        if len(rows) > allowance:
+            break
     return sorted(rows)
 
 
@@ -173,7 +188,9 @@ def walk(
     while pending:
         directory, prefix, level = pending.pop()
         try:
-            children = _list_dir(directory, below_root=directory != root)
+            children = _list_dir(
+                directory, below_root=directory != root, allowance=max_entries - len(entries)
+            )
         except OSError as exc:
             if directory == root:
                 return WalkResult("unreadable", _os_reason(exc))

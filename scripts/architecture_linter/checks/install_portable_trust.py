@@ -46,6 +46,26 @@ _ITEM_TOKENS = ("project_items", "user_items", "split_item_grants(", "item_pin("
 _ITEM_PRODUCERS = (_TRUST, _EXECUTABLES)
 
 _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
+    # ONE native-vs-loose routing decision for install and the replay (#6825 review).
+    "src/apm_cli/claude_plugins/admission.py": ("def loads_whole(",),
+    "src/apm_cli/install/services.py": (
+        "if held or loads_whole([t.name for t in target_selection",
+    ),
+    "src/apm_cli/install/exec_gate.py": (
+        "locked_exec_decision(_trust_ctx, package_info, dep, targets)",
+    ),
+    "src/apm_cli/native_plugins/scopes.py": (
+        "effective = resolve_effective_package_targets(",
+        "return bool(harnesses) and loads_whole(",
+    ),
+    "src/apm_cli/install/plan_admission.py": (
+        "native = whole or native_install(package_info)",
+        "whole = replays_whole(dep, package_info, targets, key)",
+    ),
+    "src/apm_cli/install/withheld_hooks.py": ("locked_exec_decision(trust_ctx, package_info, dep",),
+    "src/apm_cli/install/deployment_plan.py": (
+        "and loads_whole([t.name for t in selection.targets]",
+    ),
     _TRUST: (
         "def admit(",
         "def item_pin(",
@@ -56,7 +76,9 @@ _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
         "current = native_plugin_fingerprint(Path(plugin_root))",
         "def agent_plugin_exec_types(",
         "found.update(dict.fromkeys(agent_plugin_exec_types(root)))",
-        "exec_types = native_plugin_exec_types(plugin_root)",
+        # Typed on the sealed bytes the copy publishes (#6825 review).
+        "types = native_plugin_exec_types(judged, skill_hooks=skill_hooks)",
+        "exec_types, owned_reference, unverified = _sealed_classification(",
     ),
     _EXECUTABLES: (
         "return entry.get(exec_type, False) is True",
@@ -67,8 +89,8 @@ _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
     # lists native plugins with the trust owner's type set (#4042).
     "src/apm_cli/commands/approve.py": (
         "narrowed = record_pins(allow, identity",
-        "declaration = native_declaration(declaration, package_dir)",
-        "decl = native_declaration(decl, pkg_dir)",
+        "declaration = native_declaration(declaration, package_dir, skill_hooks=True)",
+        "decl = native_declaration(decl, pkg_dir, skill_hooks=True)",
     ),
 }
 # A native plugin's executable types come from security/trust.py alone

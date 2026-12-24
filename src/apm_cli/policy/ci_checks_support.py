@@ -72,38 +72,102 @@ def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
         return rel_paths
 
 
-def _missing_recorded_skill_subset_paths(
+def _canonical_skill_names(
+    package_info: object, validation: object | None
+) -> frozenset[str] | None:
+    """The skill names audit compares a recorded subset against (#7511).
+
+    For an Agent Plugin the canonical IR decides, as install deploys it, also when
+    a root ``SKILL.md`` sits beside ``skills/``; any other package keeps the
+    integrator's selectable names, read without target admission.
+    """
+    from ..integration.skill_integrator import SkillIntegrator
+
+    plugin = getattr(validation, "agent_plugin", None)
+    if plugin is not None:
+        return frozenset(skill.directory_name for skill in plugin.components.skills)
+    return SkillIntegrator.available_skill_names(package_info, admission=False)
+
+
+def _unreadable_selected_skills(plugin: object, subset: list[str]) -> list[str]:
+    """Load errors on the selected skills of an Agent Plugin (#7511).
+
+    The loader skips a skill it cannot read with an error diagnostic, and the
+    skill folder alone would still be found by name: a read error is reported as
+    that error, never as a present (or missing) skill. An error on the whole
+    ``skills`` folder (a symlink, an unreadable or ambiguous location) or on
+    component discovery as a whole (``components``) concerns every selection.
+    """
+    from ..agent_plugins.ir import DiagnosticSeverity
+    from ..models.dependency.subsets import skill_subset_selects_all
+
+    every = skill_subset_selects_all(subset)
+    wanted = {"skills", "components", *(f"skill:{name}" for name in subset)}
+    return [
+        diagnostic.message
+        for diagnostic in getattr(plugin, "diagnostics", ()) or ()
+        if diagnostic.severity is DiagnosticSeverity.ERROR
+        and diagnostic.component is not None
+        and (
+            diagnostic.component in wanted or (every and diagnostic.component.startswith("skill:"))
+        )
+    ]
+
+
+def _recorded_skill_subset_mismatch(
     modules_root: Path,
     dep_ref: DependencyReference,
     package_type: str | None,
     subset: list[str],
-) -> tuple[str, ...]:
-    """Return recorded skill subset paths absent from the materialized package."""
+) -> str | None:
+    """Return why a recorded skill subset does not match the materialized package.
+
+    An Agent Plugin is read through its canonical IR, as install reads it, and
+    never through target admission: whether ``targets:`` deploys it does not
+    change which skills it holds. A plugin that cannot be read is reported as
+    that error, never as missing skills (#7511).
+    """
     if not subset:
-        return ()
+        return None
 
     from types import SimpleNamespace
 
+    from ..agent_plugins.errors import AgentPluginError
     from ..install.outcome import missing_requested_components
-    from ..integration.skill_integrator import SkillIntegrator
     from ..models.dependency.subsets import skill_subset_selects_all
-    from ..models.validation import PackageType
+    from ..models.validation import PackageType, validate_apm_package
 
+    validation = None
     try:
+        install_path = dep_ref.get_install_path(modules_root)
         resolved_package_type = PackageType(package_type) if package_type else None
         package_info = SimpleNamespace(
-            install_path=dep_ref.get_install_path(modules_root),
-            package_type=resolved_package_type,
+            install_path=install_path, package_type=resolved_package_type, package=None
         )
-        available = SkillIntegrator.available_skill_names(package_info)
-    except (OSError, RuntimeError, ValueError):
+        if resolved_package_type is PackageType.AGENT_PLUGIN:
+            validation = validate_apm_package(install_path, read_only=True)
+            if validation.package is None and validation.errors:
+                raise AgentPluginError("; ".join(validation.errors))
+            unreadable = _unreadable_selected_skills(validation.agent_plugin, subset)
+            if unreadable:
+                raise AgentPluginError("; ".join(unreadable))
+            package_info.package = validation.package
+        available = _canonical_skill_names(package_info, validation)
+    except FileNotFoundError:
         available = frozenset()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # A boundary or read error is never an empty skill set (#7511).
+        return f"the package's skills could not be read -- {exc}"
     if available is None:
         available = frozenset()
     if skill_subset_selects_all(subset):
         # ``skills: ["*"]`` needs only one skill to be present.
-        return () if available else tuple(subset)
-    return missing_requested_components(requested=subset, available=available)
+        missing = () if available else tuple(subset)
+    else:
+        missing = missing_requested_components(requested=subset, available=available)
+    if not missing:
+        return None
+    return f"recorded skill subset path(s) not found in package tree: {', '.join(missing)}"
 
 
 @dataclass(frozen=True)
@@ -225,3 +289,23 @@ def _audit_trust_provider(
         return resolved[0]
 
     return provide
+
+
+def _check_removed_mcp_placeholders(apm_yml_path: Path, *, user_scope: bool) -> Any:
+    """``removed-mcp-placeholders``: fails on each ``<VAR>`` MCP server apm.yml authors,
+    with install's own refusal lines (one rule, ``install/removed_placeholders.py``);
+    None when there is none, so a clean project reports nothing (#7082)."""
+    from ..install.removed_placeholders import removed_placeholder_refusals
+    from .models import CheckResult
+
+    refusals = removed_placeholder_refusals(apm_yml_path, user_scope=user_scope)
+    if not refusals:
+        return None
+    if len(refusals) == 1:
+        return CheckResult(name="removed-mcp-placeholders", passed=False, message=refusals[0])
+    return CheckResult(
+        name="removed-mcp-placeholders",
+        passed=False,
+        message=f"{len(refusals)} MCP servers use removed <VAR> placeholders; see details",
+        details=refusals,
+    )

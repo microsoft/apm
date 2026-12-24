@@ -18,6 +18,12 @@ WorkflowNode = dict[str, Any]
 _ENV_REFERENCE = re.compile(r"^\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$")
 
 
+# Git Bash on Windows starts each child process far slower than a POSIX
+# shell; 30s flaked there on the owner-surface steps, so Windows gets 4x.
+BASH_TIMEOUT_S = 30
+WINDOWS_BASH_TIMEOUT_S = 120
+
+
 def run_bash(script: str, *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Execute an extracted workflow step with its declared test environment."""
     # Windows' ambient bash.exe can be the WSL launcher, not Git Bash.
@@ -39,7 +45,7 @@ def run_bash(script: str, *, env: dict[str, str]) -> subprocess.CompletedProcess
         text=True,
         check=False,
         env={**os.environ, **env},
-        timeout=30,
+        timeout=WINDOWS_BASH_TIMEOUT_S if sys.platform == "win32" else BASH_TIMEOUT_S,
     )
 
 

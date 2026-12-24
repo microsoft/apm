@@ -44,9 +44,10 @@ from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
-from apm_cli.integration.copilot_hook_paths import copilot_hook_target
+from apm_cli.integration.copilot_hook_paths import copilot_hook_target, kept_unmanaged_hook_file
 from apm_cli.integration.hook_bundle import (
     copy_deployed_hook_bundle,
+    decide_relocated_hook_folders,
     hook_cleanup_root,
     iter_deployable_hook_bundle_files,
 )
@@ -74,7 +75,6 @@ from apm_cli.integration.hook_native_formats import (
     _to_claude_hook_entries,
     _to_codex_hook_entries,
     _to_cursor_hook_entries,
-    _to_devin_hook_entries,
     _to_gemini_hook_entries,
     announce_copilot_skips,
     copilot_events,
@@ -95,7 +95,6 @@ from apm_cli.integration.hook_ownership import (
     drop_source_entries,
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
-    merge_config_target,
     read_cleanup_hook_configs,
     read_merge_sidecar,
     read_merged_hook_config,
@@ -152,7 +151,7 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-_DOT_NAMED_HOOK_ROOTS = frozenset({"cursor", "codex", "devin", "windsurf", "kiro"})
+_DOT_NAMED_HOOK_ROOTS = frozenset({"cursor", "codex", "windsurf", "kiro"})
 
 
 # DEPRECATED -- use IntegrationResult directly for new code.
@@ -207,7 +206,6 @@ class _MergeHookConfig:
     prompt_handler_types: tuple[str, ...] = ()
     named_containers: bool = False
     nested_handlers: bool | None = None
-    jsonc: bool = False
 
 
 # Per-target hook event name mapping.  Packages are authored with
@@ -247,19 +245,6 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "SessionEnd": "sessionEnd",
         "PreCompact": "preCompact",
     },
-    "devin": {
-        # Copilot / Claude alias pairs -> documented Devin hook events.
-        "preToolUse": "PreToolUse",
-        "postToolUse": "PostToolUse",
-        "permissionRequest": "PermissionRequest",
-        **dict.fromkeys(("userPromptSubmitted", "userPromptSubmit"), "UserPromptSubmit"),
-        **dict.fromkeys(("Stop", "AgentStop", "agentStop"), "Stop"),
-        "preCompact": "PreCompact",
-        **dict.fromkeys(("postCompact", "PostCompact", "postCompaction"), "PostCompaction"),
-        **dict.fromkeys(("SessionStart", "sessionStart"), "SessionStart"),
-        "sessionTitle": "SessionTitle",
-        "sessionEnd": "SessionEnd",
-    },
     "gemini": {  # Gemini CLI's own migration map; see GEMINI_HOOK_EVENTS (#6644).
         **dict.fromkeys(("PreToolUse", "preToolUse"), "BeforeTool"),
         **dict.fromkeys(("PostToolUse", "postToolUse"), "AfterTool"),
@@ -279,6 +264,7 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         "UserPromptSubmit": "UserPromptSubmit",
         "userPromptSubmit": "UserPromptSubmit",
         "promptSubmit": "UserPromptSubmit",
+        "userPromptSubmitted": "UserPromptSubmit",
         "Stop": "Stop",
         "stop": "Stop",
         "AgentStop": "Stop",
@@ -302,7 +288,6 @@ _HOOK_EVENT_EXPECTED_CASING: dict[str, str] = {
     "claude": "PascalCase",
     "cursor": "camelCase",
     "codex": "PascalCase",
-    "devin": "PascalCase",
     "gemini": "PascalCase",
     "antigravity": "PascalCase",
     "windsurf": "PascalCase",
@@ -393,15 +378,6 @@ _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
         require_dir=True,
         nested_handlers=True,
     ),
-    "devin": _MergeHookConfig(
-        config_filename="config.json",
-        target_key="devin",
-        require_dir=True,
-        schema_strict=True,
-        prompt_handler_types=("prompt",),
-        nested_handlers=True,
-        jsonc=True,
-    ),
     "gemini": _MergeHookConfig(
         config_filename="settings.json",
         target_key="gemini",
@@ -470,7 +446,7 @@ class HookIntegrator(BaseIntegrator):
     #   VS Code:          https://code.visualstudio.com/docs/copilot/customization/hooks
     #   Claude Code:      https://code.claude.com/docs/en/hooks
     HOOK_COMMAND_KEYS: tuple[str, ...] = _HOOK_COMMAND_KEYS
-    replay_command_root: Path | None = None  # live user root, set only by audit replay
+    replay_command_root: Any = None  # audit replay's DeploymentFrame (frame / rel is live)
 
     @staticmethod
     def _iter_hook_entries(payload: dict) -> list[tuple[str, dict]]:
@@ -1085,13 +1061,12 @@ class HookIntegrator(BaseIntegrator):
 
         root_dir = target.root_dir if target else ".github"
         hooks_dir = project_root / root_dir / "hooks"
+        decide_relocated_hook_folders(target, project_root, package_name)
         write_seam.mkdir(hooks_dir, parents=True, exist_ok=True)
         deploy_root_for_rewrite = self._deploy_root_for_hook_rewrite(project_root, user_scope)
         home_reference = self._home_reference_for_hook_rewrite(target, user_scope)
 
-        hooks_integrated = 0
-        scripts_copied = 0
-        scripts_adopted = 0
+        hooks_integrated = scripts_copied = scripts_adopted = 0
         target_paths: list[Path] = []
         display_payloads: list = []
         materializations: list[MaterializationResult] = []
@@ -1120,8 +1095,8 @@ class HookIntegrator(BaseIntegrator):
             # A FIFO or other special file is refused by name, never read (#5561).
             read_per_file_hook(target_path, project_root, user_scope=user_scope)
 
-            if self.check_collision(
-                target_path, rel_path, managed_files, force, diagnostics=diagnostics
+            if kept_unmanaged_hook_file(
+                self, target_path, rel_path, rewritten, managed_files, force, diagnostics
             ):
                 continue
 
@@ -1249,6 +1224,7 @@ class HookIntegrator(BaseIntegrator):
                 exclude_json_files=True,
                 source_plan=source_plan,
                 selected_bundle_files=hook_sources.bundle_for("copilot"),
+                target=target,
             )
             scripts_copied += copy_result.scripts_copied
             scripts_adopted += copy_result.files_adopted
@@ -1271,6 +1247,7 @@ class HookIntegrator(BaseIntegrator):
     # Shared JSON-merge implementation for Claude / Cursor / Codex
     # ------------------------------------------------------------------
 
+    @write_seam.link_site_scope()
     def _integrate_merged_hooks(
         self,
         config: "_MergeHookConfig",
@@ -1358,10 +1335,7 @@ class HookIntegrator(BaseIntegrator):
         json_path = target_dir / config.config_filename
         shared = merge_owner(self, package_info, target, json_path, project_root, user_scope)
         keeps = shared.keeps  # the other scope's and a same-marker neighbour's (#5595, #5671)
-        config_file = merge_config_target(json_path, user_scope=user_scope)
-        json_config = read_merged_hook_config(
-            config_file, project_root, user_scope=user_scope, jsonc=config.jsonc
-        )
+        json_config = read_merged_hook_config(json_path, project_root, user_scope=user_scope)
         disk_config = reserved_container_snapshot(config.target_key, json_config)
 
         # Load external ownership metadata before reconciling native entries.
@@ -1446,13 +1420,8 @@ class HookIntegrator(BaseIntegrator):
                     )
                 elif config.target_key == "codex":
                     entries = _to_codex_hook_entries(entries)
-                elif config.target_key == "devin":
-                    entries = _to_devin_hook_entries(
-                        entries, event_name, (package_name, hook_file.name)
-                    )
-                    refused = refused or not entries
                 elif config.target_key == "gemini":
-                    entries = _to_gemini_hook_entries(entries)
+                    entries = _to_gemini_hook_entries(entries, event_name)
                 elif config.target_key == "antigravity":
                     entries = _to_antigravity_hook_entries(
                         entries, event_name, (package_name, hook_file.name)
@@ -1976,9 +1945,7 @@ class HookIntegrator(BaseIntegrator):
             build_hook_reintegration_source_plan,
             merged_hook_state,
         )
-        from apm_cli.models.apm_package import (
-            surviving_dependency_refs_for_reintegration,
-        )
+        from apm_cli.models.apm_package import surviving_dependency_refs_for_reintegration
         from apm_cli.security.executables import closed_exec_map, resolve_project_exec_allow_map
 
         from .targets import resolve_targets
@@ -2035,14 +2002,15 @@ class HookIntegrator(BaseIntegrator):
 
         for dep_ref, pkg_info, target_selection, source_plan in rebuild_plan:
             try:
-                for target in target_selection.targets:
-                    self.integrate_hooks_for_target(
-                        target,
-                        pkg_info,
-                        project_root,
-                        user_scope=user_scope,
-                        source_plan=source_plan,
-                    )
+                with self.survivor_ownership(lockfile, dep_ref.get_unique_key(), project_root):
+                    for target in target_selection.targets:
+                        self.integrate_hooks_for_target(
+                            target,
+                            pkg_info,
+                            project_root,
+                            user_scope=user_scope,
+                            source_plan=source_plan,
+                        )
             except Exception as e:
                 stats["errors"] = stats.get("errors", 0) + 1
                 pkg_id = (
@@ -2091,16 +2059,10 @@ class HookIntegrator(BaseIntegrator):
             stats["errors"] += 1
             stats.setdefault("failed_paths", []).append(json_path.as_posix())
             return
-        use_jsonc = user_config._is_jsonc_hook_config_path(json_path)
         json_path, root = cleanup_config_target(json_path, root, user_scope=user_scope)
         try:
             data, sidecar_data = read_cleanup_hook_configs(
-                json_path,
-                sidecar_path,
-                root,
-                user_scope=user_scope,
-                container=container,
-                jsonc=use_jsonc,
+                json_path, sidecar_path, root, user_scope=user_scope, container=container
             )
 
             if container not in data:

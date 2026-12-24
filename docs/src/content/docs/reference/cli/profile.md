@@ -153,3 +153,4 @@ like any other file (an unreadable Git folder also prints one warning).
 
 - [`apm list`](../list/) shows each personal copy with `personal:NAME`.
 - [`apm install`](../install/) is the team install `apply` requires.
+- See also: [Use your own skills alongside the team's](../../../consumer/personal-setup/), the walkthrough.

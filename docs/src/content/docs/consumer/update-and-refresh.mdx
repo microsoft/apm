@@ -27,8 +27,9 @@ apm update --dry-run
 apm update
 ```
 
-`apm update` prints a plan (added, updated, removed, unchanged) and asks
-before changing anything; the default answer is No. Name packages to limit
+`apm update` prints a plan (added, updated, removed, unchanged), with the
+skills, agents, instructions, prompts, hooks and MCP servers each updated
+dependency adds, removes or changes, and asks before changing anything; the default answer is No. Name packages to limit
 the update to them (`apm update contoso/review-skills`). In scripts and CI, pass
 `--yes`. `apm update` also revalidates any marketplace behind a dependency and fails
 rather than use stale data.
@@ -147,12 +148,8 @@ bot should run, not what Dependabot and Renovate run today (see above).
 | Renovate | `apm install --no-frozen` for bumps; `apm install --update` for lock maintenance | every file `git status` reports |
 | Any bot | set `APM_NO_SCRIPTS=1`; never pass `--force`; never commit `apm_modules/` | |
 
-- **Bundle APM 0.39.2 or later.** APM 0.37 to 0.39.1 refuse a lockfile
-  written by any newer APM, so a bot pinned to them breaks within days. From
-  0.39.2 a newer writer only warns, so the bundle keeps working until the
-  lockfile format changes. See [Compatibility](../../reference/compatibility/).
-  A bot running an older APM records its own version in `apm_version`; that
-  line moving down in a bot PR is expected.
+- **Bundle APM 0.39.2 or later.** APM 0.37 to 0.39.1 refuse a lockfile a newer
+  APM wrote; see [Upgrade order](../../reference/compatibility/#upgrade-order).
 - **Use `apm install --no-frozen`, not `apm lock`.** `apm lock` keeps the
   previous deployed-file rows, so its output can fail a later
   `apm install --frozen`.
@@ -160,9 +157,7 @@ bot should run, not what Dependabot and Renovate run today (see above).
   directories and no `targets:` in `apm.yml`, `apm install` uses the targets
   `apm.lock.yaml` recorded. Passing `--target` still works. The fallback can
   deploy to several recorded targets; a later install in the same checkout
-  then finds several harness directories and stops with the ambiguous-harness
-  error (exit 2), as it does today. Declare `targets:` in `apm.yml` to avoid
-  this; update bots start from a fresh clone and are not affected.
+  then finds those harness directories and deploys to each of them again.
 - **Commit the deployed files.** Deployed files are committed
   ([what to commit](../../concepts/how-apm-works/#what-to-commit)), so a pull
   request that changes only `apm.lock.yaml` fails `apm install --frozen` and
@@ -215,6 +210,13 @@ does not exist or `compilation.strategy` is `single-file`.
 
 A nested `AGENTS.md` loads when Claude opens a file in that folder, not in
 sessions that only run shell commands; put guidance needed there at the root.
+
+Under exactly `targets: [claude]`, instructions stay in `.claude/rules/` and
+`AGENTS.md` leaves out each one the committed lock records there, so Claude
+reads each instruction once. After upgrading, a committed `AGENTS.md` from an
+older compile still carries them, so Claude reads them twice until you run
+`apm compile` once (`apm compile --clean` if it names `AGENTS.md` files it no
+longer writes) and commit the result.
 User scope (`apm install -g`) is unchanged: every instruction stays in
 `~/.claude/rules/`. Details: [`apm compile`](../../reference/cli/compile/).
 

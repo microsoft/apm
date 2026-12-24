@@ -27,7 +27,6 @@ from ..deps.lockfile import (
     LockedDependency,
     LockFile,
     installed_apm_version,
-    resolve_lockfile_path_for_read,
 )
 from ..models.apm_package import APMPackage, DependencyReference
 from ..models.dependency.subsets import skill_subset_filter_tokens
@@ -43,6 +42,7 @@ from ..utils.path_security import PathTraversalError, ensure_path_within, safe_r
 from ..utils.paths import portable_relpath
 from .attest import verify_attested_file
 from .credential_files import refuse_credential_files
+from .pack_lock import read_pack_lockfile, unlocked_dependency_warnings
 from .packer import PackResult
 from .plugin_layout import (
     PLUGIN_ROOT_DIRS,
@@ -1213,11 +1213,7 @@ def export_plugin_bundle(
         :class:`PackResult` describing what was produced.
     """
     project_root = project_root.resolve()
-    # 1. Read lockfile
-    lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=dry_run)
-    lockfile = LockFile.read(lockfile_path)
-
-    # 2. Read apm.yml
+    # 1. Read apm.yml, then the lock it packs from (#7443)
     apm_yml_path = manifest_file(project_root)
     package = APMPackage.from_apm_yml(apm_yml_path)
     pkg_name = package.name
@@ -1232,6 +1228,11 @@ def export_plugin_bundle(
                 f"Local dependencies are for development only. Replace them with "
                 f"remote references (e.g., 'owner/repo') before packing."
             )
+
+    lockfile = read_pack_lockfile(
+        project_root, package, dry_run=dry_run, servers_from_manifest=True
+    )
+    lock_warnings = unlocked_dependency_warnings(package, lockfile)
 
     # 3. Find or synthesize plugin.json; never from a manifest this pack writes (#5737)
     from ..core.plugin_manifest import bundle_manifest_source, pack_written_manifests
@@ -1449,7 +1450,7 @@ def export_plugin_bundle(
             if archive
             else bundle_dir
         )
-        return PackResult(bundle_path=bundle_path, files=output_files)
+        return PackResult(bundle_path=bundle_path, files=output_files, warnings=lock_warnings)
 
     # 10. Security scan (warn-only, never blocks)
     _scan_bundle_sources(file_map, logger)
@@ -1494,6 +1495,7 @@ def export_plugin_bundle(
     # lockfile so ``pack.bundle_files`` is always recorded (issue #3846).
     if lockfile is None:
         lockfile = LockFile(apm_version=installed_apm_version())
+    from ..core.plugin_manifest import packed_mcp_target_limits
     from .lockfile_enrichment import enrich_lockfile_for_pack
 
     bundle_files: dict[str, str] = {}
@@ -1517,10 +1519,15 @@ def export_plugin_bundle(
         target or "all",
         bundle_files=bundle_files,
         renderings=_packed_renderings(file_map, project_root, rendered_rules),
+        mcp_targets={
+            name: limit
+            for name, limit in packed_mcp_target_limits(project_root).items()
+            if name in merged_mcp
+        },
     )
     write_text_lf(bundle_dir / "apm.lock.yaml", enriched_yaml)
 
-    result = PackResult(bundle_path=bundle_dir, files=output_files)
+    result = PackResult(bundle_path=bundle_dir, files=output_files, warnings=lock_warnings)
 
     # 15. Archive if requested
     if archive:

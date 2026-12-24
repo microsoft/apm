@@ -56,6 +56,45 @@ def test_executable_gate_fails_closed_without_explicit_authorization(
     assert approvals[: len(expected)] == expected
 
 
+@pytest.mark.req("req-sc-009")
+def test_a_skill_whose_frontmatter_declares_hooks_is_a_hooks_primitive(tmp_path: Path) -> None:
+    root = tmp_path / "pkg"
+    for name, frontmatter in (("hooked", "hooks:\n  Stop: []\n"), ("plain", "")):
+        (root / ".apm" / "skills" / name).mkdir(parents=True)
+        (root / ".apm" / "skills" / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: d\n{frontmatter}---\n", encoding="ascii"
+        )
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n", encoding="ascii")
+
+    declared = ex.scan_package_executables(root, PKG, "1.0.0", skill_hooks=True)
+    approvals = check_executable_approval(
+        PKG,
+        SimpleNamespace(
+            dependency_ref=None, package=SimpleNamespace(name=PKG, version=""), install_path=root
+        ),
+        _allow_map({"executables": {"allow": {}}}),
+    )
+
+    assert declared.exec_types == ["hooks"]
+    assert declared.hook_details == [".apm/skills/hooked/SKILL.md"]
+    assert approvals[0] is False
+
+
+@pytest.mark.req("req-sc-009")
+def test_a_hooked_skill_behind_a_linked_folder_is_no_hooks_item(tmp_path: Path) -> None:
+    outside = tmp_path / "outside" / "linked"
+    outside.mkdir(parents=True)
+    (outside / "SKILL.md").write_text("---\nname: linked\nhooks: {}\n---\n", encoding="ascii")
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n", encoding="ascii")
+    (root / "skills").symlink_to(outside.parent, target_is_directory=True)
+
+    declared = ex.scan_package_executables(root, PKG, "1.0.0", skill_hooks=True)
+
+    assert declared.exec_types == []
+
+
 @pytest.mark.req("req-sc-014")
 @pytest.mark.parametrize(
     ("bin_approved", "trust_bin", "non_interactive", "expected"),
@@ -183,3 +222,27 @@ def test_gate_retirement_names_canvas_only_with_deployment_evidence(
     retired = locked_hooks_retired(lockfile, tmp_path / "apm_modules", lambda: trust, pinned=set())
 
     assert retired == {PKG: ("not approved", expected)}
+
+
+@pytest.mark.req("req-sc-014")
+@pytest.mark.parametrize("marker", ["CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"])
+def test_a_ci_runner_never_asks_for_consent_on_its_terminal(marker: str) -> None:
+    """A CI run is non-interactive whatever terminal it attaches: any CI marker keeps
+    the consent question unasked, so the non-interactive default (deny) applies; the
+    E2E harness switch alone does not."""
+    from types import SimpleNamespace
+
+    from apm_cli.utils.env_prompt import CI_ENV_MARKERS, trust_prompt_allowed
+
+    assert marker in CI_ENV_MARKERS
+    terminal = SimpleNamespace(isatty=lambda: True)
+    os_environ = {"APM_E2E_TESTS": "1"}
+    from apm_cli.utils import env_prompt
+
+    pins = env_prompt._STDOUT_TTY_PINS
+    pins.append(True)
+    try:
+        assert trust_prompt_allowed(os_environ, stdin=terminal) is True
+        assert trust_prompt_allowed({**os_environ, marker: "1"}, stdin=terminal) is False
+    finally:
+        pins.pop()

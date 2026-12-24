@@ -182,6 +182,8 @@ There are two ways to point a dependency at a registry.
 
 ### String shorthand routed through the default
 
+A project's `registries.default` routes only that manifest's own shorthand dependencies; a transitive shorthand uses the registry only if its intermediate package's `apm.yml` declares `registries.default`, or a user-scope default (`apm config set registry.<name>.default true`) is set, which applies to direct and transitive dependencies alike.
+
 When a default registry is configured -- via `registries.default` in `apm.yml` or `registry.<name>.default true` in `~/.apm/config.json` -- plain `owner/repo#<ref>` shorthand entries route through it:
 
 ```yaml
@@ -208,6 +210,14 @@ rejected during `apm install` -- the write gate rejects
 them before `apm.yml` is changed.
 
 Routing applies to every still-unrouted shorthand entry with a `#<ref>`: a valid semver range is range-matched, any other selector is exact-matched, and a malformed range-like ref is rejected. Object-form entries (`- git:`, `- path:`, `- id:`) are left alone. A marketplace declaration (`{name, marketplace}`) is not routed either: it resolves through its catalog, whose entry names the registry and version.
+
+To install only some skills of a package, add `--skill`. APM saves the selection as an `id:` entry with a `skills:` list, which still follows the default registry:
+
+```bash
+apm install acme/foo#^1.2.3 --skill code-review
+```
+
+An existing `- git:` entry stays on Git. `--skill` uses the default registry only when the package's host is `GITHUB_HOST`, or `github.com` if that is unset. For any other host, including one that comes only from `default_host:` in `apm.yml`, it uses Git, even where a plain install uses the registry. To select skills of such a package from a registry, declare it with `id:` and `skills:`. If an earlier `--skill` install wrote a `- git:` entry for a package you meant to take from the default registry, delete that entry and rerun the `--skill` install.
 
 ### Object form -- explicit per-dep routing and virtual packages
 
@@ -240,6 +250,9 @@ dependencies:
 | `registry` | no | Name from the merged registry map. Defaults to the effective default registry when omitted. |
 | `path` | no | Sub-path to a file or directory within the published package. Omit to install the whole package. |
 | `alias` | no | Local alias (controls install directory name). |
+| `skills` | no | Names of the skills to install from the package. Omit to install all of them. |
+
+With `path:`, APM downloads the published package and installs only the file or directory you name. The directory must itself be a skill or a package; a folder of loose files such as `.apm/instructions` is refused, and so is a path the package does not hold. A lockfile written by APM 1.0.1 or earlier recorded the whole package, so it keeps installing the whole package until you run `apm update`.
 
 ### Version selectors
 

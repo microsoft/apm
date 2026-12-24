@@ -979,6 +979,7 @@ class LockedDependency:
             host=self.host,
             host_type=self.host_type,
             port=self.port,
+            transport_unknown=self.port not in (None, 443) and self.source in (None, "git"),
             reference=ref,
             virtual_path=self.virtual_path,
             is_virtual=self.is_virtual,
@@ -1115,6 +1116,10 @@ class LockFile:
     # The subset a writable install proved receipts for; in memory, never written.
     proven_identity_renames: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     _mcp_target_servers_present: bool = field(default=False, repr=False, compare=False)
+    # runtime -> servers whose MCP row is a pending retirement (#4864); not serialized.
+    _pending_mcp_retirements: dict[str, set[str]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     _lsp_target_servers_present: bool = field(default=False, repr=False, compare=False)
     _apm_version_null: bool = field(default=False, repr=False, compare=False)
     _extensions: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -1634,6 +1639,9 @@ class LockFile:
             )
         else:
             lock.deployment_ledger = DeploymentLedgerCodec.from_lockfile(lock)
+        from ..core._deployment_legacy import pending_mcp_rows
+
+        lock._pending_mcp_retirements = pending_mcp_rows(lock)
         if rekeyed:
             from ..core.deployment_reanchor import rename_ledger_owners
 

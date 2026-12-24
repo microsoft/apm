@@ -113,8 +113,67 @@ def emit_passed_check_warnings(logger, checks, *, source: str | None) -> None:
             emit_check_violations(logger, check, severity="warn", source=source)
 
 
+_DRY_RUN_VERDICTS_MEMO = "dry-run-policy-verdicts"
+_REFUSED = "\0refused"  # never a rendered line: every line is printable text
+
+
+def dry_run_refused() -> bool:
+    """Whether this dry run rendered a block-mode verdict, so the real run is refused.
+
+    A refused install writes nothing, so a preview that names a write reads this
+    instead of judging policy again (#7353).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo(_DRY_RUN_VERDICTS_MEMO)
+    return bool(shown and shown.get(_REFUSED))
+
+
+def record_dry_run_refusal(logger, line: str) -> None:
+    """Print a dry run's block verdict *line* once and record that the real run is refused.
+
+    Every gate that previews a refusal goes through here, so :func:`dry_run_refused`
+    sees each one and the summary never promises an install the real run refuses (#7426).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo(_DRY_RUN_VERDICTS_MEMO)
+    if shown is not None:
+        shown[_REFUSED] = True
+        if line in shown:
+            return
+        shown[line] = True
+    logger.warning(line)
+
+
+def preview_transitive_refusals(logger, names) -> None:
+    """Preview the transitive MCP servers ``mcp.trust_transitive: false`` refuses."""
+    for name in names:
+        record_dry_run_refusal(
+            logger,
+            f"Would be blocked by policy: {name} -- transitive server not in "
+            "mcp.allow (mcp.trust_transitive: false)",
+        )
+
+
 def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
-    """Render failed checks as a capped ``--dry-run`` preview per severity."""
+    """Render failed checks as a capped ``--dry-run`` preview per severity.
+
+    A preview judges the same server at more than one gate (the policy gate and
+    the merged-MCP check before deploy); each verdict line prints once per
+    command (#7353).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo(_DRY_RUN_VERDICTS_MEMO)
+
+    def warn_once(line: str) -> None:
+        if shown is not None:
+            if line in shown:
+                return
+            shown[line] = True
+        logger.warning(line)
+
     block_lines: list[tuple[str, str]] = []
     warn_lines: list[tuple[str, str]] = []
     for check in audit_result.failed_checks:
@@ -126,20 +185,20 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
                 block_lines.append(line)
             else:
                 warn_lines.append(line)
-
     for dep_ref, detail in block_lines[:_DRY_RUN_PREVIEW_LIMIT]:
-        logger.warning(f"Would be blocked by policy: {dep_ref} -- {detail}")
+        record_dry_run_refusal(logger, f"Would be blocked by policy: {dep_ref} -- {detail}")
     overflow = len(block_lines) - _DRY_RUN_PREVIEW_LIMIT
     if overflow > 0:
-        logger.warning(
-            f"... and {overflow} more would be blocked by policy. Run `apm audit` for full report."
+        record_dry_run_refusal(
+            logger,
+            f"... and {overflow} more would be blocked by policy. Run `apm audit` for full report.",
         )
 
     for dep_ref, detail in warn_lines[:_DRY_RUN_PREVIEW_LIMIT]:
-        logger.warning(f"Policy warning: {dep_ref} -- {detail}")
+        warn_once(f"Policy warning: {dep_ref} -- {detail}")
     overflow = len(warn_lines) - _DRY_RUN_PREVIEW_LIMIT
     if overflow > 0:
-        logger.warning(f"... and {overflow} more policy warnings. Run `apm audit` for full report.")
+        warn_once(f"... and {overflow} more policy warnings. Run `apm audit` for full report.")
 
 
 def run_policy_preflight(
@@ -348,18 +407,24 @@ def prefetch_identity_policy(policy_root: Path, *, no_policy: bool = False):
     return policy
 
 
-def enforced_entry_policy(policy_root: Path, *, no_policy: bool = False):
+def enforced_entry_policy(
+    policy_root: Path, *, no_policy: bool = False, raise_blocking_errors: bool = False
+):
     """The org policy an install entry reports on: ``block`` or ``warn``, else ``None`` (#4957).
 
     An entry outside the dependency pipeline (``--mcp``, a local bundle)
-    reports the verdicts the pipeline reports with this policy.
+    reports the verdicts the pipeline reports with this policy. With
+    *raise_blocking_errors*, a discovery outcome that blocks an install raises
+    :class:`PolicyViolationError` instead of reading as no policy.
     """
     from .discovery import policy_disabled_by_env
     from .outcome_routing import resolve_trust_policy
 
     if no_policy or policy_disabled_by_env():
         return None
-    policy = resolve_trust_policy(policy_root, announce=False, raise_blocking_errors=False)
+    policy = resolve_trust_policy(
+        policy_root, announce=False, raise_blocking_errors=raise_blocking_errors
+    )
     if policy is None or policy.enforcement not in ("block", "warn"):
         return None
     return policy

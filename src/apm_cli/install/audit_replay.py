@@ -20,6 +20,7 @@ from typing import Any
 
 from apm_cli.core.remediation import (
     DEPENDENCIES_NOT_INSTALLED,
+    DEPENDENCIES_NOT_INSTALLED_FROZEN,
     LOCKFILE_MISSING,
     REPLACEMENT_SOURCES_UNRECORDED,
     USER_PACKAGE_COPIES_STALE,
@@ -32,6 +33,7 @@ from apm_cli.deps.lockfile import (
     UnsupportedLockfileVersionError,
     get_lockfile_path,
 )
+from apm_cli.install.ci_frozen import ci_freezes_lockfile
 from apm_cli.install.drift import (
     CheckLogger,
     ReplayConfig,
@@ -142,10 +144,16 @@ def prepare_ci_audit_replay(
     manifest_deps = project_manifest_dependencies(manifest)
     satisfied, reasons = lockfile_satisfies_manifest(lockfile, manifest_deps)
     if not satisfied:
+        # The remedy is the install that works here: under CI a plain one is frozen.
+        remedy = (
+            DEPENDENCIES_NOT_INSTALLED_FROZEN
+            if ci_freezes_lockfile(lockfile_path.parent)
+            else DEPENDENCIES_NOT_INSTALLED
+        )
         raise CiAuditReplayError(
             "apm.lock.yaml is out of sync with apm.yml. "
             + " ".join(reasons)
-            + f" {DEPENDENCIES_NOT_INSTALLED.sentence()}"  # e.g. an init --apply pin (#6550)
+            + f" {remedy.sentence()}"  # e.g. an init --apply pin (#6550)
         )
 
     scratch_root = _make_scratch_root(project_root)
@@ -209,13 +217,13 @@ def _live_copies_stale(modules_dir: Path, lockfile_path: Path) -> tuple[bool, tu
             path = dep.to_dependency_ref().get_install_path(modules_dir)
         except (ValueError, OSError):
             continue
-        if locked_copy_is_stale(dep, path):
+        if locked_copy_is_stale(dep, path, lockfile):
             stale = True
         if path.is_dir() and locked_content_mismatch(key, dep, path, lockfile=lockfile):
             stale = True
             mismatches.append(
                 locked_content_mismatch_line(
-                    key, dep.content_hash, observed_package_hash(dep, path)
+                    key, dep.content_hash, observed_package_hash(dep, path, lockfile=lockfile)
                 )
             )
     return stale, tuple(mismatches)

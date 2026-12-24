@@ -1,0 +1,17 @@
+{
+  "issue": 6885,
+  "pr": 6761,
+  "fixed_in": "Unreleased",
+  "summary": "With targets: [] (the empty team), 'apm compile --local-only --target claude' wrote a stageable CLAUDE.md and AGENTS.md outside the personal-output gate (req-mf-030 (e)). A --target outside the team's targets now compiles for you only: no team file is written and the instructions go to CLAUDE.local.md, kept out of git.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable"
+  ],
+  "why_missed": "the compile oracle never ran under targets: [], so a personal-only compile was never asserted unstaged; the cell landed as a strict known failure on #6613 and flips where #6761's personal compile route composes with it",
+  "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_claude_gets_the_teams_instructions_in_claude_local_md"
+}
