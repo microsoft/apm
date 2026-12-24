@@ -96,3 +96,43 @@ def test_get_checkout_registers_the_contact_only_when_it_differs(tmp_path: Path)
             cache.get_checkout(_KEY, "main", contact_url=_CONTACT)
     assert cache._contacts == {_KEY: _CONTACT}
     assert cache._contact(_KEY) == _CONTACT
+
+
+def test_a_later_request_without_a_contact_reaches_the_key(tmp_path: Path) -> None:
+    cache = GitCache(tmp_path)
+    with patch.object(cache, "_get_checkout", side_effect=RuntimeError("stop")):
+        with suppress(RuntimeError):
+            cache.get_checkout(_KEY, "main", contact_url=_CONTACT)
+        with suppress(RuntimeError):
+            cache.get_checkout(_KEY, "main")
+    assert cache._contacts == {}
+    assert cache._contact(_KEY) == _KEY
+
+
+def test_a_pinned_commit_is_verified_through_the_contact(tmp_path: Path) -> None:
+    cache = GitCache(tmp_path)
+    cache._contacts[_KEY] = _CONTACT
+    with (
+        patch(
+            "apm_cli.cache.commit_reachability.require_reachable_commit",
+            side_effect=RuntimeError("stop"),
+        ) as verify,
+        pytest.raises(RuntimeError, match="stop"),
+    ):
+        cache._get_checkout(_KEY, None, locked_sha=_SHA, env=None, sparse_paths=None)
+    assert verify.call_args.args[1] == _CONTACT
+    assert verify.call_args.kwargs["origin"] == _KEY
+
+
+def test_a_sparse_checkout_whose_promisor_is_the_contact_is_trusted(tmp_path: Path) -> None:
+    from apm_cli.cache.git_cache import cache_shard_key
+
+    cache = GitCache(tmp_path)
+    checkout = tmp_path / "checkouts_v1" / cache_shard_key(_KEY) / _SHA / "sparse"
+    with patch("apm_cli.cache.git_cache.cached_repo_is_trusted") as trusted:
+        cache._checkout_trusted(checkout)
+        origin_ok = trusted.call_args.kwargs["origin_ok"]
+        assert not origin_ok(_CONTACT), "only a contact registered this run is trusted"
+        cache._contacts[_KEY] = _CONTACT
+        assert origin_ok(_CONTACT)
+        assert not origin_ok("git@gitlab.com:other/tools.git")

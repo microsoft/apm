@@ -53,6 +53,17 @@ def cache_contact(
     return _cache_contact(dep_ref, lambda: auth_resolver, cli_pref)
 
 
+def cache_contact_url(
+    dep_ref: DependencyReference, auth_resolver: Any = None, cli_pref: Any = None
+) -> str | None:
+    """:func:`cache_contact` when it differs from the canonical URL, else None.
+
+    What ``GitCache.get_checkout`` takes as ``contact_url``.
+    """
+    contact = cache_contact(dep_ref, auth_resolver, cli_pref)
+    return None if contact == dep_ref.to_github_url() else contact
+
+
 class CacheRemotes:
     """:func:`cache_remote` for many dependencies, sharing one ``AuthResolver``.
 

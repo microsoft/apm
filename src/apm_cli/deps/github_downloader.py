@@ -312,11 +312,7 @@ class GitHubPackageDownloader:
         return repository_url
 
     def _cache_git_env(
-        self,
-        dep_ref: DependencyReference,
-        remote_url: str | None = None,
-        *,
-        contact: bool = False,
+        self, dep_ref: DependencyReference, remote_url: str | None = None, *, contact: bool = False
     ) -> dict[str, str]:
         """Return the subprocess environment for persistent Git cache operations.
 
@@ -324,8 +320,7 @@ class GitHubPackageDownloader:
         GitCache performs network fetches as well as local checkout operations, so
         it needs the same credential-suppression fence as direct HTTP transport.
         ``remote_url`` selects the transport policy; it defaults to HTTPS.
-        A *contact* URL (the SSH remote ``--ssh`` contacts, #7754) resolves its
-        context through that remote's policy, so no HTTPS credential is looked up.
+        A *contact* URL (the SSH remote under ``--ssh``, #7754) looks up no HTTPS credential.
         """
         from .git_auth_env import GitAuthEnvBuilder
         from .transport_selection import ado_services_ssh
@@ -379,13 +374,12 @@ class GitHubPackageDownloader:
         sparse_paths: list[str] | None = None,
     ) -> Path:
         """Return a persistent checkout using the canonical auth fallback."""
-        from .cache_remote import cache_contact
+        from .cache_remote import cache_contact_url
         from .git_auth_env import GitAuthEnvBuilder
 
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
-        # Where the cache clones and fetches; the key above stays (#7754).
-        contact = cache_contact(dep_ref, self.auth_resolver, getattr(self, "_protocol_pref", None))
-        contact_url = None if contact == dep_ref.to_github_url() else contact
+        pref = getattr(self, "_protocol_pref", None)
+        contact_url = cache_contact_url(dep_ref, self.auth_resolver, pref)
         if (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),

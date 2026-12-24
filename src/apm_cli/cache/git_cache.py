@@ -523,8 +523,11 @@ class GitCache:
         from ..utils.git_env import git_subprocess_env
         from .checkout_verify import inprocess_verified, verify_checkout
 
+        # The contact belongs to this request: one without it reaches *url* directly.
         if contact_url and contact_url != url:
             self._contacts[url] = contact_url
+        else:
+            self._contacts.pop(url, None)
         for attempt in range(2):
             checkout = self._get_checkout(
                 url, ref, locked_sha=locked_sha, env=env, sparse_paths=sparse_paths
@@ -587,7 +590,9 @@ class GitCache:
         if pinned and _SHA_RE.match(pinned):
             from .commit_reachability import require_reachable_commit
 
-            require_reachable_commit(self._cache_root, url, shard_key, sha, env=env)
+            require_reachable_commit(
+                self._cache_root, self._contact(url), shard_key, sha, env=env, origin=url
+            )
         variant = _variant_key(sparse_paths)
 
         checkout_dir = self._contained_checkout_dir(shard_key, sha, variant)
@@ -1710,6 +1715,8 @@ class GitCache:
             origin_ok=lambda url: (
                 names_shard(url)
                 or any(_same_path(url, b) or url == _recorded_move(b) for b in bares)
+                # A sparse checkout's promisor origin is this run's contact for the shard.
+                or any(names_shard(k) and url == c for k, c in self._contacts.items())
             ),
             alternates_root=self._db_root,
         )
