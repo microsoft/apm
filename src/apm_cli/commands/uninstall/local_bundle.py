@@ -103,6 +103,39 @@ def _identities(bundle_scope: _BundleScope) -> dict[str, set[str | None]]:
     )
 
 
+def _mcp_owner_tokens(slugs: list[str], bundle_scope: _BundleScope) -> set[str]:
+    """Return the owners the lockfile records the MCP servers of the bundles *slugs* under.
+
+    That owner is the bundle's package id, which ``--as`` hides; its approval key names the
+    id before ``#``. The hook records hold the key while the hooks are deployed, the pending
+    record until a failed update is finished (#4987). A bundle installed without a key is
+    looked up by its installed name (#7495).
+    """
+    from ...install.local_bundle_pending import recorded_bundles
+    from ...integration.mcp_config_view import bundle_mcp_owner_token
+
+    keys = _identities(bundle_scope)
+    for bundle in recorded_bundles(bundle_scope.lock_dir):
+        keys.setdefault(bundle.slug, set()).add(bundle.approval_key)
+    owners: set[str] = set()
+    for slug in slugs:
+        owners |= {key.split("#", 1)[0] for key in keys.get(slug, ()) if key} or {slug}
+    return {bundle_mcp_owner_token(owner) for owner in owners}
+
+
+def _recorded_mcp_servers(owner_tokens: set[str], lock_dir: Path) -> list[str]:
+    from ...deps.lockfile import LockFile, get_lockfile_path
+
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    if lockfile is None:
+        return []
+    return sorted(
+        name
+        for name, owner in lockfile.mcp_config_provenance.items()
+        if isinstance(owner, str) and owner in owner_tokens
+    )
+
+
 def _by_name_remedy(scope: Any):
     from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_BY_NAME
     from ...core.scope import is_user_scope
@@ -1312,6 +1345,8 @@ def uninstall_local_bundles(
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
         return
+    # Read first: the hook records that name a bundle's package id leave with its hooks.
+    mcp_owners = _mcp_owner_tokens(slugs, bundle_scope)
     try:
         for slug in slugs:
             mark_bundle_retiring(lock_dir, slug, "hooks")
@@ -1350,12 +1385,18 @@ def uninstall_local_bundles(
         sys.exit(1)
     for slug in slugs:
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
+    stays = []
+    if servers := _recorded_mcp_servers(mcp_owners, lock_dir):
+        whose = "This bundle's" if len(slugs) == 1 else "These bundles'"
+        stays.append(f"{whose} MCP server(s) stay installed: {', '.join(servers)}.")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
     if kept:
+        # Every local bundle's files share one lockfile owner (#7464): never count per bundle.
+        stays.append(f"{kept} file(s) from local bundles stay installed (not tracked per bundle).")
+    if stays:
         # Out of uninstall's reach by design (#3700, R132a): context, not a kept item.
         logger.info(
-            f"{kept} other file(s) from local bundles stay installed: 'apm uninstall' "
-            "removes a local bundle's hooks only. See "
+            f"{' '.join(stays)} 'apm uninstall' removes a local bundle's hooks only. See "
             "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
         )
 
