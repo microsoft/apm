@@ -128,3 +128,142 @@ def test_the_bare_cache_reader_keys_the_remote_the_ssh_writer_filled() -> None:
     assert ":8443" not in written
     assert CacheRemotes(cli_pref=ProtocolPreference.SSH)(dep) == written
     assert L2BareRevParse(None, cli_pref=ProtocolPreference.SSH)._cache_remote(dep) == written
+
+
+@pytest.fixture
+def _fresh_ssh_sources():
+    from apm_cli.core import ssh_origins
+
+    saved = dict(ssh_origins._SSH_SOURCES)
+    ssh_origins.forget_ssh_sources()
+    yield
+    ssh_origins.forget_ssh_sources()
+    ssh_origins._SSH_SOURCES.update(saved)
+
+
+@pytest.mark.parametrize(
+    ("source", "row", "remote", "contact"),
+    [
+        (
+            "ssh://alice@github.com/o/r.git",
+            "o/r",
+            "https://github.com/o/r",
+            "alice@github.com:o/r.git",
+        ),
+        (
+            "ssh://alice@gitlab.example.com/o/r.git",
+            "gitlab.example.com/o/r",
+            "alice@gitlab.example.com:o/r.git",
+            "alice@gitlab.example.com:o/r.git",
+        ),
+        ("ssh://git@github.com/o/r.git", "o/r", "https://github.com/o/r", "git@github.com:o/r.git"),
+        (None, "o/r", "https://github.com/o/r", "https://github.com/o/r"),
+    ],
+    ids=["github-alice", "gitlab-alice", "github-git-control", "shorthand-control"],
+)
+def test_a_shorthand_row_an_ssh_source_named_keys_its_remote_and_contacts_its_user(
+    _fresh_ssh_sources, monkeypatch, source: str | None, row: str, remote: str, contact: str
+) -> None:
+    """The lock row an ``ssh://user@host`` command-line source rereads as shorthand keeps
+    github.com's HTTPS cache key, and the cache contacts that source's user, never
+    ``git@`` (PR #7725 review, #7482)."""
+    from apm_cli.core.ssh_origins import note_ssh_source
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    if source is not None:
+        note_ssh_source(DependencyReference.parse(source))
+    dep = DependencyReference.parse(row)
+
+    key = cache_remote(dep)
+    reached = cache_contact(GitHubPackageDownloader(), dep, key) or key
+
+    assert key == remote
+    assert reached == contact
+
+
+@pytest.mark.parametrize(
+    ("declared", "contact"),
+    [
+        ("ssh://git@github.com/o/r.git", "git@github.com:o/r.git"),
+        ("ssh://alice@github.com/o/r.git", "alice@github.com:o/r.git"),
+        ("https://github.com/o/r.git", "https://github.com/o/r"),
+    ],
+    ids=["ssh-git", "ssh-alice", "https-control"],
+)
+def test_an_explicit_ssh_reference_contacts_its_ssh_remote(
+    monkeypatch, declared: str, contact: str
+) -> None:
+    """A dependency declared as ``ssh://`` keeps github.com's HTTPS cache key, and the
+    cache contacts its SSH URL, as a shorthand under --ssh does; an explicit
+    ``https://`` reference keeps contacting HTTPS (#7483 review)."""
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    dep = DependencyReference.parse(declared)
+
+    key = cache_remote(dep)
+
+    assert key == "https://github.com/o/r"
+    assert (cache_contact(GitHubPackageDownloader(), dep, key) or key) == contact
+
+
+@pytest.mark.parametrize(
+    ("source", "row", "noted"),
+    [
+        ("ssh://deploy@git.corp.example/Team/Tool.git", "git.corp.example/Team/tool", None),
+        ("ssh://deploy@git.corp.example/Team/Tool.git", "git.corp.example/Team/Tool", "deploy"),
+        ("ssh://alice@github.com/Acme/Tools.git", "acme/tools", "alice"),
+    ],
+    ids=["case-sensitive-other-repo", "case-sensitive-same-repo", "github-case-insensitive"],
+)
+def test_an_ssh_source_marks_only_the_repository_it_names(
+    _fresh_ssh_sources, source: str, row: str, noted: str | None
+) -> None:
+    """On a host whose paths are case-sensitive, ``Team/Tool`` and ``Team/tool`` are two
+    repositories: only the one the SSH source named inherits SSH. github.com paths
+    are case-insensitive, so any casing does (#7482 review)."""
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+
+    note_ssh_source(DependencyReference.parse(source))
+    dep = DependencyReference.parse(row)
+
+    assert noted_ssh_user(dep.host, dep.port, dep.repo_url) == noted
+
+
+@pytest.mark.parametrize("prefer_ssh", [False, True], ids=["default", "ssh-flag"])
+@pytest.mark.parametrize(
+    ("source", "contact"),
+    [
+        (
+            "ssh://deploy@git.example.com:2222/team/repo.git",
+            "ssh://deploy@git.example.com:2222/team/repo.git",
+        ),
+        ("ssh://deploy@git.example.com/team/repo.git", "deploy@git.example.com:team/repo.git"),
+    ],
+    ids=["declared-port", "default-port"],
+)
+def test_a_reread_ssh_source_keeps_its_user_and_port_at_the_url_boundary(
+    _fresh_ssh_sources, monkeypatch, source: str, contact: str, prefer_ssh: bool
+) -> None:
+    """The shorthand row an ``ssh://user@host[:port]`` command-line source is written
+    as builds its SSH URL with that source's user and port, with or without --ssh
+    (#7482 review: the shared URL-building boundary restores the noted reference)."""
+    from apm_cli.core.ssh_origins import note_ssh_source
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    declared = DependencyReference.parse(source)
+    note_ssh_source(declared)
+    row = DependencyReference.parse(declared.to_canonical())
+    downloader = GitHubPackageDownloader(
+        protocol_pref=ProtocolPreference.SSH if prefer_ssh else None
+    )
+
+    assert downloader._build_repo_url(row.repo_url, use_ssh=True, dep_ref=row) == contact
