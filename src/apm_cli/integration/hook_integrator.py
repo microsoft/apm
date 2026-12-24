@@ -44,7 +44,11 @@ from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
-from apm_cli.integration.copilot_hook_paths import copilot_hook_target, kept_unmanaged_hook_file
+from apm_cli.integration.copilot_hook_paths import (
+    copilot_hook_target,
+    kept_unmanaged_hook_file,
+    plan_copilot_hooks,
+)
 from apm_cli.integration.hook_bundle import (
     copy_deployed_hook_bundle,
     decide_relocated_hook_folders,
@@ -1659,6 +1663,19 @@ class HookIntegrator(BaseIntegrator):
         if retired_hook_target(target.name):  # The harness never read the file (#6694).
             return HookIntegrationResult(0, 0, 0, [])
         if target.name == "copilot":
+            if self._overwrite_plan is not None:
+                plan_copilot_hooks(
+                    self,
+                    package_info,
+                    project_root,
+                    target,
+                    force=force,
+                    managed_files=managed_files,
+                    diagnostics=diagnostics,
+                    user_scope=user_scope,
+                    source_plan=source_plan,
+                )
+                return HookIntegrationResult(0, 0, 0, [])
             return self.integrate_package_hooks(
                 package_info,
                 project_root,
