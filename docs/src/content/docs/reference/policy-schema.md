@@ -55,7 +55,13 @@ The `<ref>` accepts:
 Do not embed credentials in direct policy URLs. APM strips URL userinfo,
 query strings, and fragments from policy cache metadata and diagnostics; use
 the repository forms above with the normal host authentication chain when
-possible.
+possible. One exception: a selected raw URL, chosen with
+`APM_POLICY_SOURCE` or the user `policy-source` key, accepts only a file or an
+`https://` URL and receives no ambient credentials, so a 401 or 403 refusal
+can be cleared only by putting an explicit credential in that URL itself. The
+credential is sent only to that host and stripped from cache metadata and
+diagnostics. Explicit `--policy`, `--policy-source` and `--policy-add`
+sources are not selections and can use a forge reference instead.
 
 ## Top-level fields
 

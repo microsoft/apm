@@ -27,6 +27,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from .discovery_support import explicit_origin_scope
+
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from pathlib import Path
 
@@ -227,7 +229,9 @@ def compose_explicit_policy(
         source = active_explicit_policy_source()
         if source is None:
             return discovered
-        return _compose_one(discovered, resolve(source), f"--policy {_redact_policy_ref(source)}")
+        with explicit_origin_scope():
+            resolved = resolve(source)
+        return _compose_one(discovered, resolved, f"--policy {_redact_policy_ref(source)}")
 
     from .attribution import RuleOrigins, extend_origins
 
@@ -240,7 +244,8 @@ def compose_explicit_policy(
         origins = None
     for source in additive_sources:
         try:
-            explicit = resolve(source)
+            with explicit_origin_scope():
+                explicit = resolve(source)
         except POLICY_DISCOVERY_ERRORS as exc:
             explicit = discovery_failure_result(exc)
         discovered = _compose_one(discovered, explicit, _redact_policy_ref(source))
