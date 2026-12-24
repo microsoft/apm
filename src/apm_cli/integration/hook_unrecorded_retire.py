@@ -249,3 +249,50 @@ def _name(json_path: Path, entry: dict, event, marker: str, *, marked: bool) -> 
     if printed is not None:
         printed[line] = True
     _rich_warning(line, symbol="warning")
+
+
+def record_own_hook_marker(
+    json_path: Path, sidecar_path: Path, hooks, marker: str, user_scope: bool
+) -> None:
+    """At user scope, record in this home's own receipt for *json_path* that *marker*'s
+    entries are its own, when the config (or its sidecar) holds them after this install's
+    write (#7606). A project has one installation: nothing to tell apart.
+    cost: one set intersection per merged-config write; a converged run writes nothing."""
+    if not user_scope:
+        return
+    from .config_file_provenance import record_hook_markers
+    from .hook_ownership import read_hook_object
+
+    held = {
+        entry.get("_apm_source")
+        for entries in (hooks.values() if isinstance(hooks, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+        if isinstance(entry, dict)
+    }
+    if marker not in held and sidecar_path.exists() and not sidecar_path.is_symlink():
+        try:
+            sidecar = read_hook_object(sidecar_path, regular_only=True)
+        except (OSError, ValueError):
+            sidecar = {}
+        held |= {
+            record.get("_apm_source")
+            for records in (sidecar.values() if isinstance(sidecar, dict) else ())
+            for record in (records if isinstance(records, list) else ())
+            if isinstance(record, dict)
+        }
+    if marker in held:
+        record_hook_markers(json_path, {marker})
+
+
+def own_stale_markers(json_path: Path, unrecorded) -> tuple[list[str], bool]:
+    """``(named, attributed)``: the unrecorded markers this home names in *json_path*.
+
+    With this home's own record of its markers there (#7606), only those are its own; an
+    earlier record without them names every unrecorded marker, as before (never silent).
+    """
+    from .config_file_provenance import recorded_hook_markers
+
+    own = recorded_hook_markers(json_path)
+    if own is None:
+        return sorted(unrecorded), False
+    return sorted(set(unrecorded) & own), True

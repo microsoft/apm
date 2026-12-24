@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
 
 pytestmark = [
@@ -219,12 +220,12 @@ def test_a_home_without_its_lockfile_retires_no_hooks_and_says_so(
     again = homes.a("install", "-g")
     said = again.stdout + again.stderr
     assert _DISABLED in said and "no readable apm.lock.yaml" not in said, said
-    kept = [line for line in said.splitlines() if "Kept APM's hooks of " in line]
-    assert len(kept) == 1 and "_local/b-pkg" in kept[0] and "a-pkg" not in kept[0], said
+    # B's entry is B's, by A's own record of its entries (#7606): A never names it.
+    assert "Kept APM's hooks" not in said, said
     text = hooks.read_text(encoding="utf-8")
     assert "echo a-guard" not in text and "echo b-guard" in text, text
 
-    # A holds nothing in ~/.codex now: it stops naming B's entries, then converges (I2).
+    # A holds nothing in ~/.codex now: it stays silent, then converges (I2).
     first = homes.a("install", "-g")
     assert "Kept APM's hooks" not in first.stdout + first.stderr
     assert hooks.read_text(encoding="utf-8") == text
@@ -385,3 +386,144 @@ def test_a_retired_hook_targets_old_hooks_are_still_retired_at_user_scope(
     assert "Kept APM's hooks" not in said, said
     hooks = windsurf / "hooks.json"
     assert not hooks.exists() or "echo old-guard" not in hooks.read_text(encoding="utf-8"), said
+
+
+_STALE_A_TWO = (
+    "Kept APM's hooks of _local/a-two in ~/.codex/hooks.json: this installation's "
+    "apm.lock.yaml records none of those packages, so APM cannot prove they are this "
+    "installation's. Remove those entries from that file yourself if no other APM_HOME "
+    "installs those packages."
+)
+
+
+def _kept(result) -> list[str]:
+    said = result.stdout + result.stderr
+    return [line for line in said.splitlines() if "Kept APM's hooks" in line]
+
+
+def _groups(hooks: Path, command: str) -> list[dict]:
+    """The hook groups in *hooks* that run *command*, as written."""
+    data = json.loads(hooks.read_text(encoding="utf-8"))
+    return [
+        group
+        for groups in data.get("hooks", {}).values()
+        for group in groups
+        if command in json.dumps(group)
+    ]
+
+
+def two_homes_share_codex_hooks(homes: _Homes, tmp_path: Path) -> Path:
+    """#7606: A deploys a-one and a-two and B deploys b-pkg, all into one
+    ~/.codex/hooks.json, through whichever engine *homes* runs."""
+    one = _hooked(tmp_path, "a-one", "echo a-one")
+    two = _hooked(tmp_path, "a-two", "echo a-two")
+    write(
+        homes.home / ".apm/apm.yml",
+        "name: a\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n"
+        f"    - {one}\n    - {two}\n",
+    )
+    write(
+        homes.home / ".apm-b/apm.yml",
+        "name: b\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n"
+        f"    - {tmp_path / 'b-pkg'}\n",
+    )
+    homes.a("install", "-g")
+    homes.b("install", "-g")
+    hooks = homes.home / ".codex/hooks.json"
+    for command in ("echo a-one", "echo a-two", "echo b-guard"):
+        assert _groups(hooks, command), hooks.read_text(encoding="utf-8")
+    return hooks
+
+
+def a_goes_stale_and_drops_codex(homes: _Homes, tmp_path: Path) -> None:
+    """A's lockfile stops recording a-two and A drops codex: a-one's entry is A's to
+    retire, a-two's is A's own stale entry, b-pkg's is B's."""
+    lock = homes.home / ".apm/apm.lock.yaml"
+    data = load_yaml(lock)
+    data["dependencies"] = [d for d in data["dependencies"] if "a-two" not in json.dumps(d)]
+    dump_yaml(data, lock)
+    write(
+        homes.home / ".apm/apm.yml",
+        "name: a\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        f"    - {tmp_path / 'a-one'}\n",
+    )
+
+
+def a_holds_two_stale_entries_of_its_own(homes: _Homes, tmp_path: Path) -> Path:
+    hooks = two_homes_share_codex_hooks(homes, tmp_path)
+    a_goes_stale_and_drops_codex(homes, tmp_path)
+    return hooks
+
+
+def test_a_home_names_only_its_own_stale_entries_in_a_shared_hooks_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7606: A names a-two, its own stale entry, never B's b-pkg (main names both), and
+    leaves B's entries byte-equal while it retires a-one."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
+    b_groups = _groups(hooks, "echo b-guard")
+
+    narrowed = homes.a("install", "-g")
+    said = narrowed.stdout + narrowed.stderr
+    assert _kept(narrowed) == [_STALE_A_TWO], said
+    assert _DISABLED in said, said
+    assert not _groups(hooks, "echo a-one") and _groups(hooks, "echo a-two"), said
+    assert _groups(hooks, "echo b-guard") == b_groups, said
+
+
+def test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7606: after A retires a-one, each later install names a-two again (main goes
+    silent: it forgot A's record). Each repeat writes nothing; once the user removes
+    a-two's entry, A names nothing, B's entries stay, and a repeat writes 0 bytes."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
+    b_groups = _groups(hooks, "echo b-guard")
+    first = homes.a("install", "-g")
+    assert _kept(first) == [_STALE_A_TWO], first.stdout + first.stderr
+
+    before = tree_digest(homes.home)
+    for _ in range(2):
+        again = homes.a("install", "-g")
+        assert _kept(again) == [_STALE_A_TWO], again.stdout + again.stderr
+        assert tree_digest(homes.home) == before
+
+    data = json.loads(hooks.read_text(encoding="utf-8"))
+    for event, groups in data["hooks"].items():
+        data["hooks"][event] = [g for g in groups if "echo a-two" not in json.dumps(g)]
+    hooks.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    removed = homes.a("install", "-g")
+    assert _kept(removed) == [], removed.stdout + removed.stderr
+    assert _groups(hooks, "echo b-guard") == b_groups
+    before = tree_digest(homes.home)
+    repeat = homes.a("install", "-g")
+    assert _kept(repeat) == [], repeat.stdout + repeat.stderr
+    assert tree_digest(homes.home) == before
+
+
+def test_a_receipt_without_hook_markers_names_every_unrecorded_entry_as_before(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7606 fallback (QL): a receipt an earlier APM wrote holds no hook_markers, so A
+    cannot tell its entries from B's: it names every unrecorded one, as main does, and
+    is never silent."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
+    stripped = 0
+    for shard in (homes.home / ".apm/deployment-receipts/config-files").glob("*.json"):
+        data = json.loads(shard.read_text(encoding="utf-8"))
+        rows = [row for row in data.get("files", []) if "hook_markers" in row]
+        for row in rows:
+            del row["hook_markers"]
+        if rows:
+            shard.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        stripped += len(rows)
+    assert stripped == 1
+
+    narrowed = homes.a("install", "-g")
+    assert _kept(narrowed) == [
+        _STALE_A_TWO.replace("_local/a-two in", "_local/a-two, _local/b-pkg in")
+    ], narrowed.stdout + narrowed.stderr
+    assert _groups(hooks, "echo a-two") and _groups(hooks, "echo b-guard")

@@ -1525,6 +1525,12 @@ class HookIntegrator(BaseIntegrator):
             changed = not settled and self.write_text_if_changed(
                 json_path, rendered, write_seam.atomic_write_text
             )
+        # This home's own entries in a user-scope file other APM_HOMEs may share (#7606).
+        from apm_cli.integration.hook_unrecorded_retire import record_own_hook_marker
+
+        record_own_hook_marker(
+            json_path, sidecar_path, json_config[container], source_marker, user_scope
+        )
 
         result = HookIntegrationResult(
             files_integrated=hooks_integrated if changed else 0,

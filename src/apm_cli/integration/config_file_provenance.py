@@ -27,7 +27,7 @@ import os
 import secrets
 import stat
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -800,8 +800,9 @@ def _plan_write(path: Path, before: bytes | None, manifest_root: Path | None) ->
         store = _Store.load()
         origin = _origin_before_write(store, path, before, manifest_root)[1]
         key = config_file_key(path)
-        if origin is Origin.PREEXISTING and _origin(store.files.get(key)) is not origin:
-            store.files[key] = {"origin": origin.value, "hash": _digest(before)}
+        row = store.files.get(key)
+        if origin is Origin.PREEXISTING and _origin(row) is not origin:
+            store.files[key] = {"origin": origin.value, "hash": _digest(before), **_markers(row)}
             store.save()
         return origin
     except _StoreBusy as exc:
@@ -834,7 +835,7 @@ def _note(
         return  # a new legacy record never claims a bare skeleton (#5038, #5067)
     key = config_file_key(path)
     _note_first_record(found, recorded)
-    row: dict[str, Any] = {"origin": origin.value, "hash": _digest(after)}
+    row: dict[str, Any] = {"origin": origin.value, "hash": _digest(after), **_markers(recorded)}
     try:
         # The file's identity, so another path to it still finds this record (#5189).
         info = os.stat(path)
@@ -979,6 +980,45 @@ def vouches_for_current_bytes(
         and _prior_digest(store.history.get(key), journal) == _digest(prior)
         and store.local()
     )
+
+
+# The hook markers this installation deployed into a merged hook config other APM_HOMEs
+# may share (#7606): its own entries, told apart from another home's by its own record.
+_HOOK_MARKERS = "hook_markers"
+
+
+def _markers(row: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The hook markers *row* holds, kept across a rewrite of its record (#7606)."""
+    known = row.get(_HOOK_MARKERS) if isinstance(row, Mapping) else None
+    return {_HOOK_MARKERS: known} if isinstance(known, list) else {}
+
+
+def record_hook_markers(path: str | os.PathLike[str], markers: Iterable[str]) -> None:
+    """Add *markers* to *path*'s record; nothing is written when it holds them already."""
+    try:
+        store = _Store.load()
+        key, row = store.lookup(Path(path))
+        known = row.get(_HOOK_MARKERS) if row is not None else None
+        held = set(known) if isinstance(known, list) else set()
+        if row is None or set(markers) <= held:
+            return
+        store.files[key] = {**row, _HOOK_MARKERS: sorted(held | set(markers))}
+        store.save()
+    except (OSError, _UnreadableStore):
+        _log.debug("Could not record the hook markers of %s", path, exc_info=True)
+
+
+def recorded_hook_markers(path: str | os.PathLike[str]) -> frozenset[str] | None:
+    """The hook markers this installation recorded deploying into *path*; ``None`` for no
+    record, or one an earlier APM wrote without them."""
+    try:
+        row = _Store.load().lookup(Path(path))[1]
+    except (OSError, _UnreadableStore):
+        return None
+    known = row.get(_HOOK_MARKERS) if row is not None else None
+    if not isinstance(known, list):
+        return None
+    return frozenset(m for m in known if isinstance(m, str))
 
 
 def forget_config_file(path: str | os.PathLike[str]) -> None:

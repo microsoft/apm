@@ -145,9 +145,17 @@ def reconcile_dropped_targets(
                 ),
             )
             if unrecorded:
-                _note_unrecorded(json_path, sorted(unrecorded), project_root, user_scope)
-                if stats["errors"] == errors_before and _retired_all_own(
-                    before[sidecar_path], own_markers
+                from .hook_unrecorded_retire import own_stale_markers
+
+                named, attributed = own_stale_markers(json_path, unrecorded)
+                if named:
+                    _note_unrecorded(json_path, named, project_root, user_scope)
+                # A home still holding its own stale entries keeps its record, so the next
+                # install names them again (#7606); only another home's are left behind.
+                if (
+                    stats["errors"] == errors_before
+                    and _retired_all_own(before[sidecar_path], own_markers)
+                    and not (attributed and named)
                 ):
                     _forget_written(json_path, sidecar_path)
         except PathTraversalError as exc:
