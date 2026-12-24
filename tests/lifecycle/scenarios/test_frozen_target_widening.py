@@ -642,14 +642,16 @@ def test_a_skill_with_no_lock_rows_and_a_file_of_your_own_survives_two_installs(
     assert law_c.capture(roots) == settled, "a passing leg changed the project"
 
 
+@pytest.mark.parametrize("native", [False, True], ids=["package-skill", "native-skill"])
 def test_a_skill_with_some_lock_rows_missing_and_no_install_record_is_kept(
-    lifecycle_world,
+    lifecycle_world, native: bool
 ) -> None:
     """#7697 review: the folder row and one file row are missing and this machine holds
     no record of the earlier install (a fresh clone). One install keeps every file the
-    skill ships, byte-equal, with no error, and a second install changes nothing."""
+    skill ships, byte-equal, with no error, and a second install changes nothing; a
+    package that is itself the skill behaves the same."""
     world = lifecycle_world
-    folder, shipped = _local_skill_installed(world, native=False, rewritten=True)
+    folder, shipped = _local_skill_installed(world, native=native, rewritten=True)
     _rows_dropped(world, [folder, f"{folder}/ref.md"])
     for records in (world.home / ".apm", world.apm_home):
         shutil.rmtree(records / "deployment-receipts", ignore_errors=True)
@@ -667,3 +669,60 @@ def test_a_skill_with_some_lock_rows_missing_and_no_install_record_is_kept(
     again = driver.run(world, ("install", "--no-frozen"))
     assert again.returncode == 0, again.stdout + again.stderr
     assert law_c.capture(roots) == settled, "a second install changed the project"
+
+
+def _records(world) -> list:
+    return [world.home / ".apm" / "deployment-receipts", world.apm_home / "deployment-receipts"]
+
+
+def test_a_skill_whose_install_record_predates_its_current_bytes_is_kept(
+    lifecycle_world, tmp_path
+) -> None:
+    """#7697 review: SKILL.md already holds what this install writes, but this machine's
+    record of the earlier install, still matching the lock, names older bytes, and the
+    folder and ref.md rows are missing. One install keeps every file byte-equal with no
+    error (1.0.1 refused SKILL.md as edited); the next install records the folder again
+    without touching a deployed file, and a third changes nothing; frozen and audit pass."""
+    world = lifecycle_world
+    folder, _ = _local_skill_installed(world, native=False, rewritten=True)
+    lock_path = world.project / "apm.lock.yaml"
+    earlier_lock = lock_path.read_bytes()
+    for index, records in enumerate(_records(world)):
+        if records.is_dir():
+            shutil.copytree(records, tmp_path / str(index))
+    source = world.project / "pkgs/pk/.apm/skills/s/SKILL.md"
+    source.write_text(source.read_text(encoding="ascii") + "More.\n", encoding="ascii")
+    updated = driver.run(world, ("install", "--no-frozen"))
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    lock_path.write_bytes(earlier_lock)
+    for index, records in enumerate(_records(world)):
+        shutil.rmtree(records, ignore_errors=True)
+        if (tmp_path / str(index)).is_dir():
+            shutil.copytree(tmp_path / str(index), records)
+    current = {p.name: p.read_bytes() for p in (world.project / folder).iterdir()}
+    assert b"More." in current["SKILL.md"], current
+    _rows_dropped(world, [folder, f"{folder}/ref.md"])
+    roots = law_c.world_roots(world)
+
+    installed = driver.run(world, ("install", "--no-frozen"))
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    assert (installed.stdout + installed.stderr).isascii(), said
+    assert "stale" not in said, said
+    for name, data in current.items():
+        assert (world.project / folder / name).read_bytes() == data, (name, said)
+    deployed = law_c.capture(roots)["project"]
+    again = driver.run(world, ("install", "--no-frozen"))
+    assert again.returncode == 0, again.stdout + again.stderr
+    for name, data in current.items():
+        assert (world.project / folder / name).read_bytes() == data, name
+    recorded = law_c.capture(roots)
+    changed = set(recorded["project"].entries) ^ set(deployed.entries)
+    assert {e.relative_path for e in changed} == {"apm.lock.yaml"}, changed
+    settled = driver.run(world, ("install", "--no-frozen"))
+    assert settled.returncode == 0, settled.stdout + settled.stderr
+    assert law_c.capture(roots) == recorded, "a third install changed the project"
+    for name, result in _legs(world).items():
+        assert result.returncode == 0, (name, result.stdout + result.stderr)
+    assert law_c.capture(roots) == recorded, "a passing leg changed the project"

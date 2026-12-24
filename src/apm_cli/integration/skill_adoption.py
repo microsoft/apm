@@ -293,20 +293,23 @@ def trusted_output(
     destination: Path,
     ignore: Callable[[str, list[str]], list[str]],
     rows: Collection[str] | None,
+    targets: Sequence[Any] | None = None,
+    **scope: Any,
 ) -> bool:
     """Whether *destination* holds this install's output and its copy would accept it (#7697).
 
-    Besides equal bytes, every member needs the baseline the copy path trusts under the
-    same lock *rows*: this installation's receipt or the whole-tree adoption of
-    :func:`skill_tree_baselines`. Without one (a fresh clone with rows missing) the
-    folder is kept rather than refused.
+    Besides equal bytes, every member a lock *row* claims needs the baseline the copy
+    path trusts: this installation's receipt naming its current bytes, or the whole-tree
+    adoption of :func:`skill_tree_baselines`. Without one (a fresh clone with rows
+    missing) the folder is kept rather than refused; an unclaimed equal tree is adopted
+    (#3994).
     """
     if not tree_equals_install_output(integrator, source, destination, ignore):
         return False
     session = integrator._materialization_session
     if session is None or rows is None:
         return True
-    root, targets = session.root, integrator._skill_targets or ()
+    root, wanted = session.root, targets or integrator._skill_targets or ()
     folder = integrator._skill_path_entry(destination, root)
 
     def claimed(path: Path) -> bool:
@@ -314,12 +317,24 @@ def trusted_output(
         return member in rows or (path == destination / "SKILL.md" and folder in rows)
 
     adopted = skill_tree_baselines(
-        integrator, source, destination, ignore=ignore, owned=claimed, force=False
+        integrator,
+        source,
+        destination,
+        ignore=ignore,
+        owned=claimed,
+        force=False,
+        targets=targets,
+        **scope,
     )
     shipped = _rendered_members(
         source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
     )
-    return all(path in adopted or session.baseline(path, targets) for path in shipped)
+    return all(
+        not claimed(path)
+        or path in adopted
+        or session.baseline(path, wanted) == compute_file_hash(path)
+        for path in shipped
+    )
 
 
 def adoption_baselines(

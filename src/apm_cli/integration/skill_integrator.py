@@ -28,7 +28,6 @@ from apm_cli.integration.skill_adoption import (
     report_stale_kept_copies,
     self_owned,
     skill_tree_baselines,
-    tree_equals_install_output,
     trusted_output,
 )
 from apm_cli.integration.skill_bundle_routes import promoted_skill_name
@@ -1345,8 +1344,8 @@ class SkillIntegrator(BaseIntegrator):
             mine = rel_path in owned
             # A would-be collision equal to this install's output is adopted (#3994).
             may_adopt = target_existed and not force and not mine
-            unchanged = may_adopt and tree_equals_install_output(
-                self, package_path, target_skill_dir, native_ignore
+            unchanged = may_adopt and trusted_output(
+                self, package_path, target_skill_dir, native_ignore, owned
             )
             with self.writing_unless_kept(
                 sharers[root],
