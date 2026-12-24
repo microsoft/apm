@@ -232,7 +232,7 @@ def prepare_native_files(options: BuildOptions, check: bool, logger: CommandLogg
             output = resolve_effective_output_path(
                 config, MARKETPLACE_OUTPUTS[name], project, options.marketplace_path_overrides
             )
-            _reserve(reserved, output)
+            _reserve(reserved, ensure_path_within(output, project))
     if options.apm_yml_path.is_file():
         targets = manifest_target_restriction(
             load_yaml(options.apm_yml_path) or {}, options.apm_yml_path

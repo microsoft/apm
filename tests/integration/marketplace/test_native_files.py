@@ -429,3 +429,13 @@ def test_catalog_can_share_a_directory_with_native_files(tmp_path, script_hook):
     pack("--marketplace", "all", "--marketplace-path", "claude=plugins/demo/hooks/catalog.json")
     assert (tmp_path / "plugins/demo/hooks/catalog.json").is_file()
     assert (tmp_path / "plugins/demo/hooks/scripts/probe.py").is_file()
+
+
+def test_catalog_alias_for_native_output_is_rejected_before_writes(plugin, tmp_path):
+    make_link(tmp_path / "catalog-link", plugin)
+    before = snapshot(tmp_path)
+    output = pack(
+        "--marketplace", "all", "--marketplace-path", "claude=catalog-link/plugin.json", code=1
+    )
+    assert "Multiple writers" in output
+    assert snapshot(tmp_path) == before
