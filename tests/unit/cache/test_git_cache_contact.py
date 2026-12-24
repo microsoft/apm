@@ -1,0 +1,98 @@
+"""The persistent cache contacts a key URL through another URL this run (#7754).
+
+Under ``--ssh`` a GitLab, generic Git or Azure DevOps Server shorthand keys the
+cache by its canonical HTTPS URL and contacts its SSH URL: every network step
+uses the contact, the bare keeps the key as its origin, and the contact is not
+recorded as a move.
+"""
+
+from __future__ import annotations
+
+from contextlib import suppress
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from apm_cli.cache.git_cache import GitCache
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-OWN-git-cache-key-normalization", "P-LAW-outcome.transport_parity"),
+]
+
+_KEY = "https://gitlab.com/acme/tools"
+_CONTACT = "git@gitlab.com:acme/tools.git"
+_SHA = "a" * 40
+
+
+def _record_git(cache: GitCache, action) -> list[list[str]]:
+    """Run *action* with every git subprocess recorded and answered with success."""
+    captured: list[list[str]] = []
+
+    def _fake_run(*args, **kwargs):
+        captured.append([str(part) for part in (args[0] if args else kwargs["args"])])
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch("subprocess.run", side_effect=_fake_run), suppress(RuntimeError):
+        action()
+    return captured
+
+
+def test_the_bare_is_cloned_through_the_contact_and_keeps_the_key_as_origin(
+    tmp_path: Path,
+) -> None:
+    cache = GitCache(tmp_path)
+    cache._contacts[_KEY] = _CONTACT
+
+    commands = _record_git(cache, lambda: cache._ensure_bare_repo(_KEY, "shard1", _SHA))
+
+    clones = [c for c in commands if "clone" in c and "--bare" in c]
+    assert clones, commands
+    assert all(_CONTACT in c and _KEY not in c for c in clones), clones
+    origin = [c for c in commands if c[-3:-1] == ["config", "remote.origin.url"]]
+    assert origin and origin[-1][-1] == _KEY, commands
+    assert _KEY not in cache._moved, "a contact is not a move"
+
+
+def test_a_fetch_goes_through_the_contact(tmp_path: Path) -> None:
+    cache = GitCache(tmp_path)
+    cache._contacts[_KEY] = _CONTACT
+    bare = tmp_path / "bare"
+    bare.mkdir()
+
+    commands = _record_git(cache, lambda: cache._fetch_sha_into(bare, _KEY, _SHA))
+
+    fetches = [c for c in commands if "fetch" in c]
+    assert fetches and all(_CONTACT in c and _KEY not in c for c in fetches), commands
+    assert _KEY not in cache._moved
+
+
+def test_ref_resolution_goes_through_the_contact(tmp_path: Path) -> None:
+    cache = GitCache(tmp_path)
+    cache._contacts[_KEY] = _CONTACT
+    with patch.object(cache, "_ls_remote_resolve", return_value=_SHA) as resolve:
+        assert cache._resolve_sha(_KEY, "main") == _SHA
+    assert resolve.call_args.args[0] == _CONTACT
+
+
+def test_without_a_contact_every_step_uses_the_key(tmp_path: Path) -> None:
+    cache = GitCache(tmp_path)
+
+    commands = _record_git(cache, lambda: cache._ensure_bare_repo(_KEY, "shard1", _SHA))
+
+    clones = [c for c in commands if "clone" in c and "--bare" in c]
+    assert clones and all(_KEY in c for c in clones), clones
+    assert cache._contact(_KEY) == _KEY
+
+
+def test_get_checkout_registers_the_contact_only_when_it_differs(tmp_path: Path) -> None:
+    cache = GitCache(tmp_path)
+    with patch.object(cache, "_get_checkout", side_effect=RuntimeError("stop")):
+        with suppress(RuntimeError):
+            cache.get_checkout(_KEY, "main", contact_url=_KEY)
+        assert cache._contacts == {}
+        with suppress(RuntimeError):
+            cache.get_checkout(_KEY, "main", contact_url=_CONTACT)
+    assert cache._contacts == {_KEY: _CONTACT}
+    assert cache._contact(_KEY) == _CONTACT

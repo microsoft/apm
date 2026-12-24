@@ -312,7 +312,11 @@ class GitHubPackageDownloader:
         return repository_url
 
     def _cache_git_env(
-        self, dep_ref: DependencyReference, remote_url: str | None = None
+        self,
+        dep_ref: DependencyReference,
+        remote_url: str | None = None,
+        *,
+        contact: bool = False,
     ) -> dict[str, str]:
         """Return the subprocess environment for persistent Git cache operations.
 
@@ -320,6 +324,8 @@ class GitHubPackageDownloader:
         GitCache performs network fetches as well as local checkout operations, so
         it needs the same credential-suppression fence as direct HTTP transport.
         ``remote_url`` selects the transport policy; it defaults to HTTPS.
+        A *contact* URL (the SSH remote ``--ssh`` contacts, #7754) resolves its
+        context through that remote's policy, so no HTTPS credential is looked up.
         """
         from .git_auth_env import GitAuthEnvBuilder
         from .transport_selection import ado_services_ssh
@@ -343,7 +349,7 @@ class GitHubPackageDownloader:
             return GitAuthEnvBuilder.subprocess_env_dict(
                 anonymous_git_env(self.auth_resolver, None)
             )
-        auth_ctx = self._resolve_dep_auth_ctx(dep_ref)
+        auth_ctx = None if contact else self._resolve_dep_auth_ctx(dep_ref)
         if remote_url is None:
             remote_url = self._build_repo_url(
                 dep_ref.repo_url,
@@ -373,9 +379,13 @@ class GitHubPackageDownloader:
         sparse_paths: list[str] | None = None,
     ) -> Path:
         """Return a persistent checkout using the canonical auth fallback."""
+        from .cache_remote import cache_contact
         from .git_auth_env import GitAuthEnvBuilder
 
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
+        # Where the cache clones and fetches; the key above stays (#7754).
+        contact = cache_contact(dep_ref, self.auth_resolver, getattr(self, "_protocol_pref", None))
+        contact_url = None if contact == dep_ref.to_github_url() else contact
         if (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),
@@ -402,6 +412,7 @@ class GitHubPackageDownloader:
                     env=attempt_env,
                     sparse_paths=sparse_paths,
                     label=dep_ref.get_unique_key(),
+                    contact_url=contact_url,
                 )
 
             checkout = self.auth_resolver.try_with_fallback(
@@ -422,10 +433,13 @@ class GitHubPackageDownloader:
                 locked_sha=locked_sha,
                 env=self._cache_git_env(
                     dep_ref,
-                    remote_url=None if cache_remote == repository_url else cache_remote,
+                    remote_url=contact_url
+                    or (None if cache_remote == repository_url else cache_remote),
+                    contact=contact_url is not None,
                 ),
                 sparse_paths=sparse_paths,
                 label=dep_ref.get_unique_key(),
+                contact_url=contact_url,
             )
         resolver = getattr(self, "_tiered_resolver", None)
         if (
