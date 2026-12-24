@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 
@@ -387,3 +388,42 @@ def test_a_deny_under_an_unused_replace_name_is_lifted_by_the_printed_command(
     rerun = apm("install")
     assert rerun.returncode == 0, rerun.stdout + rerun.stderr
     assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], rerun.stdout
+
+
+def test_the_pin_hint_names_a_replacement_whose_original_name_holds_a_deny_it_lifts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5045313940: ``replace:`` points acme/hooky at ../local-hooky, apm.yml's
+    executables.deny names acme/hooky for mcp, and ../local-hooky holds a content-blind
+    hooks grant. Approving ../local-hooky clears that deny, so install's 'Pin:' names
+    it; run as printed it exits 0 and a rerun changes no byte. Red on 1d8b4aba: the
+    hint leaves it out."""
+    isolated, project, env = _replaced_world(tmp_path)
+    replacement = isolated.work_root / "local-hooky" / "apm.yml"
+    data = load_yaml(replacement)
+    server = {"name": "hooky-srv", "registry": False, "transport": "stdio", "command": "echo"}
+    data["dependencies"] = {"mcp": [server]}
+    dump_yaml(data, replacement)
+    manifest = load_yaml(project / "apm.yml")
+    manifest["executables"] = {
+        "allow": {_SELECTED: {"hooks": True}},
+        "deny": {_ORIGINAL: {"mcp": True}},
+    }
+    dump_yaml(manifest, project / "apm.yml")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str):
+        return runner.run(args, cwd=project, env=env)
+
+    installed = apm("install")
+
+    out = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, out
+    pins = re.findall(r"Pin: (apm approve \S+)", out)
+    assert [shlex.split(pin)[2:] for pin in pins] == [[_SELECTED]], out
+    first = apm(*shlex.split(pins[0])[1:])
+    assert first.returncode == 0, first.stdout + first.stderr
+    pinned = (project / "apm.yml").read_bytes()
+    again = apm(*shlex.split(pins[0])[1:])
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (project / "apm.yml").read_bytes() == pinned

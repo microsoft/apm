@@ -550,6 +550,30 @@ def test_native_plugin_reaching_apm_owned_paths_cannot_be_approved(
     assert not _registered(chain)
 
 
+def test_a_plugin_approve_cannot_pin_is_named_in_no_printed_approve(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5045313791: a content-verified plugin whose hook runs .apm/ content, with a
+    content-blind grant: approve refuses it, so --pending, --list, install's hint and
+    audit --ci name no approve command for it, and --pending and --list state why.
+    Red on 1d8b4aba: --pending and --list print 'apm approve ./pkgs/np', which exits 1."""
+    chain = _native_chain(tmp_path, apm_binary_path, {"allow": {"./pkgs/np": {"hooks": True}}})
+    (chain.project / "pkgs" / "np" / "hooks" / "run-hook.cmd").write_text(
+        'exec "${CLAUDE_PLUGIN_ROOT}/.apm/run.sh"\n', encoding="utf-8"
+    )
+    installed = chain.ok("install", "--no-policy")
+    pending = chain.ok("approve", "--pending")
+    listing = chain.ok("approve", "--list")
+    audit = chain.run("audit", "--ci", "--no-policy")
+
+    for result in (installed, pending, listing, audit):
+        text = _text(result)
+        assert "apm approve ./pkgs/np" not in text and "apm approve './pkgs/np'" not in text, text
+    for result in (pending, listing):
+        assert "APM cannot pin files under .apm/ or apm.yml" in _text(result), _text(result)
+    assert chain.run("approve", "./pkgs/np").returncode == 1
+
+
 def test_native_plugin_per_file_hook_pins_never_register_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -19,7 +19,6 @@ from .executables import (
     LAYER_PROJECT_DENY,
     LAYER_USER_DENY,
     TRUST_DENIED,
-    _is_content_bound_key,
     _strip_version,
     canonical_exec_identity,
     resolve_exec_decision,
@@ -73,17 +72,46 @@ def approve_blockers(
 
 
 def _installed_declarations(manifest: Path, keys: list[str]) -> dict[str, Any]:
-    """The installed declaration ``apm approve`` would scan for each of *keys*."""
+    """The installed declaration ``apm approve`` would scan for each of *keys*.
+
+    An exact package key or replaced identity wins, port included; the port-blind
+    match is the fallback only when it names one package. A key it matches to more
+    than one maps to :data:`_AMBIGUOUS` (5045313896).
+    """
     from apm_cli.commands.approve import scan_installed_executable_packages
 
-    wanted = {canonical_exec_identity(_strip_version(key)): key for key in keys}
+    declarations = list(scan_installed_executable_packages(manifest))
     found: dict[str, Any] = {}
-    for decl in scan_installed_executable_packages(manifest):
-        for name in (decl.package_key, decl.original_identity):
-            key = wanted.get(canonical_exec_identity(_strip_version(name))) if name else None
-            if key is not None:
-                found.setdefault(key, decl)
+    for key in keys:
+        wanted = _strip_version(key)
+        exact = _distinct(
+            d
+            for d in declarations
+            for name in (d.package_key, d.original_identity)
+            if name and _strip_version(name) == wanted
+        )
+        if len(exact) == 1:
+            found[key] = exact[0]
+            continue
+        loose = _distinct(
+            d
+            for d in declarations
+            for name in (d.package_key, d.original_identity)
+            if name
+            and canonical_exec_identity(_strip_version(name)) == canonical_exec_identity(wanted)
+        )
+        if exact or len(loose) > 1:
+            found[key] = _AMBIGUOUS
+        elif loose:
+            found[key] = loose[0]
     return found
+
+
+_AMBIGUOUS = object()
+
+
+def _distinct(declarations: Iterable[Any]) -> list[Any]:
+    return list({id(d): d for d in declarations}.values())
 
 
 def approve_blocker(
@@ -91,22 +119,77 @@ def approve_blocker(
 ) -> str | None:
     """The cause ``apm approve <key>`` exits 1, else ``None``: the one predicate (#7566).
 
-    In approve's own order: installed bytes that differ from apm.lock.yaml, a blocking
+    In approve's own order: a package only a personal grant names that is not installed
+    here (*decl* ``None``), one the key cannot single out, installed bytes that differ
+    from apm.lock.yaml, definitions approve cannot pin (:func:`pin_refusal`), a blocking
     org dependency policy (*denied*, from :func:`approval_policy_denials`), then a deny
-    approving cannot lift (:func:`unliftable_deny`) on a type the package declares
-    (*decl*; every type when it is not installed). Every printed approve remedy with
-    known keys names a key only when this is ``None``.
+    approving cannot lift (:func:`unliftable_deny`) on a type the package declares.
+    Every printed approve remedy with known keys names a key only when this is ``None``.
     """
-    if decl is not None and not decl.content_verified:
+    if decl is None and not _project_granted(ctx, key):
+        # A personal grant can name a package this scope never installs (5045313847);
+        # a project grant names one this scope's install records, maybe later this run.
+        where = "at user scope" if remedy_user_scope() else "in this project"
+        return f"not installed {where}"
+    if decl is None:
+        layer = unliftable_deny(ctx, (key,), ALL_EXEC_TYPES)
+        return deny_cause(layer) if layer else None
+    if decl is _AMBIGUOUS:
+        return "more than one installed package matches it; name it with its port"
+    if not decl.content_verified:
         from apm_cli.core.remediation import INSTALLED_FILES_DIFFER
 
         step = INSTALLED_FILES_DIFFER.for_scope(user_scope=remedy_user_scope()).sentence()
         return f"installed files differ from apm.lock.yaml; not approved. {step}"
-    if decl is not None and (denied or {}).get(_strip_version(decl.package_key)):
+    refusal = pin_refusal(decl)
+    if refusal is not None:
+        return refusal
+    if (denied or {}).get(_strip_version(decl.package_key)):
         return denied[_strip_version(decl.package_key)]
-    keys = (key,) if decl is None else (decl.package_key, key)
-    layer = unliftable_deny(ctx, keys, decl.exec_types if decl else ALL_EXEC_TYPES)
+    layer = unliftable_deny(ctx, (decl.package_key, key), decl.exec_types)
     return deny_cause(layer) if layer else None
+
+
+def _project_granted(ctx: Any, key: str) -> bool:
+    """Whether the scope's own store (``apm.yml``) grants *key*'s package."""
+    wanted = canonical_exec_identity(_strip_version(key))
+    return any(
+        canonical_exec_identity(_strip_version(name)) == wanted
+        for name in (getattr(ctx, "project_allow", None) or {})
+    )
+
+
+def pin_refusal(decl: Any, pins: list | None = None) -> str | None:
+    """Why ``apm approve`` cannot pin *decl*'s installed definitions, else ``None``.
+
+    The one check approve's recording (``_record_declaration``) and every printed
+    approve remedy share (5045313791): a native plugin that runs files under
+    ``.apm/`` or ``apm.yml`` (checked first, it is cheap), then an item with no
+    fingerprint. *pins* are the package's pins when the caller has read them.
+    """
+    if decl.native_plugin and decl.install_path:
+        from .trust import apm_owned_reference
+
+        reference = apm_owned_reference(Path(decl.install_path))
+        if reference is not None:
+            return (
+                f"{reference}; APM cannot pin files under .apm/ or apm.yml, so this plugin "
+                "cannot be approved. Ask the publisher to move them."
+            )
+    if pins is None:
+        from .trust import package_pins
+
+        pins = (
+            package_pins(
+                Path(decl.install_path), transitive=decl.depth > 1, native=decl.native_plugin
+            )
+            if decl.install_path is not None
+            else []
+        )
+    unpinnable = [pin for pin in pins if pin.fingerprint is None]
+    if not unpinnable:
+        return None
+    return "; ".join(f"cannot pin {p.exec_type} '{p.item}': {p.error}" for p in unpinnable)
 
 
 def deny_cause(layer: str) -> str:
@@ -126,15 +209,18 @@ def unliftable_deny(
     """
     from dataclasses import replace
 
+    from .executables_support import store_denies_for
+
     keys = list(keys)
     store = "user_deny" if user_store else "project_deny"
     denies = getattr(ctx, store)
-    names = {canonical_exec_identity(_strip_version(key)) for key in keys} if denies else set()
-    kept = {
-        key: value
-        for key, value in denies.items()
-        if _is_content_bound_key(key) or canonical_exec_identity(_strip_version(key)) not in names
+    replaced = getattr(ctx, "replaced_names", None) or {}
+    lifted = {
+        entry
+        for key in keys
+        for entry in store_denies_for(denies, key, replaced.get(_strip_version(key), ()))
     }
+    kept = {key: value for key, value in denies.items() if key not in lifted}
     lifted = replace(ctx, gate_enabled=True, **{store: kept})
     for key in keys:
         for exec_type in exec_types:
