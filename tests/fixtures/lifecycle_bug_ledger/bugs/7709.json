@@ -20,11 +20,11 @@
     "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_update_is_unchanged_by_the_recorded_targets",
     "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_declared_empty_targets_judges_only_the_recorded_rows",
     "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_dropped_target_is_cleaned_and_nothing_else",
-    "tests/unit/core/test_audit_target_decision.py::test_audit_targets_follow_the_recorded_user_rows",
+    "tests/unit/core/test_audit_target_decision.py::test_recorded_target_names",
     "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_cowork_row_removed_only_with_valid_provenance[receipt-less]",
     "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_cowork_row_removed_only_with_valid_provenance[receipt-less-unrenderable]",
     "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_cowork_row_removed_only_with_valid_provenance[edited]"
   ],
   "why_missed": "The user-scope audit cells used only detectable targets or a declared targets: list, so the recorded-target fallback never carried the decision; no oracle compared the audit target set with the targets the user lockfile recorded after row adoption rewrote their scope.",
-  "negative_control": "At main 9e2e36cb src and at v1.0.0 the three undeclared cells fail at audit --ci rc (1 == 0, '1 of 16 check(s) failed'), the edited/deleted cells fail their precision oracle (the untouched skill is also reported), the content-scan cell fails on 'Drift detected', and the targets: [] cell fails at its 'modified: .gemini/config/skills/alpha/SKILL.md' oracle; the owner table test returns ['copilot'] instead of ['antigravity']. The declared-targets, update -g and dropped-target controls pass on both."
+  "negative_control": "At main 9e2e36cb src and at v1.0.0 the three undeclared cells fail at audit --ci rc (1 == 0, '1 of 16 check(s) failed'), the edited/deleted cells fail their precision oracle (the untouched skill is also reported), the content-scan cell fails on 'Drift detected', and the targets: [] cell fails at its 'modified: .gemini/config/skills/alpha/SKILL.md' oracle; the recorded_target_names row user-lock-any-scope returns () instead of ('grok-cloud',). The declared-targets, update -g and dropped-target controls pass on both."
 }

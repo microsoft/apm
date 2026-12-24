@@ -80,10 +80,13 @@ def test_deployment_fallback_runs_only_without_declared_or_recorded_targets(
             "project",
             ("copilot", "grok-cloud"),
         ),
+        # #7709: the user lockfile's rows come back under the scope legacy_scope
+        # infers ("project"), so the user audit asks for every row (scope=None).
+        pytest.param([("grok-cloud", "project")], None, ("grok-cloud",), id="user-lock-any-scope"),
     ],
 )
 def test_recorded_target_names(
-    records: list[tuple[str, str]] | None, scope: str, expected: tuple[str, ...]
+    records: list[tuple[str, str]] | None, scope: str | None, expected: tuple[str, ...]
 ) -> None:
     lock = LockFile(_deployments_present=True)
     if records is not None:
@@ -126,31 +129,3 @@ def test_synthesized_legacy_targets_are_not_recorded_intent() -> None:
         )
         == ()
     )
-
-
-@pytest.mark.parametrize(
-    ("root", "user_scope", "expected"),
-    [(".apm", True, ["antigravity"]), ("proj", False, ["copilot"])],
-)
-def test_audit_targets_follow_the_recorded_user_rows(
-    tmp_path, monkeypatch, root: str, user_scope: bool, expected: list[str]
-) -> None:
-    """#7709: a user lock names its targets; the project scope is unchanged."""
-    from apm_cli.integration.targets import resolve_audit_targets
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    project = tmp_path / root
-    project.mkdir()
-    (project / "apm.yml").write_text("name: r\nversion: 0.0.0\n", encoding="utf-8")
-    value = ".gemini/config/skills/alpha/SKILL.md"
-    (project / "apm.lock.yaml").write_text(
-        "lockfile_version: '4'\nmanifest_targets: []\ndependencies:\n"
-        f"- repo_url: acme/skills\n  deployed_files:\n  - {value}\n"
-        "deployments:\n- kind: project-relative\n  target: antigravity\n"
-        f"  value: {value}\n  scope: user\n  owners:\n  - acme/skills\n"
-        "  active_owner: acme/skills\n",
-        encoding="utf-8",
-    )
-    targets = resolve_audit_targets(project, user_scope=user_scope)
-    assert [profile.name for profile in targets] == expected
