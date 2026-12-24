@@ -1118,7 +1118,8 @@ class GitCache:
                 ],
                 capture_output=True,
                 timeout=10,
-                env=cached_repo_env(git_subprocess_env(env)),
+                # Offline: a missing commit comes only through the fetch below (#7483).
+                env=cached_repo_env(git_subprocess_env(env), offline=True),
                 stdin=subprocess.DEVNULL,
             )
             if probe.returncode != 0 or "commit" not in probe.stdout:

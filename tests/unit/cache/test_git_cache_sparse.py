@@ -466,3 +466,36 @@ class TestDanglingSymlinkRepair:
         # No dangling symlink was ever reported (the stand-in is a plain
         # file), so the cone must stay narrow -- no repair should fire.
         assert not (result / "shared").exists()
+
+
+def test_the_tag_only_commit_probe_never_lazy_fetches(tmp_path: Path) -> None:
+    """The ``cat-file -t`` probe of a staged partial clone runs offline: a missing
+    commit is fetched only through the contact the caller passes, never lazily from
+    the clone's canonical origin (e.g. HTTPS under --ssh, #7483 review)."""
+    import subprocess as sp
+
+    cache = GitCache(tmp_path / "cache")
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append((list(args), dict(kwargs.get("env") or {})))
+        return sp.CompletedProcess(args, 0, stdout="commit\n", stderr="")
+
+    with (
+        patch("apm_cli.cache.git_cache._is_ref_tip", return_value=False),
+        patch("apm_cli.cache.git_cache.run_git_text", side_effect=fake_run),
+        patch.object(GitCache, "_fetch_sha_into") as fetch,
+    ):
+        cache._fetch_tag_only_commit(
+            tmp_path / "staged",
+            "https://github.com/o/r",
+            "a" * 40,
+            partial=True,
+            contact="git@github.com:o/r.git",
+        )
+
+    probes = [env for args, env in calls if "cat-file" in args]
+    assert probes, calls
+    fence = [(env.get("GIT_NO_LAZY_FETCH"), env.get("GIT_ALLOW_PROTOCOL")) for env in probes]
+    assert fence == [("1", "none")] * len(probes), fence
+    fetch.assert_not_called()
