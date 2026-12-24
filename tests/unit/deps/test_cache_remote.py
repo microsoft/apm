@@ -189,18 +189,18 @@ def test_a_shorthand_row_an_ssh_source_named_keys_its_remote_and_contacts_its_us
     [
         ("ssh://git@github.com/o/r.git", True, "git@github.com:o/r.git"),
         ("ssh://alice@github.com/o/r.git", True, "alice@github.com:o/r.git"),
-        ("ssh://git@github.com/o/r.git", False, "https://github.com/o/r"),
+        ("ssh://git@github.com/o/r.git", False, "git@github.com:o/r.git"),
         ("https://github.com/o/r.git", True, "https://github.com/o/r"),
     ],
-    ids=["ssh-git", "ssh-alice", "no-ssh-flag-control", "https-control"],
+    ids=["ssh-git", "ssh-alice", "ssh-without-flag", "https-control"],
 )
-def test_an_explicit_ssh_reference_under_ssh_contacts_its_ssh_remote(
+def test_a_user_written_ssh_reference_contacts_its_ssh_remote(
     monkeypatch, declared: str, ssh_flag: bool, contact: str
 ) -> None:
-    """Under ``--ssh`` a dependency declared as ``ssh://`` keeps github.com's HTTPS
-    cache key and the cache contacts its SSH URL, so a cold install makes no HTTPS
-    cache clone first; without ``--ssh`` it keeps main's contact (#7304), and an
-    explicit ``https://`` reference keeps contacting HTTPS (#7483 review)."""
+    """A dependency the user wrote as ``ssh://`` keeps github.com's HTTPS cache key
+    and the cache contacts its SSH URL, with or without ``--ssh``, so a cold install
+    makes no HTTPS cache clone first; an explicit ``https://`` reference keeps
+    contacting HTTPS (#7483 review)."""
     from apm_cli.deps.cache_remote import cache_contact
     from apm_cli.deps.github_downloader import GitHubPackageDownloader
     from apm_cli.deps.transport_selection import ProtocolPreference
@@ -272,3 +272,23 @@ def test_a_reread_ssh_source_keeps_its_user_and_port_at_the_url_boundary(
     )
 
     assert downloader._build_repo_url(row.repo_url, use_ssh=True, dep_ref=row) == contact
+
+
+def test_a_marketplace_derived_ssh_reference_keeps_mains_cache_contact(monkeypatch) -> None:
+    """Control (#7483 review, QL ruling): a reference a marketplace resolved to an
+    ``ssh://`` source keeps main's cache contact; only a user-written one switches."""
+    from dataclasses import replace
+
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    dep = replace(
+        DependencyReference.parse("ssh://git@github.com/o/r.git"), marketplace_name="corp-market"
+    )
+
+    key = cache_remote(dep)
+
+    assert key == "https://github.com/o/r"
+    assert cache_contact(GitHubPackageDownloader(), dep, key) is None

@@ -1266,3 +1266,20 @@ def test_github_token_never_reaches_a_different_rewrite_host(
             if any(_REWRITE_TOKEN in value for value in request.header_values())
         ]
         assert leaked == [], leaked
+
+
+def test_a_user_written_ssh_dependency_fills_the_cache_over_ssh(cache_world: _World) -> None:
+    """Control for the marketplace ruling (#7483 review): a dependency the user wrote
+    as ``ssh://`` in apm.yml fills a cold persistent cache over SSH without ``--ssh``,
+    and sends no HTTPS Git request. (A marketplace-derived ``ssh://`` reference keeps
+    main's cache contact: test_marketplace_dependency_confusion_lifecycle.)"""
+    w = cache_world
+    project = w.project("user-written-ssh", [f"ssh://git@github.com/{_SLUG}.git"])
+
+    cold = w.run(("install", "--policy", str(w.policy)), project)
+
+    _ok(cold)
+    assert set(cold.ssh_targets) == {"git@github.com"}, cold.output
+    assert cold.remote_https_execs == 0, cold.git_calls
+    assert all(not url.startswith("https://") for _, url in cold.git_calls), cold.git_calls
+    assert any(sub == "clone" for sub, _ in cold.git_calls), cold.git_calls

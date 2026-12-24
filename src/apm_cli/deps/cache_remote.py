@@ -96,17 +96,22 @@ def cache_contact(downloader: Any, dep_ref: DependencyReference, remote: str) ->
     """The URL this run's cache git calls reach when it differs from *remote* (#7483).
 
     The transport owner decides it with this run's preference: under an SSH
-    preference (``--ssh``, which an ``ssh://`` reference also follows) or an SSH
-    command-line source of this run, the cache fetches the SSH clone URL while
-    *remote* keeps keying the cache. Without ``--ssh`` a reference with an explicit
-    scheme keeps :func:`cache_remote`'s contact, as on main (#7304). ``None`` means
-    the cache contacts *remote*.
+    preference, an ``ssh://`` reference the user wrote (apm.yml or the command
+    line) or an SSH command-line source of this run, the cache fetches the SSH clone
+    URL while *remote* keeps keying the cache. A marketplace-derived reference, and
+    any other explicit scheme, keeps :func:`cache_remote`'s contact, as on main
+    (#7304). ``None`` means the cache contacts *remote*.
     """
-    from .transport_selection import ProtocolPreference, initial_transport_scheme
+    from .transport_selection import initial_transport_scheme
 
     pref = getattr(downloader, "_protocol_pref", None)
-    explicit = getattr(dep_ref, "explicit_scheme", None)
-    if dep_ref.artifactory_prefix or (explicit and pref != ProtocolPreference.SSH):
+    explicit = (getattr(dep_ref, "explicit_scheme", None) or "").lower()
+    from_marketplace = bool(
+        getattr(dep_ref, "is_marketplace", False)
+        or getattr(dep_ref, "marketplace_name", None)
+        or getattr(dep_ref, "marketplace_plugin_name", None)
+    )
+    if dep_ref.artifactory_prefix or (explicit and (explicit != "ssh" or from_marketplace)):
         return None
     if initial_transport_scheme(dep_ref, pref) != "ssh":
         return None
