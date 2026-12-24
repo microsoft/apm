@@ -1,0 +1,22 @@
+{
+  "issue": 7874,
+  "pr": 7883,
+  "fixed_in": "Unreleased",
+  "summary": "Three printed or reading paths from train O3 (#7873): the first-approval hint rendered package keys with shlex.join, whose single quotes cmd.exe keeps literally, so approve refused the printed command on Windows; a changed local bundle declared by a package the command was given (apm install ../outer) printed a bare 'apm install', which never installs outer; and unread_instructions stat-ed files outside its OSError handler, so a listable but unsearchable sub-folder failed apm compile. The hint now renders through install/manifest_journal.shell_words, the retry repeats the package arguments with --dev/--skill (typed_options.typed_install_packages, snapshotted for worker threads), and the count runs inside the handler.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/test_approve_first_approval_quoting.py::test_the_approve_step_quotes_a_path_for_the_shell_that_runs_it[windows-shell]",
+    "tests/unit/commands/test_approve_first_approval_quoting.py::test_the_approve_step_quotes_a_path_for_the_shell_that_runs_it[posix-shell]",
+    "tests/unit/install/test_bundle_integrity_remedy.py::test_a_declared_bundle_reruns_the_install_of_the_package_that_declares_it[in-command]",
+    "tests/unit/install/test_bundle_integrity_remedy.py::test_a_declared_bundle_reruns_the_install_of_the_package_that_declares_it[worker-thread]",
+    "tests/unit/primitives/test_nested_instructions.py::test_a_sub_folder_it_can_list_but_not_search_is_skipped_quietly",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_first_approval_hint_keeps_a_braced_local_path_as_data"
+  ],
+  "why_missed": "The quoting cell pinned the POSIX rendering as the only expectation, so no cell ran the hint under Windows rules; the bundle cells covered a bundle installed by path and a bundle the project manifest declares, never one a package argument declares; the nested-instruction cells ran as a user who can search every folder.",
+  "negative_control": "On main e843f17f src: test_the_approve_step_quotes_a_path_for_the_shell_that_runs_it[windows-shell] fails (the hint holds './pkgs/{profile}'), and both test_a_declared_bundle_reruns_the_install_of_the_package_that_declares_it rows fail (the step is a bare 'apm install'); the posix-shell row passes on main and here. test_a_sub_folder_it_can_list_but_not_search_is_skipped_quietly needs a non-root user on Python 3.12, where is_symlink() raises on EACCES; CI runs it red on main."
+}
