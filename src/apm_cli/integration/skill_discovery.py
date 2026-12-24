@@ -384,7 +384,9 @@ class SkillDiscovery:
         second copy installs once, and a differing copy still leaves the
         first copy installed. ``[!]`` is only for a selected skill that
         cannot be installed at all. An unselected skill's copies stay
-        silent, and without a selection behaviour is unchanged.
+        silent, and without a selection behaviour is unchanged. Under a
+        path pin covering the skill the line prints no ``--skill`` step,
+        because that step would add to the pin and be refused (#7802).
         """
         if tokens is None:
             return []
@@ -405,12 +407,25 @@ class SkillDiscovery:
                     f"identical to the one at {_shown([kept])}; installed once."
                 )
             if differing:
-                hint = self.add_hint(
-                    install_spec, tokens, next(s for s in shadows if s.differs).copy
+                # A path pin covering this skill (the kept path or any copy,
+                # the shadow_messages test) leaves no runnable --skill step:
+                # --skill adds to the pinned selection, so the printed command
+                # would be refused (#7802). Keep the line, print no command.
+                pinned = any(
+                    _path_selected(path, tokens)
+                    for path in (kept, *(s.copy.subpath for s in shadows))
+                )
+                hint = (
+                    ""
+                    if pinned
+                    else " "
+                    + self.add_hint(
+                        install_spec, tokens, next(s for s in shadows if s.differs).copy
+                    )
                 )
                 messages.append(
                     f"Skill '{_shown([first.kept.name])}' at {_shown(differing)} differs "
-                    f"from the one at {_shown([kept])}; {_shown([kept])} is installed. {hint}"
+                    f"from the one at {_shown([kept])}; {_shown([kept])} is installed.{hint}"
                 )
         return messages
 

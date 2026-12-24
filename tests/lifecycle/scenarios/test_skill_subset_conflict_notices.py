@@ -149,3 +149,43 @@ def test_shrinking_the_selection_never_adds_a_notice(lifecycle_world: World) -> 
     assert _conflict_lines(output) == [], output
     assert len(_dedup_info_lines(output)) == 1, output
     _assert_installed(world, sources)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"], ids=["project", "global"])
+def test_a_path_pin_over_a_shadow_prints_no_skill_step(lifecycle_world: World, scope: str) -> None:
+    """#7770 review / #7802: with `skills:` pinning the kept copy by path, the
+    differing-copy [i] line stays but prints no `--skill` step: `--skill` adds
+    to the pinned selection, so the printed step would be refused. Project
+    scope and `-g` alike."""
+    world = lifecycle_world
+    toolbox = world.project.parent / "toolbox"
+    toolbox.mkdir()
+    kept = _skill(toolbox, "skills/doc-weaver")
+    folder = toolbox / ".claude/skills/doc-weaver"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_bytes(
+        b"---\nname: doc-weaver\ndescription: doc-weaver skill.\nlicense: other\n---\ndoc-weaver\n"
+    )
+    manifest_path = (world.project if scope == "project" else world.apm_home) / "apm.yml"
+    if scope == "project":
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    else:
+        manifest = {"name": "user", "version": "1.0.0"}
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest["targets"] = ["claude"]
+    manifest["dependencies"] = {"apm": [{"path": str(toolbox), "skills": ["skills/doc-weaver"]}]}
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+
+    result = driver.run(world, ("install",), scope=scope)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    lines = [
+        line
+        for line in output.splitlines()
+        if "[i]" in line and "'doc-weaver'" in line and "differs" in line
+    ]
+    assert len(lines) == 1, output
+    assert "--skill" not in lines[0], output
+    root = world.project if scope == "project" else world.home
+    assert (root / _SKILLS / "doc-weaver" / "SKILL.md").read_bytes() == kept
