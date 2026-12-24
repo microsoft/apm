@@ -1,0 +1,31 @@
+{
+  "issue": 7906,
+  "pr": null,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci and apm install --frozen reported an unchanged deployment that apm 1.0.1 wrote with a parenthesised link it left as written (manual(v2).context.md) as drift after an upgrade, whenever the earlier-render proof could not find the package source file: a Kiro rule authored at the package root, a Kiro rule with a link in its description, a subpath or aliased package, an agent outside .apm/agents, or one target linked twice with two spellings. The proof (install/retired_renders.py _unrewritten_parenthesised) is now source-free: an old target with balanced parentheses, written as ../ steps plus a tail whose path components end the real target of today's link, that does not reach that target from the deployed file's folder, with every non-link span equal and the one locked hash; links are proven per position. install/retired_render_sources.py is removed.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_an_unchanged_1_0_1_parenthesised_link_verifies_after_upgrade[alias]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_an_unchanged_1_0_1_parenthesised_link_verifies_after_upgrade[description-link]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_an_unchanged_1_0_1_parenthesised_link_verifies_after_upgrade[kiro-root-rule]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_an_unchanged_1_0_1_parenthesised_link_verifies_after_upgrade[nested-agent]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_an_unchanged_1_0_1_parenthesised_link_verifies_after_upgrade[root-agent]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_an_unchanged_1_0_1_parenthesised_link_verifies_after_upgrade[subpath]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_an_unchanged_1_0_1_parenthesised_link_verifies_after_upgrade[two-spellings]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_a_changed_earlier_render_stays_drift_after_upgrade[other-file]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_a_changed_earlier_render_stays_drift_after_upgrade[link-text]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_a_changed_earlier_render_stays_drift_after_upgrade[edit-outside-links]",
+    "tests/lifecycle/upgrade/test_parenthesised_link_upgrade.py::test_a_changed_earlier_render_stays_drift_after_upgrade[lock-hash-mismatch]",
+    "tests/unit/install/test_retired_renders.py::test_two_spellings_of_one_target_render_by_position",
+    "tests/unit/install/test_retired_renders.py::test_an_old_link_that_reaches_the_real_target_is_left_to_the_spelling_proof"
+  ],
+  "why_missed": "The #7707 upgrade cells simulated the earlier apm by preloading the old link patterns into the candidate and covered only the layouts the source lookup knew (.apm skills, .apm/agents, .apm/instructions); no cell installed with the released 1.0.1 and then verified a root-authored Kiro rule, a description link, a subpath or aliased package linking a document outside .apm, or two spellings of one target.",
+  "negative_control": "TO FILL: red on the O5 tree (#7893) for every layout cell, green on the fix; the four controls stay red on both."
+}
