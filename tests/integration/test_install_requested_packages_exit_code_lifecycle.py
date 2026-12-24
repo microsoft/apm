@@ -43,12 +43,24 @@ class Outcome:
     exit_code: int
     message: str
     sibling: str = "good"
+    # What the ssh stub prints before it fails; only these rows allow the ssh transport.
+    ssh_error: str = ""
 
 
 _OUTCOMES = {
     "all-install": Outcome("other", 0, "Installed 2 APM dependencies"),
-    "connection-refused": Outcome("ssh://git@127.0.0.1:1/acme/gone.git", 1, "acme/gone"),
-    "authentication": Outcome("ssh://git@127.0.0.1:1/acme/private.git", 1, "acme/private"),
+    "connection-refused": Outcome(
+        "ssh://git@127.0.0.1:1/acme/gone.git",
+        1,
+        "acme/gone",
+        ssh_error="ssh stub: connect to host 127.0.0.1 port 1: Connection refused",
+    ),
+    "authentication": Outcome(
+        "ssh://git@127.0.0.1:1/acme/private.git",
+        1,
+        "acme/private",
+        ssh_error="ssh stub: Permission denied (publickey).",
+    ),
     "not-found": Outcome("missing", 1, "missing"),
     "plugin-skipped": Outcome("plugin", 0, "No selected target received this package"),
     "nothing-deployed": Outcome(
@@ -95,10 +107,12 @@ def test_exit_code_message_and_files_agree(
     outcome = _OUTCOMES[case]
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
-    if case == "authentication":
+    if outcome.ssh_error:
+        # The stub replaces ssh, so no row opens a connection.
         ssh = tmp_path / "ssh"
-        _write(ssh, "#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n")
+        _write(ssh, f"#!/bin/sh\necho '{outcome.ssh_error}' >&2\nexit 255\n")
         ssh.chmod(0o755)
+        env["GIT_ALLOW_PROTOCOL"] = "file:ssh"
         env["GIT_SSH_COMMAND"] = ssh.as_posix()
 
     packages = isolated.package_root
@@ -128,16 +142,17 @@ def test_exit_code_message_and_files_agree(
     )
 
     argv = ("install", *(("-g",) if user else ()), *(requested if named_in == "argv" else ()))
+    if outcome.ssh_error and named_in == "argv":
+        argv += ("--verbose",)  # git's own error for a named package is printed only then
     result = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120).run(
         argv, cwd=project, env=env
     )
 
     output = result.stdout + result.stderr
     evidence = f"args={argv}\nstdout={result.stdout}\nstderr={result.stderr}"
-    assert result.returncode == outcome.exit_code, (
-        f"expected exit {outcome.exit_code}, got {result.returncode}\n{evidence}"
-    )
+    # What #7677 leaves alone is checked before the exit code, so it cannot hide a regression.
     assert outcome.message in output, evidence
+    assert outcome.ssh_error in output, evidence
     assert output.isascii(), evidence
 
     # A failed apm.yml entry stops the install; a failed argument leaves the others installed.
@@ -151,5 +166,9 @@ def test_exit_code_message_and_files_agree(
     if case == "all-install":
         expected.add("other")
     assert deployed == expected, evidence
+    assert result.returncode == outcome.exit_code, (
+        f"expected exit {outcome.exit_code}, got {result.returncode}\n{evidence}"
+    )
+    # After the exit code: #7677 also records the packages it should have refused.
     recorded = manifest.read_text(encoding="utf-8")
     assert (requested[0] in recorded) == (named_in == "manifest" or not failed), evidence
