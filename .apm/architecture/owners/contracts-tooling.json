@@ -4,11 +4,12 @@
     {
       "id": "remediation-advice",
       "decision": "User-facing remediation advice: the command to run and the reported state it clears",
-      "owner": "core/remediation.py (Remediation catalog and renderers; its install/policy entries sit in core/remediation_install_policy.py, which it imports last and re-exports); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
+      "owner": "core/remediation.py (Remediation catalog and renderers; its install/policy entries sit in core/remediation_install_policy.py, which it imports last and re-exports); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies; install/local_bundle_flags.py renders the command a refused local bundle flag names (#7538)",
       "selectors": [
         "src/apm_cli/core/remediation.py",
         "src/apm_cli/core/remediation_install_policy.py",
-        "src/apm_cli/policy/allowlist_remedy.py"
+        "src/apm_cli/policy/allowlist_remedy.py",
+        "src/apm_cli/install/local_bundle_flags.py"
       ],
       "guards": [
         "contracts-tooling-kept-note-owner",

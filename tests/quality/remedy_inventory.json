@@ -3872,15 +3872,7 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/local_bundle_handler.py::_warn_staged_instructions | apm compile",
-      "command": "apm compile",
-      "placeholders": [],
-      "catalog": [
-        "bundle-instructions-staged"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/local_bundle_handler.py::_without_flags_remedy | apm install {args}",
+      "id": "src/apm_cli/install/local_bundle_flags.py::without_flags_remedy | apm install {args}",
       "command": "apm install {args}",
       "placeholders": [
         "{args}"
@@ -3890,6 +3882,14 @@
       ],
       "step": "J11:7",
       "outcome": "the printed local bundle install without the rejected --skill, run as printed, deploys the bundle's skills to .claude/skills"
+    },
+    {
+      "id": "src/apm_cli/install/local_bundle_handler.py::_warn_staged_instructions | apm compile",
+      "command": "apm compile",
+      "placeholders": [],
+      "catalog": [
+        "bundle-instructions-staged"
+      ]
     },
     {
       "id": "src/apm_cli/install/local_bundle_handler.py::bundle_denied_hint | apm approve {key}",
