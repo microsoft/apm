@@ -1,6 +1,6 @@
 {
   "issue": 7221,
-  "pr": 7221,
+  "pr": 7913,
   "fixed_in": "Unreleased",
   "summary": "Uninstall by path reported a second bundle instead of naming the Kiro hook that still ran the bundle's script after its ownership record was lost.",
   "failure_modes": ["ownership", "outcome"],

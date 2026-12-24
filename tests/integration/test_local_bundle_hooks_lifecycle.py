@@ -1781,9 +1781,9 @@ def test_uninstall_bundle_removes_kiro_scripts_and_claims(
     assert not (consumer / ".kiro" / "hooks" / "hookpkg").exists()
 
 
-@pytest.mark.parametrize("by_path", [False, True], ids=["name", "path"])
+@pytest.mark.parametrize("case", ["name", "path", "aliases", "unused"])
 def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
-    tmp_path: Path, apm_binary_path: Path, by_path: bool
+    tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
     """#4903 review: without its Kiro record, no kept hook file runs a deleted script."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
@@ -1791,6 +1791,8 @@ def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
     consumer = _approved_consumer(world, "kiro-no-record-consumer", key)
     (consumer / ".kiro").mkdir()
     world.apm(consumer, "install", str(bundle), "--target", "claude,kiro")
+    if case == "aliases":
+        world.apm(consumer, "install", str(bundle), "--as", "team-hooks", "--target", "claude,kiro")
     kiro_scripts = [c for c in _claims(world, consumer) if c.startswith(".kiro/hooks/hookpkg/")]
     assert kiro_scripts, _claims(world, consumer)
     hooks_dir = consumer / ".kiro" / "hooks"
@@ -1803,11 +1805,27 @@ def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
     assert descriptors, sorted(hooks_dir.iterdir())
     (consumer / ".kiro" / "apm-hooks.json").unlink()
 
+    if case == "unused":
+        (hook,) = descriptors
+        data = json.loads(hook.read_text(encoding="utf-8"))
+        data["hooks"][0]["action"]["command"] = "echo inline"
+        hook.write_text(json.dumps(data), encoding="utf-8")
+
     before = tree_bytes(consumer)
-    result = world.apm(consumer, "uninstall", str(bundle) if by_path else "hookpkg", expect=1)
+    result = world.apm(
+        consumer, "uninstall", "hookpkg" if case == "name" else str(bundle), expect=1
+    )
     text = output(result)
     assert tree_bytes(consumer) == before
     assert result.stdout.isascii() and result.stderr.isascii()
+    if case in ("aliases", "unused"):
+        other = "team-hooks" if case == "aliases" else descriptors[0].stem
+        assert result.stderr.strip() == (
+            f"[x] '{bundle.name}' matches 2 installed local bundles (hookpkg, {other}); "
+            "no changes were made. Run 'apm uninstall <installed-name>' to remove one "
+            "installed local bundle's hooks."
+        )
+        return
     assert result.stderr.strip() == (
         "[x] Hooks from local bundle 'hookpkg' could not all be removed "
         "(.kiro/hooks/hookpkg-hooks-pretooluse-1.json); they stay recorded. "
