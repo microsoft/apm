@@ -4585,11 +4585,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {...}",
-      "command": "apm install {scope}--verbose {...}",
+      "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {word}",
+      "command": "apm install {scope}--verbose {word}",
       "placeholders": [
-        "{...}",
-        "{scope}"
+        "{scope}",
+        "{word}"
       ],
       "step": "E04:4",
       "outcome": "diagnostic: names the credential source and the git ls-remote host tried; O8b asserts no durable root changes"
