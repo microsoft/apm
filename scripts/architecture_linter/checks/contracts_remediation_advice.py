@@ -46,7 +46,12 @@ PART_IMPORT_RULE_ID = "contracts-tooling-remediation-part-importers"
 _SRC = "src/apm_cli/"
 _OWNER = "src/apm_cli/core/remediation.py"
 # Catalog entries the owner imports and re-exports (move-only split of the owner).
-_PARTS = frozenset({"src/apm_cli/core/remediation_install_policy.py"})
+_PARTS = frozenset(
+    {
+        "src/apm_cli/core/remediation_install_policy.py",
+        "src/apm_cli/core/remediation_lockfile_state.py",
+    }
+)
 _OWNER_PARTS = frozenset({_OWNER, *_PARTS})
 BASELINE_PATH = ".apm/architecture/remediation-advice-baseline.json"
 

@@ -41,7 +41,10 @@ INVENTORY = ROOT / "tests" / "quality" / "remedy_inventory.json"
 JOURNEYS = ROOT / "tests" / "lifecycle" / "journeys"
 CATALOG_MODULE = "core/remediation.py"
 # Catalog entries the owner imports and re-exports (its move-only parts).
-CATALOG_PARTS = ("core/remediation_install_policy.py",)
+CATALOG_PARTS = (
+    "core/remediation_install_policy.py",
+    "core/remediation_lockfile_state.py",
+)
 SCHEMA = 1
 _MAPPING_KEYS = ("step", "outcome", "known")
 _RICH_TAG = re.compile(
