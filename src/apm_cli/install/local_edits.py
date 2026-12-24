@@ -419,19 +419,20 @@ def merged_entry_remediation(path: str, marker: str, deploy_root: Path, user_sco
     return f"{first} Then run '{command}' to restore a removed entry."
 
 
-def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
+def frozen_file_advice(drifted, lockfile, user_scope: bool, unresolved: bool = False) -> str:
     """The frozen pre-deploy remedy for edited files (RA-044, R191b).
 
     ``apm export-patch`` is offered only when an edited file belongs to an
     upstream package, as audit's drift render decides: for local-path and
-    project-local content it would exit 0 and write nothing.
+    project-local content it would exit 0 and write nothing. Edited bundle files
+    take the bundle step; *unresolved* deployed paths keep the general steps too.
     """
     from apm_cli.core.remediation import either_sentence
     from apm_cli.deps.file_provenance import LOCAL_BUNDLE_OWNER
 
     others = [drift for drift in drifted if drift.owner != LOCAL_BUNDLE_OWNER]
     advice = []
-    if others or not drifted:  # unresolved paths alone keep the general steps (#7522 review)
+    if others or unresolved or not drifted:  # unresolved paths keep the general steps
         exportable = any(is_upstream_package(drift.owner, lockfile) for drift in others)
         choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
         advice.append(either_sentence(*choices))

@@ -79,3 +79,51 @@ def test_an_edited_bundle_hook_file_names_the_bundle_reinstall_and_converges(
     converged = _user_state(world)
     world.apm(cwd, "install", "-g", "--frozen")
     assert _user_state(world) == converged
+
+
+def test_an_unresolved_dependency_path_beside_a_bundle_edit_names_both_steps(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7522 review: a frozen refusal with an edited bundle file AND a manifest
+    dependency's deployed file it cannot resolve (replaced by a link) names the
+    bundle step and the general steps; followed as printed, --frozen exits 0."""
+    from tests.integration._marketplace_pack_kit import write
+
+    world, bundle = _user_world(tmp_path, apm_binary_path)
+    world.env.pop("COPILOT_HOME", None)
+    cwd = world.isolated.work_root
+    home = world.isolated.home
+    dep = cwd / "dep-pkg"
+    write(dep / "apm.yml", "name: dep-pkg\nversion: 1.0.0\n")
+    skill_text = "---\nname: dep-skill\ndescription: d\n---\nBody\n"
+    write(dep / ".apm" / "skills" / "dep-skill" / "SKILL.md", skill_text)
+    manifest = home / ".apm" / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + f"dependencies:\n  apm:\n    - {dep}\n",
+        encoding="utf-8",
+    )
+    world.apm(cwd, "install", "-g")
+    world.apm(cwd, "install", "-g", str(bundle))
+    hook = home / ".copilot" / _HOOK_FILE
+    locked = hook.read_bytes()
+    hook.write_bytes(locked.replace(b"{", b'{"note": "mine", ', 1))
+    skill = home / ".agents" / "skills" / "dep-skill" / "SKILL.md"
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_bytes(skill.read_bytes())
+    skill.unlink()
+    skill.symlink_to(elsewhere)
+
+    refused = world.apm(cwd, "install", "-g", "--frozen", expect=1)
+
+    text = " ".join(output(refused).split())
+    assert ".agents/skills/dep-skill/SKILL.md: unsafe or unresolved deployed path" in text, text
+    assert "Move the edited files aside, then run 'apm install -g'" in text, text
+    assert _STEP in text, text
+    # Both steps as printed: move the files aside, run 'apm install -g', rerun the bundle.
+    skill.rename(skill.with_name("SKILL.md.aside"))
+    hook.rename(hook.with_name(hook.name + ".aside"))
+    world.apm(cwd, "install", "-g")
+    world.apm(cwd, "install", "-g", str(bundle))
+    assert hook.read_bytes() == locked
+    assert not skill.is_symlink() and skill.read_text(encoding="utf-8") == skill_text
+    world.apm(cwd, "install", "-g", "--frozen")
