@@ -28,13 +28,26 @@ omit `apm.yml` or keep it metadata-only, without `.apm/` or dependencies.
 Root `plugin.json` and `.claude-plugin/plugin.json` also take precedence
 over a co-located Codex compatibility overlay.
 
+A root `plugin.json` with the recognized Agent Plugins `$schema` also takes
+precedence over a co-located `.claude-plugin/plugin.json`, unless the package
+has an `apm.yml` with an `.apm/` folder or declared dependencies. APM then
+installs the package only as a [portable Agent Plugin](#agent-plugin-pluginjson-with-an-agent-plugins-schema):
+only the `copilot` target receives it; `claude`, `codex` and other targets
+receive nothing from it, even when `.claude-plugin/plugin.json` is valid.
+Without the root `plugin.json`, the same package installs as a Claude plugin
+collection.
+
 ## Codex compatibility bundle
 
 Use `apm install -g <package> --target codex` with Codex CLI **0.163.0 or later**
 on `PATH`. APM preserves the full `.codex-plugin/plugin.json` bundle and
 its manifest-referenced MCP resources, without loose skill/MCP registration
-or translation for other targets. Executable approval is required; fresh
-registrations stay disabled and existing native settings are preserved.
+or translation for other targets. With the executables approval gate off
+(the default), APM registers the bundle without an approval (a bundle that
+ships `bin/` also needs `--trust-bin` in a non-interactive run, or it is
+parked); with it on, the bundle is parked until `apm approve -g <package>`
+approves it. Either way,
+fresh registrations stay disabled and existing native settings are preserved.
 Native qualification was measured on macOS arm64 only.
 
 The qualified shape needs a native-discoverable skill with an unambiguous

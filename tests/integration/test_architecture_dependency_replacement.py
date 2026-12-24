@@ -186,7 +186,7 @@ def test_source_replacement_guard_rejects_owner_bypasses(path: str, old: str, ne
     [
         ("if not replacements_satisfied:", "if False:"),
         (
-            "InstallService._verify_frozen_local_content(request, lockfile, manifest_deps)",
+            "InstallService._verify_frozen_local_content(request, lockfile, manifest_deps, modules_dir)",
             "None",
         ),
     ],

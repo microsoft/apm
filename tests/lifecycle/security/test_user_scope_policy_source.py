@@ -106,6 +106,10 @@ def test_an_unreachable_user_source_fails_closed(lifecycle_world: World) -> None
 
     assert result.returncode == 1, _output(result)
     assert f"config policy-source https://{SOURCE_HOST}" in _output(result), _output(result)
+    # #7586: the refusal names the key, not a --policy flag nobody passed.
+    said = " ".join(_output(result).split())
+    assert "; a source set by the policy-source config key must load whatever" in said, said
+    assert "--policy source" not in said and ".); a " not in said, said
     assert not _deployed(world)
     assert _apm_home_bytes(world) == before
 

@@ -1098,6 +1098,40 @@ def test_consumer_preserves_registry_identity_on_structured_rewrite(monkeypatch)
     )
 
 
+@pytest.mark.req("req-mf-024")
+def test_consumer_skill_pin_keeps_registry_entry_despite_host_casing(monkeypatch, tmp_path):
+    """req-mf-024: an additive `--skill` pin honors the existing `id:` entry's
+    source when only the casing an enterprise default host keeps differs."""
+    from apm_cli.commands.install import _resolve_package_references
+    from apm_cli.config import _invalidate_config_cache
+
+    (tmp_path / "config.json").write_text(
+        '{"experimental": {"registries": true}}', encoding="utf-8"
+    )
+    monkeypatch.setenv("APM_HOME", str(tmp_path))
+    _invalidate_config_cache()
+    monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
+    current_deps = [
+        {"id": "Acme/Demo", "registry": "corp", "version": "1.0.0", "skills": ["alpha"]}
+    ]
+
+    _, invalid, *_ = _resolve_package_references(
+        ["Acme/Demo#1.0.0"],
+        current_deps,
+        {"acme/demo"},
+        skill_subset=("beta",),
+        skill_subset_from_cli=True,
+    )
+
+    assert invalid == []
+    assert current_deps == [
+        {"id": "Acme/Demo", "registry": "corp", "version": "1.0.0", "skills": ["alpha", "beta"]}
+    ]
+    assert_spec_contains(
+        "implementation MUST honor the existing entry's source when",
+    )
+
+
 # --- req-ext-001..002 --------------------------------------------------
 
 
