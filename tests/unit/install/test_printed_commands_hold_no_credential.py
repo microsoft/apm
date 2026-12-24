@@ -16,7 +16,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from apm_cli.install.manifest_journal import ManifestJournal, replay_abandoned_manifest
+from apm_cli.install.manifest_journal import (
+    ManifestJournal,
+    replay_abandoned_manifest,
+    shell_words,
+)
+from apm_cli.utils.credential_rendering import UNPRINTED_PACKAGE
 
 pytestmark = [
     pytest.mark.component,
@@ -87,7 +92,7 @@ def test_the_record_and_its_advice_never_hold_the_credential(
     said = _said(logger)
     assert secret not in said, said
     assert said.isascii(), said
-    assert "apm install '<your-package>' ./x" in said, said
+    assert f"apm install {shell_words([UNPRINTED_PACKAGE, './x'])}" in said, said
     assert "Type the package you gave in place of <your-package>" in said, said
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
 
@@ -138,12 +143,20 @@ def test_the_uninstall_retry_names_the_placeholder(tmp_path: Path) -> None:
 
     said = _said(logger)
     assert _SECRET not in said, said
-    assert "apm uninstall -g '<your-package>'" in said, said
+    assert f"apm uninstall -g {shell_words([UNPRINTED_PACKAGE])}" in said, said
 
 
 def _home_bytes() -> bytes:
-    home = Path(os.environ["APM_HOME"])
-    return b"".join(p.read_bytes() for p in sorted(home.rglob("*")) if p.is_file())
+    """Every file under APM home, but the record's owner lock, which this process holds
+    locked (Windows refuses to read a locked range); it holds no record content."""
+    home, read = Path(os.environ["APM_HOME"]), []
+    for path in sorted(home.rglob("*")):
+        if path.is_file():
+            try:
+                read.append(path.read_bytes())
+            except PermissionError:
+                assert path.name.endswith(".owner"), path
+    return b"".join(read)
 
 
 @pytest.mark.parametrize("written", ["now", "before-the-fix"])
@@ -169,8 +182,6 @@ def test_no_file_apm_home_keeps_for_a_crashed_install_holds_the_credential(
 
 @pytest.mark.parametrize("word", _AS_TYPED, ids=["ssh-git", "ssh-port", "https-user"])
 def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, word: str) -> None:
-    from apm_cli.install.manifest_journal import shell_words
-
     journal = _killed_add(workspace, [word])
 
     assert json.loads(journal.path.read_text(encoding="utf-8"))["packages"] == [word]
