@@ -2,6 +2,7 @@
 
 import builtins
 import contextlib
+import functools
 import os
 import sys
 import time
@@ -63,7 +64,7 @@ from apm_cli.install.finalization import (
     owes_elapsed_line,
     restore_apm_verbose,
 )
-from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
+from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand, probed_entry
 from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.helpers.ref_reuse import is_git_semver_resolution_eligible
 from apm_cli.install.helpers.security_scan import _pre_deploy_security_scan  # noqa: F401
@@ -100,7 +101,6 @@ from apm_cli.install.package_resolution import (
     apply_cli_skill_pin,
     borrow_cross_section_declarations,
     cli_skill_subset,
-    dependency_reference_to_yaml_entry,
     dependency_sections,
     persist_dependency_list_if_changed,
     propagate_existing_registry_source,
@@ -365,7 +365,11 @@ def _resolve_package_references(
                 package,
                 marketplace_dep_ref,
                 dependency_reference_cls=DependencyReference,
-                try_resolve_gitlab_direct_shorthand=_try_resolve_gitlab_direct_shorthand,
+                try_resolve_gitlab_direct_shorthand=functools.partial(
+                    _try_resolve_gitlab_direct_shorthand,
+                    protocol_pref=protocol_pref,
+                    allow_protocol_fallback=allow_protocol_fallback,
+                ),
                 resolve_artifactory_boundary=_resolve_artifactory_boundary,
                 auth_resolver=auth_resolver,
                 verbose=bool(logger and logger.verbose),
@@ -424,7 +428,8 @@ def _resolve_package_references(
                 else:
                     identity = routed_identity
             if explicit_source:
-                requested_entries.setdefault(canonical, dependency_reference_to_yaml_entry(dep_ref))
+                entry = probed_entry(dep_ref, direct_virtual_resolved, protocol_pref)
+                requested_entries.setdefault(canonical, entry)
         except ValueError as e:
             reason = str(e)
             _reject(invalid_outcomes, logger, package, reason)
@@ -463,6 +468,7 @@ def _resolve_package_references(
         # selectors before git semver eligibility can defer the raw-ref probe.
         # A catalog entry routed to a registry is never probed on Git (#4009).
         denied = identity_policy_refuses(dep_ref)  # never contact a denied source
+        probe_ref = declared_pins.probe_reference(dep_ref, declared_ref, current_deps)
         if not denied and (
             dep_ref.source == "registry"
             or existing_source_is_registry
@@ -485,7 +491,7 @@ def _resolve_package_references(
                     verbose=verbose,
                     auth_resolver=auth_resolver,
                     logger=logger,
-                    dep_ref=declared_pins.probe_reference(dep_ref, declared_ref),
+                    dep_ref=probe_ref,
                     protocol_pref=protocol_pref,
                     allow_protocol_fallback=allow_protocol_fallback,
                 )
@@ -531,7 +537,7 @@ def _resolve_package_references(
             reason = _local_path_failure_reason(dep_ref) or _ambiguous_subpath_hint(dep_ref)
             if not reason:
                 _kw = {"scope": scope, "protocol_pref": protocol_pref}
-                reason = probe_failure_reason(dep_ref, package, auth_resolver, verbose, **_kw)
+                reason = probe_failure_reason(probe_ref, package, auth_resolver, verbose, **_kw)
             _reject(invalid_outcomes, logger, package, reason)
 
     # A package that will not install records no ref pin (#4322).
