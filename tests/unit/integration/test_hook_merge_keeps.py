@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.integration.hook_merge_keeps import kept_script_claims
+from apm_cli.core.invocation_memo import invocation_scope
+from apm_cli.integration.hook_merge_keeps import kept_script_claims, retained_records
 from apm_cli.integration.targets import KNOWN_TARGETS
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
@@ -70,3 +71,27 @@ def test_a_former_twin_holds_the_script_it_runs_in_any_spelling(
 
     assert held == {script}
     assert len(named) == 1 and "a script of the removed package" in named[0], named
+
+
+@pytest.mark.parametrize(
+    ("owners", "kept"),
+    [
+        (("test/apkg", "test/hookpkg"), ["test/apkg", "test/hookpkg"]),
+        (("one/hookpkg", "two/hookpkg"), ["one/hookpkg"]),
+    ],
+    ids=["distinct-leaves", "shared-leaf"],
+)
+def test_identical_moved_copies_keep_one_record_per_leaf(owners: tuple, kept: list) -> None:
+    """Both packages' identical copies moved: each owner keeps its record (#7744).
+
+    Owners are told apart by leaf, as a legacy alias spells one: two packages
+    sharing a leaf stay one owner, as before.
+    """
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo x"}]}
+    hooks = {"PreToolUse": [], "SessionStart": [dict(entry), dict(entry)]}
+    sidecar = {"PreToolUse": [{**entry, "_apm_source": owner} for owner in owners]}
+
+    with invocation_scope():
+        retained = retained_records(hooks, sidecar, merging={"test/otherpkg"})
+
+    assert [r["_apm_source"] for r in retained.get("PreToolUse", [])] == kept
