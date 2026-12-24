@@ -1294,17 +1294,14 @@ def test_a_rejected_token_does_not_fail_a_public_repository_behind_a_mirror(
         assert served, [(r.host, r.target, r.status) for r in proxy.requests_to("github.com")]
 
 
-_MIRROR_SECRET = "LifecycleMirrorSecret".ljust(32, "0")
-
-
-def test_a_private_cross_host_mirror_validates_through_its_credential_helper(
+def test_a_private_same_host_mirror_still_validates_with_the_token(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """``apm install acme/tools`` where ``https://github.com/`` is rewritten to a
-    DIFFERENT HTTPS host that needs its own credential (a helper for that host), with
-    GITHUB_APM_PAT set. The anonymous mirror probe gets a 401 and steps aside; the
-    transport plan validates through the mirror's helper, as before the probe existed.
-    No request to the mirror carries the GitHub token (#7548 review)."""
+    """``apm install acme/tools`` where a same-host rewrite serves a PRIVATE mirror
+    that answers only to GITHUB_APM_PAT. The anonymous mirror probe gets a 401 and
+    steps aside; the transport plan validates with the token and the install
+    converges, as before the probe existed (#7548 review). (A cross-host rewrite is
+    refused at the rewrite check, with or without a token.)"""
     if shutil.which("git") is None:
         pytest.skip("git executable not available")
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
@@ -1316,17 +1313,26 @@ def test_a_private_cross_host_mirror_validates_through_its_credential_helper(
     packages.add_skill(package, _SKILL, _SKILL_TEXT)
     shutil.copytree(package.root, repository.worktree, dirs_exist_ok=True)
     shutil.rmtree(repository.worktree / "p")
-    repos.commit(repository, message="Seed private mirror fixture")
-    pattern = re.compile(r"^/acme/tools(?:\.git)?(?P<service>/.*)$")
-    expected = "Basic " + base64.b64encode(f"u:{_MIRROR_SECRET}".encode()).decode()
+    commit = repos.commit(repository, message="Seed private mirror fixture")
+    pattern = re.compile(r"^/mirror-org/tools(?:\.git)?(?P<service>/.*)$")
 
-    def mirror(request: ScriptedRequest) -> ScriptedResponse:
-        sent = [value for name, value in request.headers if name.lower() == "authorization"]
-        if sent != [expected]:
-            return ScriptedResponse(401, {"WWW-Authenticate": 'Basic realm="corp"'}, b"no")
+    def carries_token(request: ScriptedRequest) -> bool:
+        for name, value in request.headers:
+            if name.lower() != "authorization":
+                continue
+            scheme, _, credential = value.partition(" ")
+            if scheme.lower() == "basic":
+                credential = base64.b64decode(credential).decode("utf-8", "replace")
+            if _REWRITE_TOKEN in credential:
+                return True
+        return False
+
+    def github(request: ScriptedRequest) -> ScriptedResponse:
         match = pattern.match(request.path)
         if match is None:
             return ScriptedResponse(404, {"Content-Type": "text/plain"}, b"Not Found")
+        if not carries_token(request):
+            return ScriptedResponse(401, {"WWW-Authenticate": 'Basic realm="GitHub"'}, b"no")
         return git_smart_http(repository.origin, request, match.group("service"))
 
     def not_found(_request: ScriptedRequest) -> ScriptedResponse:
@@ -1334,16 +1340,16 @@ def test_a_private_cross_host_mirror_validates_through_its_credential_helper(
             404, {"Content-Type": "application/json"}, b'{"message":"Not Found"}'
         )
 
-    handlers = {_MIRROR_HOST: mirror, "github.com": not_found, "api.github.com": not_found}
+    handlers = {"github.com": github, "api.github.com": not_found}
     policy = isolated.root / "org-policy.yml"
     policy.write_text(_POLICY, encoding="ascii")
     project = isolated.work_root / "private-mirror"
     project.mkdir()
     (project / ".github").mkdir()
     dump_yaml(
-        {"name": "private-mirror", "version": "1.0.0", "targets": ["copilot"]}, project / "apm.yml"
+        {"name": "private-mirror", "version": "1.0.0", "targets": ["copilot"]},
+        project / "apm.yml",
     )
-    helper = f"!f() {{ echo username=u; echo password={_MIRROR_SECRET}; }}; f"
     runner = ApmLifecycleRunner((str(apm_binary_path),))
     with local_scripted_https_proxy(isolated.root / "tls", handlers) as proxy:
         child = proxy.child_environment(env)
@@ -1354,25 +1360,17 @@ def test_a_private_cross_host_mirror_validates_through_its_credential_helper(
             APM_PROGRESS="never",
             APM_DISABLE_UPDATE_CHECK="1",
             GITHUB_APM_PAT=_REWRITE_TOKEN,
-            GIT_CONFIG_COUNT="2",
-            GIT_CONFIG_KEY_0=f"url.https://{_MIRROR_HOST}/.insteadOf",
-            GIT_CONFIG_VALUE_0="https://github.com/",
-            GIT_CONFIG_KEY_1=f"credential.https://{_MIRROR_HOST}.helper",
-            GIT_CONFIG_VALUE_1=helper,
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="url.https://github.com/mirror-org/.insteadOf",
+            GIT_CONFIG_VALUE_0="https://github.com/acme/",
         )
 
         result = runner.run(("install", "--policy", str(policy), _SLUG), cwd=project, env=child)
 
         output = result.stdout + result.stderr
-        assert "[x] acme/tools" not in output, output
-        assert "rewrite" not in output.lower(), output
-        assert _REWRITE_TOKEN not in output and _MIRROR_SECRET not in output, output
-        # The mirror only ever sees its own credential, never the GitHub token.
-        presented = {
-            value
-            for request in proxy.requests_to(_MIRROR_HOST)
-            for name, value in request.headers
-            if name.lower() == "authorization"
-        }
-        assert presented <= {expected}, presented
-        assert [r for r in proxy.requests_to(_MIRROR_HOST) if r.status == 200], output
+        assert result.returncode == 0, output
+        assert _REWRITE_TOKEN not in output, output
+        locked = load_yaml(project / "apm.lock.yaml")["dependencies"]
+        assert [row["resolved_commit"] for row in locked] == [commit.sha], output
+        served = [r for r in proxy.requests_to("github.com") if r.path.startswith("/mirror-org/")]
+        assert any(r.status == 200 for r in served), [(r.target, r.status) for r in served]
