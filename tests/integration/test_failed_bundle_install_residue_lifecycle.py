@@ -464,6 +464,21 @@ _STOPS = {
         _RERUN_WARNING,
     ),
     "after-its-lock-record": ({"APM_TEST_FAIL_PHASE": _AFTER_LOCK_STAGE}, True, _KEPT_WARNING),
+    # The warning's writer raises (a closed output pipe): the put-back still runs.
+    "warning-write-raises": (
+        {
+            "APM_TEST_FAIL_PHASE": "apm_cli.install.local_bundle_handler:_wire_bundle_lsp_servers",
+            "APM_TEST_RAISE_PHASE": "apm_cli.models.dependency.mcp:warn_pack_redacted",
+        },
+        False,
+        _RERUN_WARNING,
+    ),
+    # Its record staged, the lockfile commit fails: put back, so the rerun wording.
+    "lock-commit-fails": (
+        {"APM_TEST_FAIL_PHASE": "apm_cli.deps.lockfile_write_authority:_commit"},
+        False,
+        _RERUN_WARNING,
+    ),
 }
 
 
@@ -498,7 +513,8 @@ def test_a_failed_bundle_install_keeps_only_what_its_own_lock_record_commits(
         assert words.count(line) == (line == warning), _evidence(stopped)
     config = world.mcp_config(user_scope=user)
     if not recorded:
-        assert _RESTORED in said, _evidence(stopped)
+        # A failed lockfile commit puts back with the lockfile, not the journal's line.
+        assert (_RESTORED in said) is (stop != "lock-commit-fails"), _evidence(stopped)
         assert lock.read_bytes() == locked, _evidence(stopped)
         assert world.state() == before, _evidence(stopped)
         # The printed next step, run as printed: the rerun deploys the placeholder.

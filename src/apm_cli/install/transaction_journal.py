@@ -66,11 +66,16 @@ class BundleRecord:
         self.staged = False
         self.notes: list[Callable[[bool], None]] = []
 
-    def settle_notes(self, *, kept: bool) -> None:
-        """Run each note once with whether this deploy keeps its writes."""
+    def settle_notes(self, kept: bool) -> None:
+        """Run each note once with whether this deploy kept its writes.
+
+        Runs once the outcome is final, so a note that cannot be written (a closed
+        output pipe) changes nothing and must not skip the lockfile's other actions.
+        """
         notes, self.notes = self.notes, []
         for note in notes:
-            note(kept)
+            with contextlib.suppress(OSError):
+                note(kept)
 
 
 @contextlib.contextmanager
@@ -88,9 +93,10 @@ def local_bundle_deploy_journal(
 def after_bundle_outcome(note: Callable[[bool], None]) -> None:
     """Run *note* with whether the running local-bundle deploy keeps its writes.
 
-    :func:`_local_bundle_journal` decides once the deploy ends: a message about
-    those writes says what stays on disk, not what one stage saw (#7294). With no
-    journal active nothing puts the writes back, so they are kept.
+    :func:`bind_bundle_journal` runs it once the outcome is final: after the put-back,
+    or after the lockfile commit, so a message about those writes says what stays
+    on disk, not what one stage saw (#7294). With no journal active nothing puts the
+    writes back, so they are kept.
     """
     active = _BUNDLE_JOURNAL.get()
     if active is None:
@@ -149,6 +155,7 @@ def bind_bundle_journal(
     *,
     abandoned: bool = False,
     announce: bool = False,
+    outcome: Callable[[bool], None] | None = None,
 ) -> None:
     """Settle a local-bundle install's deploy journal with its lockfile (#5046, #7262).
 
@@ -157,9 +164,12 @@ def bind_bundle_journal(
     back now, as the install transaction's rollback does, so one rerun is a
     clean install (#7290); *announce* says so, as the install transaction does.
     A staged lockfile that never reaches disk puts them back too; one that
-    commits settles the journal.
+    commits settles the journal. *outcome* then hears whether the writes were
+    kept, once that is final (#7294).
     """
     from apm_cli.deps import lockfile_write_authority as authority
+
+    said = outcome or (lambda _kept: None)
 
     def put_back_once() -> None:
         # A journal put back or settled already (#7229's restore of a raising deploy
@@ -174,10 +184,17 @@ def bind_bundle_journal(
                 from apm_cli.utils.console import _rich_info
 
                 _rich_info("Deployed files restored to their previous state.", symbol="info")
+        said(False)
         return
-    authority.unless_lockfile_commits(put_back_once)
+
+    def put_back_uncommitted() -> None:
+        put_back_once()
+        said(False)
+
+    authority.unless_lockfile_commits(put_back_uncommitted)
     authority.before_lockfile_write(journal._note_intent)
     authority.after_lockfile_commit(settle, first=True)
+    authority.after_lockfile_commit(lambda: said(True))
 
 
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
