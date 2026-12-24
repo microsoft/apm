@@ -559,6 +559,16 @@ def test_i9_reports_one_violation_per_duplicated_cause(tmp_path: Path) -> None:
             [],
             id="coloured-shorter-overwrite-is-not-a-duplicate",
         ),
+        pytest.param(
+            "\x1b[36m[i] abc\x1b[0m\n\x1b[36m[i] abc\x1b[0m\r\x1b[36m[i] abc\x1b[0m\n",
+            ["identical consecutive line: '[i] abc'"],
+            id="coloured-full-overwrite-keeps-the-repeat",
+        ),
+        pytest.param(
+            "\x1b[36m[i] abc\x1b[0m\n[i] abc\n",
+            ["identical consecutive line: '[i] abc'"],
+            id="coloured-and-plain-copy-is-a-repeat",
+        ),
     ],
 )
 def test_i9_ignores_transient_live_frames_but_not_a_repeated_kept_line(

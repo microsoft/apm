@@ -1559,7 +1559,8 @@ def _persistent_lines(text: str) -> list[str]:
     transient: it is overwritten after a carriage return (only up to the
     columns the new text covers), or erased (``ESC[2K``)
     once the cursor moves back up (``ESC[<n>A``) to redraw. A pty writes
-    ``\r\n`` for a newline, so that pair still ends a line."""
+    ``\r\n`` for a newline, so that pair still ends a line. A kept line is the
+    text the terminal shows: SGR colour codes are dropped."""
     rows, row, overwrite, at = [""], 0, False, 0
     text = text.replace("\r\n", "\n")
     for match in [*_SCREEN_CONTROL.finditer(text), None]:
@@ -1579,7 +1580,7 @@ def _persistent_lines(text: str) -> list[str]:
             rows[row] = ""
         else:
             row = max(0, row - int(match.group(1) or 1))
-    return [line for row_text in rows for line in row_text.splitlines()]
+    return [line for row_text in rows for line in _SGR.sub("", row_text).splitlines()]
 
 
 def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list[Violation] | None:
