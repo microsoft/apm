@@ -43,6 +43,7 @@ from apm_cli.utils.path_security import (
     first_symlink_component,
     has_symlink_component,
     open_regular_file,
+    read_regular_or_none,
 )
 
 _log = logging.getLogger(__name__)
@@ -1227,7 +1228,10 @@ def per_file_bundle_records(
 
     *read* reads the sidecar; an audit passes one that reads each file once (#5211).
     """
-    data = read(sidecar_path, regular_only=True)  # APM's own record (#5328)
+    return _bundle_records(read(sidecar_path, regular_only=True), kind)
+
+
+def _bundle_records(data: dict, kind: str) -> list[dict[str, Any]]:
     records = data.get(_RECORD_KINDS[kind][0], [])
     if not isinstance(records, list):
         raise TypeError(f"local-bundle {kind} records must be a list")
@@ -1277,8 +1281,8 @@ def write_per_file_bundle_record(
     project_root: Path | None = None,
     user_scope: bool = False,
     file_hashes: dict[str, str] | None = None,
-) -> None:
-    """Record (or, with no *hook_files*, drop) one bundle's *kind* approval record.
+) -> bool:
+    """Record or drop a bundle's approval and report whether the sidecar bytes changed.
 
     The sidecar is written through :func:`write_hook_sidecar` (#5039);
     *project_root* marks an install write, as there. *file_hashes* binds each
@@ -1286,10 +1290,13 @@ def write_per_file_bundle_record(
     """
     records_key, files_key = _RECORD_KINDS[kind]
     # A linked sidecar is no APM record (#5328): it is replaced, never read through.
-    existing = sidecar_path.exists() and not sidecar_path.is_symlink()
+    before = None
+    if not sidecar_path.is_symlink():
+        before = read_regular_or_none(sidecar_path)  # sealed-source-exempt: APM's approval record
+    data = user_config.parse_hook_document(before, sidecar_path) if before is not None else {}
     kept = [
         record
-        for record in (per_file_bundle_records(sidecar_path, kind) if existing else [])
+        for record in _bundle_records(data, kind)
         if record.get("_apm_source") not in LocalBundleMarkers(bundle_id)
     ]
     if hook_files:
@@ -1302,16 +1309,18 @@ def write_per_file_bundle_record(
                 path: file_hashes[path] for path in sorted(hook_files) if path in file_hashes
             }
         kept.append(record)
-    data = read_hook_object(sidecar_path, regular_only=True) if existing else {}
     if kept:
         data[records_key] = kept
     else:
         data.pop(records_key, None)
     if data:
         write_seam.mkdir(sidecar_path.parent, parents=True, exist_ok=True)
-        write_hook_sidecar(sidecar_path, data, project_root, user_scope)
-    elif sidecar_path.exists():
+        text = write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+        return not write_seam.is_previewing() and before != text.encode("utf-8")
+    if sidecar_path.exists():
         remove_hook_sidecar(sidecar_path)
+        return not write_seam.is_previewing()
+    return False
 
 
 def write_hook_sidecar(
@@ -1319,8 +1328,8 @@ def write_hook_sidecar(
     data: dict,
     project_root: Path | None = None,
     user_scope: bool = False,
-) -> None:
-    """Write APM's hook ownership sidecar and record the write (#5009).
+) -> str:
+    """Write APM's hook ownership sidecar, record the write and return its text (#5009).
 
     The record is the baseline crash recovery verifies the sidecar against.
     *project_root* (an install write) also classifies a sidecar that existed
@@ -1335,7 +1344,9 @@ def write_hook_sidecar(
     )
     _forget_sidecar(path)
     with record:
-        write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+        text = json.dumps(data, indent=2) + "\n"
+        write_seam.atomic_write_text(path, text)
+    return text
 
 
 def remove_hook_sidecar(path: Path) -> None:

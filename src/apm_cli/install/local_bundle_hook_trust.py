@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -351,6 +352,20 @@ def _hooks_prefixes(targets: Any) -> tuple[str, ...]:
     )
 
 
+_retired_sidecars: ContextVar[list[str] | None] = ContextVar("retired_sidecars", default=None)
+
+
+@contextlib.contextmanager
+def collect_retired_sidecars() -> Iterator[list[str]]:
+    """Collect changes from both the scope trust check and the bundle deploy."""
+    paths: list[str] = []
+    token = _retired_sidecars.set(paths)
+    try:
+        yield paths
+    finally:
+        _retired_sidecars.reset(token)
+
+
 def _retire_per_file(
     project_root: Path, targets: Any, item: UnadmittedBundleHooks, retain: Collection[str] = ()
 ) -> tuple[set[str], set[str]]:
@@ -388,9 +403,11 @@ def _retire_per_file(
             if item.slug not in records:
                 continue
             key, files = records[item.slug]
-            write_per_file_bundle_record(
+            changed = write_per_file_bundle_record(
                 sidecar, item.slug, key, [v for v in files if v in kept or v in retain]
             )
+            if changed and (paths := _retired_sidecars.get()) is not None:
+                paths.append(f"{target.root_dir}/{_APM_HOOKS_SIDECAR}")
         except (OSError, ValueError, TypeError):
             unwritten.add(_record_value(sidecar, Path(project_root)))
     return kept, unwritten

@@ -23,6 +23,7 @@ from __future__ import annotations
 import functools
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -61,6 +62,21 @@ def _warn_staged_instructions(logger, staged, targets, project_root, global_: bo
         f"{remedy.sentence()} "
         "Reference: https://microsoft.github.io/apm/consumer/choose-harnesses/#compiled-outputs"
     )
+
+
+def _deploy_with_hook_summary(
+    before_deploy: Callable[[], None], deploy: Callable[[], dict]
+) -> dict:
+    """Include approval changes from both the scope recheck and deployment."""
+    from .local_bundle_hook_trust import collect_retired_sidecars
+
+    with collect_retired_sidecars() as retired:
+        before_deploy()
+        result = deploy()
+    # A fresh integration may already name the same sidecar.
+    if retired:
+        result["hook_state"].extend(path for path in retired if path not in result["hook_paths"])
+    return result
 
 
 def install_local_bundle(  # noqa: PLR0913
@@ -296,10 +312,12 @@ def install_local_bundle(  # noqa: PLR0913
         )
         if dry_run and refused_preview(logger):
             return  # under a block verdict the dry run shows only the refusal (#7426)
-        before_deploy()  # validated and admitted: only now may the scope re-check write
-        # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
-        result = deploy_with_selected_roots(
-            deploy, targets, project_root, explicit, dry_run, logger, create_config
+        # Only after admission may the scope recheck write (#7229).
+        result = _deploy_with_hook_summary(
+            before_deploy,
+            lambda: deploy_with_selected_roots(
+                deploy, targets, project_root, explicit, dry_run, logger, create_config
+            ),
         )
 
         deployed, deployed_hashes = (

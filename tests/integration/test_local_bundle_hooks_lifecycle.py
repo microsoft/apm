@@ -271,7 +271,9 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
     world.apm(source, "install", "--no-policy")
     consumer = world.consumer("copilot-bundle", targets=("copilot",))
     _allow(consumer, key)
-    first = output(world.apm(consumer, "install", str(bundle)))
+    installed = world.apm(consumer, "install", str(bundle))
+    assert installed.stdout.isascii() and installed.stderr.isascii()
+    first = output(installed)
     repeat = output(world.apm(consumer, "install", str(bundle)))
 
     # The bundle also writes an approval record beside Copilot's per-package hooks (#7726).
@@ -279,7 +281,6 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
     assert line in package and _SIDECAR not in package, package
     assert f"{line}, {_SIDECAR}" in first, first
     assert first.count(_SIDECAR) == 1
-    assert first.isascii()
     assert "hook(s) integrated" not in repeat and _SIDECAR not in repeat, repeat
 
     # Rewriting only the approval record does not reinstall the hook.
@@ -595,6 +596,40 @@ def test_bundle_sidecar_writes_keep_the_config_file_records_current(
         assert row is not None, f"no record of {_SIDECAR} after installing {bundle.name}"
         digest = "sha256:" + hashlib.sha256(sidecar.read_bytes()).hexdigest()
         assert row["hash"] == digest, (row, sidecar.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("reason", ["unapproved-update", "approval-withdrawn"])
+def test_bundle_hook_retirement_names_changed_sidecar(
+    tmp_path: Path, apm_binary_path: Path, reason: str
+) -> None:
+    """Retiring one bundle changes the shared Copilot sidecar without integrating hooks."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer, bundle, key = _packed_bundle(world, tmp_path)
+    sibling, sibling_key = _named_bundle(world, tmp_path, "sibling")
+    consumer = world.consumer("retirement", targets=("copilot",))
+    _allow(consumer, key, sibling_key)
+    sidecar = consumer / _SIDECAR
+    world.apm(consumer, "install", str(sibling))
+    retained = sidecar.read_bytes()
+    world.apm(consumer, "install", str(bundle))
+    assert sidecar.read_bytes() != retained
+
+    if reason == "unapproved-update":
+        target, _ = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
+    else:
+        # Reinstalling the sibling rechecks the other bundle's approval before deploy.
+        _allow(consumer, sibling_key)
+        target = sibling
+
+    result = world.apm(consumer, "install", str(target))
+    assert sidecar.read_bytes() == retained
+    assert result.stdout.isascii() and result.stderr.isascii()
+    text = output(result)
+    assert f"hook state updated -> {_SIDECAR}" in text, text
+    assert text.count(_SIDECAR) == 1 and "hook(s) integrated" not in text, text
+    repeat = output(world.apm(consumer, "install", str(target)))
+    assert sidecar.read_bytes() == retained
+    assert _SIDECAR not in repeat, repeat
 
 
 @pytest.mark.parametrize("outside", ["dangling", "json"])

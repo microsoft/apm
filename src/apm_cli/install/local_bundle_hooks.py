@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from ..utils.path_security import ensure_path_within, read_regular_or_none, validate_path_segments
+from ..utils.path_security import ensure_path_within, validate_path_segments
 from .local_bundle_paths import is_plugin_hook_path
 from .local_bundle_relocated_preview import (
     relocated_record,
@@ -899,22 +899,11 @@ def _record_per_file_approval(
         if Path(path).suffix == ".json" and Path(path).parent == hooks_dir
     ]
     sidecar = project_root / target.root_dir / _APM_HOOKS_SIDECAR
-    # The writer also replaces byte-identical records and never follows a linked sidecar.
-    before = _approval_bytes(sidecar)
-    write_per_file_bundle_record(
+    if write_per_file_bundle_record(
         sidecar, slug, approval_key, hook_files, project_root=project_root, user_scope=user_scope
-    )
-    if _approval_bytes(sidecar) != before:
+    ):
         return f"{target.root_dir}/{_APM_HOOKS_SIDECAR}"
     return None
-
-
-def _approval_bytes(path: Path) -> bytes | None:
-    """A display-only comparison must not turn a read failure into an install failure."""
-    try:
-        return read_regular_or_none(path)  # sealed-source-exempt: APM's own approval record
-    except OSError:
-        return None
 
 
 def _record_path(dest: Path, project_root: Path, *, user_scope: bool) -> str:
