@@ -1,5 +1,6 @@
 {
   "issue": 7756,
+  "pr": 7769,
   "fixed_in": "Unreleased",
   "summary": "With apm.lock.yaml missing after an install parked a package's hooks, 'apm approve <key>' said the package was not installed and named 'apm approve --pending', which said every package was approved while the hooks stayed parked. commands/approve.py now detects packages installed in an owner/repo folder without a lockfile (_unlocked_packages_remedy): 'approve <key>', '--pending' and '--all' name the scope's 'apm install', which writes the lockfile and prints the approve step that works. No grant is written without the lockfile.",
   "failure_modes": [
