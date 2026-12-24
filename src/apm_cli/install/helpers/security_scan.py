@@ -42,13 +42,19 @@ def _warn_unparsed_sources(
     paths = {root / relative for relative in source_plan.paths if relative.endswith(suffixes)}
     for folder, suffix in _ROOT_PRIMITIVE_FOLDERS:
         base = root / ".apm" / folder
-        if any(path.name.endswith(suffix) for path in paths):
+        listed = f".apm/{folder}/"
+        if any(p.startswith(listed) and p.endswith(suffix) for p in source_plan.paths):
             continue
         if not (_is_safe_source_path(base, root) and base.is_dir()):
             continue
-        for parent, _, names in BaseIntegrator.walk_source_tree(base):
-            found = (Path(parent) / name for name in names if name.endswith(suffix))
-            paths.update(path for path in found if _is_safe_source_path(path, root))
+        try:
+            for parent, _, names in BaseIntegrator.walk_source_tree(base):
+                found = (Path(parent) / name for name in names if name.endswith(suffix))
+                # is_file: opening a FIFO would block install forever.
+                paths.update(p for p in found if _is_safe_source_path(p, root) and p.is_file())
+        except OSError as error:
+            # A diagnostic scan never fails an install that would otherwise succeed.
+            diagnostics.warn(printable_ascii_text(str(error)))
     for path in sorted(paths):
         try:
             parse_primitive_file(path, source="local")

@@ -181,3 +181,45 @@ def test_install_does_not_read_through_a_symlinked_folder(
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 0, text
     assert "outer.instructions.md" not in text, text
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_install_does_not_open_a_named_pipe(tmp_path: Path, apm_binary_path: Path) -> None:
+    isolated, project = _codex_project(tmp_path)
+    (project / ".apm" / "context").mkdir()
+    os.mkfifo(project / ".apm" / "context" / "pipe.context.md")
+
+    result = ApmLifecycleRunner((str(apm_binary_path),)).run(
+        ("install", "--no-policy"), cwd=project, env=isolated.subprocess_env()
+    )
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "pipe.context.md" not in text, text
+
+
+def test_compile_check_names_the_file(tmp_path: Path, apm_binary_path: Path) -> None:
+    result = _run(tmp_path, apm_binary_path, ("compile", "--check"), target="codex", bad=True)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode in (0, 1), text
+    assert "bad.instructions.md: could not be parsed" in text, text
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs an unreadable folder"
+)
+def test_install_survives_an_unreadable_folder(tmp_path: Path, apm_binary_path: Path) -> None:
+    isolated, project = _codex_project(tmp_path)
+    locked = project / ".apm" / "context" / "locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        result = ApmLifecycleRunner((str(apm_binary_path),)).run(
+            ("install", "--no-policy"), cwd=project, env=isolated.subprocess_env()
+        )
+    finally:
+        locked.chmod(0o755)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
