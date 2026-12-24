@@ -1081,19 +1081,27 @@ def test_strict_ssh_connection_failure_rejects_only_that_package(
     assert not any(t.rsplit(":", 1)[0] in (host, other) for t in _proxy_targets()), _proxy_targets()
 
 
+@pytest.mark.parametrize(
+    "stderr_line",
+    [
+        "git@gitlab.com: Permission denied (publickey,password).",
+        "ERROR: The project you were looking for could not be found or you don't have "
+        "permission to view it.",
+    ],
+    ids=["method-list", "not-found"],
+)
 def test_fallback_plan_method_list_refusal_keeps_mains_message(
-    failure_world: _FailureWorld,
+    failure_world: _FailureWorld, stderr_line: str
 ) -> None:
     """Control (record v3: with fallback allowed, behaviour stays as it is): a GitLab
     shorthand with --allow-protocol-fallback tries HTTPS, then SSH, which refuses the
-    key with a method list. The message stays main's: no SSH remedy, no cause headline."""
+    key with a method list or says the project is not found. The message stays main's:
+    no SSH remedy, no cause headline, no not-found reading of the SSH-only reply."""
     w = failure_world
-    env = _failing_env(
-        w, "gitlab-method-list", "git@gitlab.com: Permission denied (publickey,password)."
-    )
-    project = _project(w.isolated, "gitlab-fallback-method-list", ["gitlab.com/acme/tools"])
+    env = _failing_env(w, "gitlab-fallback", stderr_line)
+    project = _project(w.isolated, "gitlab-fallback-ssh-reply", ["gitlab.com/acme/tools"])
 
-    result = w.run(("install", "--allow-protocol-fallback"), project, env, "fallback-method-list")
+    result = w.run(("install", "--allow-protocol-fallback"), project, env, "fallback-ssh-reply")
 
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
@@ -1106,6 +1114,7 @@ def test_fallback_plan_method_list_refusal_keeps_mains_message(
     assert "ssh-add" not in output, output
     assert "SSH connection for" not in output, output
     assert "no https request was made" not in output.lower(), output
+    assert "not found on gitlab.com" not in output, output
 
 
 _KNOWN_HOSTS_SSH = """import json, shlex, subprocess, sys
@@ -1454,3 +1463,90 @@ def test_an_insteadof_rewrite_to_another_ssh_port_scans_that_port(
     converged = w.run(("install", "--ssh"), project, env, "rewrite-port-ok")
 
     assert converged.returncode == 0, converged.stdout + converged.stderr
+
+
+_PORT_ROUTED_SSH = """import json, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if '-G' in args:
+    sys.exit(0)
+port = args[args.index('-p') + 1] if '-p' in args else '22'
+target, remote_cmd = args[-2], args[-1]
+with Path(LOG).open('a', encoding='utf-8') as stream:
+    stream.write(json.dumps({'target': target, 'cmd': remote_cmd, 'port': port}) + '\\n')
+if port != '2222':
+    sys.stderr.write('ssh: connect to host gitlab.com port ' + port + ': Connection refused\\n')
+    sys.exit(255)
+sys.exit(subprocess.run([GIT, 'upload-pack', ORIGIN]).returncode)
+"""
+
+
+def test_strict_ssh_shorthand_resolves_past_a_refused_candidate(
+    failure_world: _FailureWorld,
+) -> None:
+    """A path-specific insteadOf sends the deeper GitLab candidate acme/tools/skills to
+    port 2222 while acme/tools (port 22) is refused: under a strict SSH probe the
+    resolver keeps probing, as main did, and accepts the reachable candidate (#7448).
+    APM_GIT_PROTOCOL=ssh makes the shorthand probe strict. The download of a resolved
+    deep shorthand is outside this promise (main fetches it over HTTPS even with --ssh)."""
+    w = failure_world
+    git = shutil.which("git")
+    assert git is not None
+    work = w.isolated.root / "skills-work"
+    subprocess.run([git, "clone", "-q", str(w.origin), str(work)], check=True)
+    subprocess.run([git, "-C", str(work), "mv", f"skills/{_SKILL_NAME}", _SKILL_NAME], check=True)
+    subprocess.run(
+        [
+            git,
+            "-C",
+            str(work),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "skill at the root",
+        ],
+        check=True,
+    )
+    origin = w.isolated.root / "skills.git"
+    subprocess.run([git, "clone", "-q", "--bare", str(work), str(origin)], check=True)
+    for source in (
+        "ssh://git@gitlab.com/acme/tools/skills.git",
+        "git@gitlab.com:acme/tools/skills.git",
+    ):
+        subprocess.run(
+            [
+                git,
+                "config",
+                "--file",
+                w.refusing["GIT_CONFIG_GLOBAL"],
+                "--add",
+                "url.ssh://git@gitlab.com:2222/acme/tools/skills.git.insteadOf",
+                source,
+            ],
+            check=True,
+        )
+    log = w.isolated.root / "ssh_port_routed.jsonl"
+    helper = w.isolated.root / "ssh_port_routed.py"
+    helper.write_text(
+        f"LOG = {str(log)!r}\nGIT = {git!r}\nORIGIN = {str(origin)!r}\n" + _PORT_ROUTED_SSH,
+        encoding="ascii",
+    )
+    env = {**w.refusing, "GIT_SSH_COMMAND": _ssh_command(helper), "APM_GIT_PROTOCOL": "ssh"}
+    project = _project(w.isolated, "shorthand-port-routed")
+    spec = f"gitlab.com/acme/tools/skills/{_SKILL_NAME}"
+
+    result = w.run(("install", "--ssh", spec), project, env, "shorthand-port-routed")
+
+    output = result.stdout + result.stderr
+    assert f"[+] {spec}" in output, output
+    assert "SSH connection for" not in output, output
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [(e["port"], e["cmd"]) for e in events[:2]] == [
+        ("22", "git-upload-pack 'acme/tools.git'"),
+        ("2222", "git-upload-pack '/acme/tools/skills.git'"),
+    ], events

@@ -26,6 +26,7 @@ def _try_resolve_gitlab_direct_shorthand(
     if not parts:
         return None
     host, segments, ref = parts
+    connection_error: SshProbeConnectionError | None = None
     for (
         repo_url,
         virtual_suffix,
@@ -43,9 +44,13 @@ def _try_resolve_gitlab_direct_shorthand(
                 dep_ref=candidate,
             )
         except SshProbeConnectionError as exc:
-            # Every candidate is on the same host: name the cause once and reject
-            # only this package (the caller rejects on ValueError) (#7448).
-            raise ValueError(str(exc)) from exc
+            # A path-specific insteadOf can send a later candidate to another SSH
+            # endpoint, so keep probing and name the first cause only if none resolves
+            # (the caller rejects only this package on ValueError) (#7448).
+            connection_error = connection_error or exc
+            continue
         if reachable:
             return candidate
+    if connection_error is not None:
+        raise ValueError(str(connection_error)) from connection_error
     return None

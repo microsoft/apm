@@ -167,8 +167,9 @@ class TestTryResolveGitlabDirectShorthand:
         assert call_kwargs.get("verbose") is True
 
     def test_strict_ssh_connection_failure_names_its_cause_once(self) -> None:
-        """A refused SSH probe is a per-package ValueError naming the cause; the other
-        candidates on the same host are not probed (#7448)."""
+        """When every candidate's SSH probe fails to connect, each one is still probed
+        (an insteadOf may route them apart) and the first cause is one per-package
+        ValueError (#7448)."""
         from apm_cli.install.errors import SshProbeConnectionError
         from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
 
@@ -191,10 +192,13 @@ class TestTryResolveGitlabDirectShorthand:
             patch("apm_cli.install.gitlab_resolver.identity_policy_refuses", return_value=False),
             patch(
                 "apm_cli.install.gitlab_resolver._validate_package_exists",
-                side_effect=SshProbeConnectionError(cause),
+                side_effect=[
+                    SshProbeConnectionError(cause),
+                    SshProbeConnectionError("SSH connection for gitlab.com failed: timed out"),
+                ],
             ) as mock_validate,
             pytest.raises(ValueError, match="connection refused") as raised,
         ):
             _try_resolve_gitlab_direct_shorthand("gitlab.com/group/repo/skill", MagicMock())
         assert str(raised.value) == cause
-        assert mock_validate.call_count == 1
+        assert mock_validate.call_count == 2

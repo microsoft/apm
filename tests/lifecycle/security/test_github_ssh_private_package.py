@@ -112,6 +112,9 @@ def test_egress_log_sees_the_rest_probe_without_ssh(lifecycle_world: World) -> N
     world = lifecycle_world
     _serve_private_over_ssh(world)
 
-    driver.run(world, ["install", f"github.com/{_SLUG}"])
+    result = driver.run(world, ["install", f"github.com/{_SLUG}"])
 
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert f"[x] github.com/{_SLUG} -- not accessible or doesn't exist" in output, output
     assert _rest_probes(world), world.services.egress_log()
