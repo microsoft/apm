@@ -543,7 +543,7 @@ def record_unpacked_files(output_dir: Path, files: Sequence[str], logger: Any) -
 
 # Printed for a bundle path that ASCII output cannot show: the user types their own.
 UNPRINTED_BUNDLE_PATH = "<your-bundle-path>"
-# Printed for a package argument that ASCII output cannot show.
+# Printed for a package argument that ASCII output cannot show or that holds a credential.
 UNPRINTED_PACKAGE = "<your-package>"
 
 
@@ -558,12 +558,18 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
     from ..core.scope import InstallScope, get_source_root
+    from ..utils.credential_rendering import redact_secrets, redact_url_userinfo
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
     from .typed_options import typed_install_options, typed_install_packages
 
     def exact(text: str) -> bool:
         return printable_ascii_text(text) == text
+
+    def safe(word: str) -> bool:
+        # A package argument can carry a credential (URL userinfo, a query token): the
+        # step never reprints one; the reader types their own (#7874).
+        return exact(word) and redact_url_userinfo(word) == word == redact_secrets(word)
 
     options = typed_install_options()
     if options is None:
@@ -585,7 +591,7 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
         packages = typed_install_packages()
         if packages is None:
             packages = _RUN_PACKAGES
-        words.extend(word if exact(word) else UNPRINTED_PACKAGE for word in packages)
+        words.extend(word if safe(word) else UNPRINTED_PACKAGE for word in packages)
     for option, value in options:
         words.append(option)
         if value is not None:

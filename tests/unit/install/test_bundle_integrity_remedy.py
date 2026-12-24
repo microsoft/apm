@@ -336,3 +336,34 @@ def test_a_declared_bundle_reruns_the_install_of_the_package_that_declares_it(
         refusal = declared_bundle_refusal(bundle, warn=False)
     assert refusal is not None
     assert f"{_FRESH_COPY}, then run 'apm install ../outer --dev' to install" in refusal
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "https://x-access-token:FAKE0secret@github.com/acme/outer",
+        "https://github.com/acme/outer?token=FAKE0secret",
+        "user:FAKE0secret@github.com:acme/outer.git",
+    ],
+    ids=["url-userinfo", "query-token", "scp-userinfo"],
+)
+def test_a_package_argument_holding_a_credential_is_never_reprinted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    """#7874: package arguments are repeated as typed, so one holding a credential prints
+    as <your-package> instead; the other arguments still print."""
+    monkeypatch.chdir(tmp_path)
+    bundle = _changed_bundle(tmp_path)
+    with install.make_context("install", ["--", secret, "../outer"]):
+        use_run_policy(lambda: None)
+        refusal = declared_bundle_refusal(bundle, warn=False)
+    assert refusal is not None
+    assert "FAKE0secret" not in refusal
+    words = shell_words(["<your-package>", "../outer"])
+    assert f"then run {_quoted_step(words)} to install" in refusal, refusal
+
+
+def _quoted_step(words: str) -> str:
+    """The printed ``apm install <words>`` in the quote the remedy wraps it in."""
+    command = f"apm install {words}"
+    return f'"{command}"' if "'" in command else f"'{command}'"

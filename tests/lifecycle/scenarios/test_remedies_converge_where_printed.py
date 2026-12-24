@@ -11,6 +11,7 @@ download) names the ``-g`` command, and run as printed from HOME it converges.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shlex
@@ -708,3 +709,70 @@ def test_a_differing_copy_step_converges_with_a_pinned_selection(
     again = driver.run(world, ["install"], scope=scope)
     assert again.returncode == 0, _output(again)
     assert _tree(world, scope) == before, _output(again)
+
+
+_PACKED_SKILL = "---\nname: hello\ndescription: d\n---\npacked\n"
+
+
+def _demo_bundle(root: Path, skill: str) -> None:
+    """A packed local bundle holding *skill*; its pack recorded :data:`_PACKED_SKILL`."""
+    (root / "skills" / "hello").mkdir(parents=True, exist_ok=True)
+    (root / "plugin.json").write_text('{"name": "demo", "version": "1.0.0"}', encoding="ascii")
+    (root / "skills" / "hello" / "SKILL.md").write_text(skill, encoding="ascii")
+    digest = hashlib.sha256(_PACKED_SKILL.encode("ascii")).hexdigest()
+    lock = {"lockfile_version": "1", "pack": {"bundle_files": {"skills/hello/SKILL.md": digest}}}
+    (root / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="ascii")
+
+
+def _outer_with_a_changed_bundle(world: World) -> str:
+    """A local package that declares a changed local bundle; its install argument."""
+    outer = world.root / "outer"
+    outer.mkdir(parents=True, exist_ok=True)
+    (outer / "apm.yml").write_text(
+        "name: outer\nversion: 1.0.0\ndependencies:\n  apm:\n    - ./demo\n", encoding="ascii"
+    )
+    _demo_bundle(outer / "demo", _PACKED_SKILL.replace("packed", "edited"))
+    return os.path.relpath(outer, world.project).replace(os.sep, "/")
+
+
+def test_a_changed_bundle_step_reinstalls_the_package_that_declares_it(
+    lifecycle_world: World,
+) -> None:
+    """#7874 (S174): ``apm install ../outer`` fails because outer declares a changed local
+    bundle, and the printed step repeats that install. After a fresh copy of the bundle,
+    the step run exactly as printed installs outer. Red on e843f17f: the step is a bare
+    ``apm install``, which never installs outer."""
+    world = lifecycle_world
+    argument = _outer_with_a_changed_bundle(world)
+
+    failed = _run_verbatim(world, f"apm install {argument}", "project")
+
+    said = _output(failed)
+    assert failed.returncode != 0, said
+    step = re.search(r"then run (['\"])(apm install .+?)\1 to install", said)
+    assert step and step.group(2) == f"apm install {argument}", said
+    _demo_bundle(world.root / "outer" / "demo", _PACKED_SKILL)  # the fresh copy
+    ran = _run_verbatim(world, step.group(2), "project")
+    assert ran.returncode == 0, _output(ran)
+    assert (world.project / "apm_modules" / "_local" / "outer").is_dir(), _output(ran)
+    declared = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    assert argument in str(declared["dependencies"]["apm"]), declared
+
+
+def test_the_step_that_hides_a_credential_is_refused_cleanly_as_typed(
+    lifecycle_world: World,
+) -> None:
+    """#7874: a package argument holding a credential prints as <your-package>; that step,
+    run exactly as typed, is refused with nothing installed and apm.yml byte-equal."""
+    from apm_cli.install.manifest_journal import shell_words
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+
+    refused = _run_verbatim(world, f"apm install {shell_words(['<your-package>'])}", "project")
+
+    assert refused.returncode != 0, _output(refused)
+    assert "Traceback" not in _output(refused), _output(refused)
+    assert manifest.read_bytes() == before, _output(refused)
+    assert not (world.project / "apm_modules").exists(), _output(refused)

@@ -290,15 +290,26 @@ def test_watch_mode_reports_once_at_start_and_once_per_recompile(
 @pytest.mark.skipif(
     os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes a non-root user obeys"
 )
-def test_a_sub_folder_it_can_list_but_not_search_is_skipped_quietly(tmp_path: Path) -> None:
-    """5047455946: a nested folder with mode 0444 lists its names but stats none of its
-    files; counting stays inside the handler, so the notice is left out and nothing
-    raises. Red on f561b74f under Python 3.12: is_symlink() raised PermissionError."""
-    package = tmp_path / "dep"
-    nested = _write(package / ".apm/instructions/sub/a.instructions.md").parent
+def test_a_sub_folder_it_can_list_but_not_search_is_named_and_compile_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5047455946: a dependency's nested instruction folder with mode 0444 lists its names
+    but stats none of its files. ``apm compile`` names it in one [!] line and exits 0.
+    Red on e843f17f under Python 3.12: is_symlink() raised PermissionError."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.compile.cli import compile as compile_cmd
+
+    package = _project(tmp_path, ".apm/instructions/sub/x.instructions.md")
+    nested = package / ".apm" / "instructions" / "sub"
     nested.chmod(0o444)
+    monkeypatch.chdir(tmp_path)
     try:
-        unread = discovery.unread_instructions(package)
+        result = CliRunner().invoke(compile_cmd, ["--dry-run"])
     finally:
         nested.chmod(0o755)
-    assert ".apm/instructions" not in unread
+
+    said = " ".join(result.output.split())
+    assert result.exit_code == 0, said
+    line = "could not read _local/dep/.apm/instructions/sub; its files were not counted"
+    assert said.count(line) == 1, said
