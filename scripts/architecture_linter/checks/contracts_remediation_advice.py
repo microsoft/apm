@@ -8,7 +8,8 @@ is proven to clear that state. The matcher walks AST string literals (an
 implicit concatenation is one literal; an f-string is flattened with ``{}``
 for each placeholder) and skips docstrings, bare-expression strings,
 ``help=``/``short_help=``/``epilog=`` values and pure navigation hints
-("run 'apm deps list' to see ..."). A shrink-only, per-file baseline in
+("run 'apm deps list' to see ..."). Catalog prose that names no ``apm`` command
+(``OWNED_PROSE``) is matched by a needle: it appears in no scanned file. A shrink-only, per-file baseline in
 ``.apm/architecture/remediation-advice-baseline.json`` holds the sites not yet
 migrated: a file over its count fails, and a file under its count fails until
 the baseline is lowered.
@@ -59,6 +60,8 @@ _NAVIGATION = re.compile(
     re.IGNORECASE,
 )
 _EXEMPT_KEYWORDS = frozenset({"help", "short_help", "epilog"})
+# Remediation prose the catalog owns that the regex cannot see (it names no apm command).
+OWNED_PROSE = ("edited bundle files aside",)  # BUNDLE_EDITS_RESTORE (#7522)
 # Advice to run a read-only command is navigation, not remediation: it reports
 # state without clearing it. A state-changing command is never in this list,
 # so it cannot be laundered as navigation.
@@ -174,6 +177,17 @@ def _check_advice(provider: FactsProvider) -> Iterable[Violation]:
             continue
         index = facts.tree_index
         lines = [] if index is None else advice_lines(index.nodes, index.parent)
+        findings.extend(
+            violation(
+                ADVICE_RULE_ID,
+                path,
+                f"catalog-owned remediation prose {needle!r}: use the core/remediation.py entry",
+                line=number,
+            )
+            for number, text in enumerate(facts.lines, start=1)
+            for needle in OWNED_PROSE
+            if needle in text.lower()
+        )
         allowed = baseline.get(path, 0)
         seen.add(path)
         if len(lines) > allowed:

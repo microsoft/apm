@@ -71,26 +71,21 @@ def overwrite_notice(paths: Collection[str]) -> str:
     )
 
 
-# Files a local bundle deployed are restored only by reinstalling that bundle (#3994),
-# and APM records no install arguments for a bundle: the step names the command the
-# user ran, never a command that cannot restore the file or a placeholder (#7522).
-_BUNDLE_RESTORE = (
-    "move the edited bundle files aside, then rerun the install command you used for "
-    "that bundle to restore them (APM keeps no record of the bundle's path)"
-)
-
-
 def edited_bundle_clause() -> str:
     """The restore step for edited files a local bundle deployed, in either scope (#7522).
 
-    The one owner frozen install, audit --ci and the drift report print (I3).
+    The one renderer frozen install, audit --ci and the drift report print (I3) of the
+    catalog's ``BUNDLE_EDITS_RESTORE``.
     """
-    return _BUNDLE_RESTORE
+    from apm_cli.core.remediation import BUNDLE_EDITS_RESTORE
+
+    return BUNDLE_EDITS_RESTORE
 
 
 def edited_bundle_sentence() -> str:
     """:func:`edited_bundle_clause` as a sentence."""
-    return f"{_BUNDLE_RESTORE[0].upper()}{_BUNDLE_RESTORE[1:]}."
+    clause = edited_bundle_clause()
+    return f"{clause[0].upper()}{clause[1:]}."
 
 
 def edited_file_remediations(

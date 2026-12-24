@@ -20,6 +20,13 @@ SSH_KEY_REMEDY = (
     "dependency to token-backed HTTPS. APM does not open an interactive "
     "passphrase prompt during clone."
 )
+# Files a local bundle deployed are restored only by reinstalling that bundle (#3994),
+# and APM records no install arguments for a bundle: the step names the command the
+# user ran, never a command that cannot restore the file or a placeholder (#7522).
+BUNDLE_EDITS_RESTORE = (
+    "move the edited bundle files aside, then rerun the install command you used for "
+    "that bundle to restore them (APM keeps no record of the bundle's path)"
+)
 
 LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
 DEPLOYED_FILES_MISSING = _entry(
