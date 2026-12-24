@@ -697,7 +697,7 @@ def _refuse_native_mcp_collisions(
     filters = ctx.lsp_preflight
     if filters is None or not ctx.preview_mcp_dependencies:
         return
-    decision = service_preflight_decision(ctx)
+    decision = service_preflight_decision(ctx, exact=True)  # the MCP write's list (#7278)
     if decision is None:
         return
     native_keys = frozenset(
