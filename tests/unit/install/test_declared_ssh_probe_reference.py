@@ -62,3 +62,20 @@ def test_probe_reference_keeps_the_declared_ref_and_ssh_under_a_registry() -> No
 
     assert (initial_transport_scheme(probed), probed.reference) == ("ssh", "v1")
     assert (dep_ref.explicit_scheme, dep_ref.reference) == (None, None)
+
+
+def test_probe_reference_keeps_a_catalog_request_on_its_own_source() -> None:
+    """A request a catalog resolved names its own source: it does not borrow the
+    SSH transport of an apm.yml entry for the same package."""
+    dep_ref = DependencyReference.parse("acme/tools")
+
+    probed = probe_reference(
+        dep_ref,
+        None,
+        [{"git": "ssh://git@github.com/acme/tools.git"}],
+        catalog_source=True,
+    )
+
+    assert initial_transport_scheme(probed) == "https"
+    assert probed.explicit_scheme is None
+    assert probed.port is None

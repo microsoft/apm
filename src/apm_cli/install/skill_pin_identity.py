@@ -113,12 +113,19 @@ def adopt_declared_version(
     return declared
 
 
-def probe_reference(dep_ref: Any, declared_ref: Any | None, current_deps: builtins.list) -> Any:
+def probe_reference(
+    dep_ref: Any,
+    declared_ref: Any | None,
+    current_deps: builtins.list,
+    *,
+    catalog_source: bool = False,
+) -> Any:
     """Return *dep_ref* at the ref its declared ``git:`` entry names (#7646).
 
     A copy: a bare request leaves the entry, and so its own reference, alone.
     A request without a scheme for a package that *current_deps* declares
-    over SSH is checked over SSH, as its install fetches it (#7772).
+    over SSH is checked over SSH, as its install fetches it (#7772); a catalog
+    names its own source, so its request keeps that source's transport.
     """
     from apm_cli.deps.transport_selection import initial_transport_scheme
 
@@ -126,7 +133,11 @@ def probe_reference(dep_ref: Any, declared_ref: Any | None, current_deps: builti
         current_deps, dep_ref.get_identity(), dependency_reference_cls=DependencyReference
     )
     probed = dep_ref
-    if not dep_ref.explicit_scheme and initial_transport_scheme(declared) == "ssh":
+    if (
+        not catalog_source
+        and not dep_ref.explicit_scheme
+        and initial_transport_scheme(declared) == "ssh"
+    ):
         probed = copy.copy(dep_ref)
         probed.explicit_scheme = "ssh"
         probed.ssh_user = declared.ssh_user

@@ -468,7 +468,9 @@ def _resolve_package_references(
         # selectors before git semver eligibility can defer the raw-ref probe.
         # A catalog entry routed to a registry is never probed on Git (#4009).
         denied = identity_policy_refuses(dep_ref)  # never contact a denied source
-        probe_ref = declared_pins.probe_reference(dep_ref, declared_ref, current_deps)
+        probe_ref = declared_pins.probe_reference(
+            dep_ref, declared_ref, current_deps, catalog_source=catalog_source
+        )
         if not denied and (
             dep_ref.source == "registry"
             or existing_source_is_registry

@@ -1099,17 +1099,22 @@ def _gitlab_over_https(world: _World) -> Iterator[tuple[ScriptedHttpsProxy, dict
 
 
 @pytest.mark.parametrize(
-    ("extra", "entry"),
-    [((), _GITLAB_ENTRY), (("--skill", _SKILL), {**_GITLAB_ENTRY, "skills": [_SKILL]})],
+    ("extra", "entry", "audits"),
+    [
+        ((), _GITLAB_ENTRY, True),
+        (("--skill", _SKILL), {**_GITLAB_ENTRY, "skills": [_SKILL]}, False),
+    ],
     ids=["plain", "skill"],
 )
 def test_ssh_gitlab_subdirectory_shorthand_probes_and_clones_over_ssh(
-    world: _World, extra: tuple[str, ...], entry: dict[str, object]
+    world: _World, extra: tuple[str, ...], entry: dict[str, object], audits: bool
 ) -> None:
     """``apm install --ssh gitlab.com/<group>/<project>/<subdir>/<pkg>`` (also with
     ``--skill``) probes every repository boundary and clones over SSH, so no HTTPS
     request leaves; apm.yml records a transport-free ``git:`` value, and the repeated
-    install changes no bytes and stays on SSH (#7772)."""
+    install changes no bytes and stays on SSH (#7772). Without the flag, ``apm install``,
+    ``apm install --frozen`` and ``apm audit --ci`` then exit 0 with no network request
+    and the lockfile and deployed files unchanged."""
     project = world.project(f"gitlab-subdir-{len(extra)}")
     argv = ("install", "--ssh", "--policy", str(world.policy))
 
@@ -1136,6 +1141,22 @@ def test_ssh_gitlab_subdirectory_shorthand_probes_and_clones_over_ssh(
     assert repeated.remote_https_execs == 0, repeated.git_calls
     assert set(repeated.ssh_targets) <= {"git@gitlab.com"}, repeated.output
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
+
+    steps = (("install",), ("install", "--frozen"), ("audit", "--ci"))
+    for flagless in steps if audits else steps[:2]:
+        step = world.run((*flagless, "--policy", str(world.policy)), project)
+
+        if flagless[0] == "install":
+            _ok(step)
+        else:
+            assert step.result.returncode == 0, step.output
+            assert "enforcement=block" in step.output, step.output
+            assert step.output.isascii(), step.output
+            assert "drift skipped" not in step.output, step.output
+        assert step.ssh_targets == (), (flagless, step.output)
+        assert step.git_calls == (), (flagless, step.git_calls)
+        assert step.https == (), (flagless, step.https)
+        assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before, flagless
 
 
 def test_gitlab_subdirectory_shorthand_without_ssh_preference_keeps_https(world: _World) -> None:
