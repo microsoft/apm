@@ -213,11 +213,13 @@ def test_reload_hint_matches_native_declarations(
 _POLICY = "name: org\nversion: '1.0'\nenforcement: block\ndependencies:\n  deny:\n    - contoso/forbidden\n"
 _COPILOT_HINT = " Start a new session in GitHub Copilot."
 _CLAUDE_HINT = " Start a new session, or run /reload-plugins in Claude, to load them."
-# Captured from main edcf0b0b: the summary each single-harness project prints.
-_SINGLE_HARNESS_ON_MAIN = {
+# The summary each single-harness project prints. A claude-only project writes
+# Copilot's settings only to turn the plugin off there, so that file is named as
+# turned off, not as declaring it (#7457); the copilot-only line is main's (edcf0b0b).
+_SINGLE_HARNESS_SUMMARY = {
     "claude": "1 native plugin(s) deployed to .agents/plugins/ and declared in "
-    ".claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
-    + _CLAUDE_HINT,
+    ".claude/settings.json (Claude Code) and turned off in .github/copilot/settings.json "
+    "(GitHub Copilot)." + _CLAUDE_HINT,
     "copilot": "1 native plugin(s) deployed to .agents/plugins/ and declared in "
     ".github/copilot/settings.json (GitHub Copilot)." + _COPILOT_HINT,
 }
@@ -250,7 +252,8 @@ def test_reload_hint_says_start_a_new_session_once(
 ) -> None:
     """#7224: with Claude Code and GitHub Copilot both loading ``kit``, the summary gives
     one reload step per harness and says "Start a new session" once (main: twice). A
-    single-harness project prints main's summary byte for byte. The notice's printed
+    claude-only project names Copilot's settings as turned off, not as declaring it (#7457); a
+    copilot-only project prints main's summary byte for byte. The notice's printed
     remedy (skills: ["*"]) is run and deploys the plugin's skills loose."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     project = _kit_project(isolated, targets, "./vendor/kit")
@@ -272,7 +275,7 @@ def test_reload_hint_says_start_a_new_session_once(
     assert len(summaries) == 1, _evidence(result)
     summary = summaries[0]
     if len(targets) == 1:
-        assert summary == _SINGLE_HARNESS_ON_MAIN[targets[0]], _evidence(result)
+        assert summary == _SINGLE_HARNESS_SUMMARY[targets[0]], _evidence(result)
         assert (result.stdout + result.stderr).isascii(), _evidence(result)
         return
     assert summary == _DUAL_HARNESS_SUMMARY, _evidence(result)
@@ -288,3 +291,178 @@ def test_reload_hint_says_start_a_new_session_once(
     assert "native plugin(s) deployed" not in loose.stdout, _evidence(loose)
     assert not (project / ".agents" / "plugins" / "kit").exists(), _evidence(loose)
     assert (project / ".claude" / "skills" / "alpha" / "SKILL.md").is_file(), _evidence(loose)
+
+
+_SETTINGS = {"claude": ".claude/settings.json", "copilot": ".github/copilot/settings.json"}
+_DUAL_HINT = " Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
+_DEPLOYED = "1 native plugin(s) deployed to .agents/plugins/ and declared"
+# Both settings files hold only false for kit, so both are named as turned off (#7457).
+_TURNED_OFF_IN_BOTH = (
+    "1 native plugin(s) deployed to .agents/plugins/ and turned off in .claude/settings.json "
+    "(Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
+)
+
+
+class _ReloadWorld:
+    """A trusted project with the local Claude plugin ``kit``, installed under a block policy."""
+
+    def __init__(self, tmp_path: Path, binary: Path, targets: list[str]) -> None:
+        from apm_cli.native_plugins.scopes import project_marketplace_name
+
+        isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+        self.isolated, self.targets = isolated, targets
+        self.project = _kit_project(isolated, targets, "./vendor/kit")
+        # Claude trusts the project, so no trust remedy is printed (#6443).
+        trusted = {"projects": {str(self.project.resolve()): {"hasTrustDialogAccepted": True}}}
+        (isolated.home / ".claude.json").write_text(json.dumps(trusted), encoding="utf-8")
+        self.policy = isolated.work_root / "org-policy.yml"
+        self.policy.write_text(_POLICY, encoding="ascii")
+        self.runner = ApmLifecycleRunner((str(binary),), timeout_seconds=120)
+        self.env = isolated.subprocess_env(overrides={"COLUMNS": "400"})
+        self.key = f"kit@{project_marketplace_name(self.project, None, None)}"
+
+    def install(self) -> CommandResult:
+        return self.runner.run(
+            ("install", "--policy", str(self.policy)), cwd=self.project, env=self.env
+        )
+
+    def turn_off(self, harnesses: list[str]) -> None:
+        for harness in harnesses:
+            path = self.project / _SETTINGS[harness]
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            data.setdefault("enabledPlugins", {})[self.key] = False
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def touch_plugin(self) -> None:
+        """A changed plugin file makes the next install redeploy the plugin and report it."""
+        skill = self.project / "vendor" / "kit" / "skills" / "alpha" / "SKILL.md"
+        skill.write_text("---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n", "ascii")
+
+    def enabled(self, harness: str) -> object:
+        path = self.project / _SETTINGS[harness]
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        return data.get("enabledPlugins", {}).get(self.key)
+
+
+@pytest.mark.promise("P-LAW-outcome.status_matches_state")
+@pytest.mark.parametrize(
+    ("targets", "off", "summary"),
+    [
+        (["claude", "copilot"], ["claude"], _DEPLOYED + "." + _COPILOT_HINT),
+        (["claude", "copilot"], ["claude", "copilot"], _TURNED_OFF_IN_BOTH),
+        (["claude"], ["claude"], _DEPLOYED + "."),
+        (["copilot"], ["copilot"], _DEPLOYED + "."),
+        (["claude", "copilot"], [], _DEPLOYED + "." + _DUAL_HINT),
+    ],
+    ids=["claude-off-dual", "both-off", "claude-only-off", "copilot-only-off", "both-on"],
+)
+def test_reload_hint_names_only_harnesses_that_will_load_the_plugin(
+    tmp_path: Path, apm_binary_path: Path, targets: list[str], off: list[str], summary: str
+) -> None:
+    """#7204: the user set ``kit`` to false under enabledPlugins in a harness's settings
+    file. APM keeps that false, so the reload hint does not name that harness; with it
+    off for both, no hint at all (main names every declared harness). ``both-on`` is the
+    control: main's summary, byte for byte. The hint names a harness exactly when its
+    settings file holds true for ``kit`` after the install. Cells co-authored with
+    @bodapatisaikrishna (#7403)."""
+    world = _ReloadWorld(tmp_path, apm_binary_path, targets)
+    project, key = world.project, world.key
+    if len(off) == 2:
+        # Both off before the first install: with no previous lock no enable value is
+        # APM's, so neither false is flipped (with one, APM owns Copilot's value here).
+        world.turn_off(off)
+    else:
+        first = world.install()
+        assert first.returncode == 0, _evidence(first)
+        world.turn_off(off)
+        world.touch_plugin()
+    before = {h: (project / p).read_bytes() for h, p in _SETTINGS.items() if (project / p).exists()}
+
+    result = world.install()
+
+    assert result.returncode == 0, _evidence(result)
+    assert "enforcement=block" in result.stdout + result.stderr, _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
+    lines = [ln.strip() for ln in result.stdout.splitlines() if "native plugin(s) deployed" in ln]
+    assert lines == [summary], _evidence(result)
+    loading = set()
+    for harness, path in _SETTINGS.items():
+        file = project / path
+        data = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+        if harness in off:
+            assert data["enabledPlugins"][key] is False, _evidence(result)
+        if data.get("enabledPlugins", {}).get(key) is True and harness in targets:
+            loading.add(harness)
+    assert ("/reload-plugins" in summary) == ("claude" in loading), _evidence(result)
+    assert ("in GitHub Copilot" in summary) == ("copilot" in loading), _evidence(result)
+    if len(off) < 2:
+        after = {h: (project / p).read_bytes() for h, p in _SETTINGS.items() if h in before}
+        assert after == before, _evidence(result)
+
+
+def test_reload_hint_follows_the_copilot_key_apm_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7204 (copilot-off-dual): in a claude+copilot project the Copilot key of a plugin
+    APM declares to Claude Code is APM's (install-plugins.md, "Claude Code and Copilot read
+    each other's file"). The user's false there is set back to true, the [!] line names
+    the key once, and the hint names Copilot because it will load the plugin. The line's
+    remedy is run: the dependency's targets: [claude] has APM write Copilot's key false
+    and the hint name Claude Code only; a rerun then changes no byte and warns nothing."""
+    world = _ReloadWorld(tmp_path, apm_binary_path, ["claude", "copilot"])
+    first = world.install()
+    assert first.returncode == 0, _evidence(first)
+    world.turn_off(["copilot"])
+    world.touch_plugin()
+
+    result = world.install()
+
+    _assert_clean(result)
+    assert world.enabled("copilot") is True, _evidence(result)
+    assert world.enabled("claude") is True, _evidence(result)
+    warnings = [ln.strip() for ln in result.stdout.splitlines() if "it was false" in ln]
+    assert len(warnings) == 1, _evidence(result)
+    assert warnings[0].startswith(f"[!] Set {world.key} to true in "), _evidence(result)
+    assert ".github/copilot/settings.json to follow the plugin's targets;" in warnings[0]
+    assert _summaries(result) == [
+        _DEPLOYED + " in .github/copilot/settings.json (GitHub Copilot)." + _DUAL_HINT
+    ], _evidence(result)
+
+    _kit_project(world.isolated, world.targets, {"path": "./vendor/kit", "targets": ["claude"]})
+    remedy = world.install()
+
+    _assert_clean(remedy)
+    assert world.enabled("copilot") is False, _evidence(remedy)
+    assert world.enabled("claude") is True, _evidence(remedy)
+    assert "[!] Set " not in remedy.stdout + remedy.stderr, _evidence(remedy)
+    # Copilot's key is now only false, so that file is named as turned off (#7457).
+    assert _summaries(remedy) == [
+        "1 native plugin(s) deployed to .agents/plugins/ and turned off in "
+        ".github/copilot/settings.json (GitHub Copilot)." + _CLAUDE_HINT
+    ], _evidence(remedy)
+
+    before = _tree_bytes(world.project)
+    rerun = world.install()
+
+    _assert_clean(rerun)
+    assert "[!] Set " not in rerun.stdout + rerun.stderr, _evidence(rerun)
+    assert _tree_bytes(world.project) == before, _evidence(rerun)
+
+
+def _assert_clean(result: CommandResult) -> None:
+    assert result.returncode == 0, _evidence(result)
+    assert "enforcement=block" in result.stdout + result.stderr, _evidence(result)
+    assert (result.stdout + result.stderr).isascii(), _evidence(result)
+
+
+def _summaries(result: CommandResult) -> list[str]:
+    return [ln.strip() for ln in result.stdout.splitlines() if "native plugin(s) deployed" in ln]
+
+
+def _tree_bytes(project: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(project).as_posix(): path.read_bytes()
+        for path in sorted(project.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }

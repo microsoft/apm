@@ -93,6 +93,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "content-hash-cache-clean": _RESTORE,
     "content-hash-lock-restore": _RESTORE,
     "content-hash-lock-restore-global": _HASH,
+    "content-hash-nested-copy": "executed as printed by test_nested_subfolder_package_hash_"
+    "lifecycle::test_a_changed_copy_of_a_package_holding_a_nested_one_recovers_as_printed",
     "materialized-manifest-invalid": "needs an acquired package whose apm.yml turns invalid "
     "after resolution",
     "hook-reconcile-incomplete": _FAULT,

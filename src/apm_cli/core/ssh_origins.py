@@ -13,6 +13,7 @@ access, and every parse of an ``ssh://host:port`` source notes its origin here.
 from __future__ import annotations
 
 import atexit
+import ipaddress
 import os
 import shutil
 import tempfile
@@ -29,8 +30,13 @@ _HTTPS_DEFAULT_PORT = 443
 
 
 def _canonical_host(host: str) -> str:
-    """One spelling of *host* for noting and lookup: case, IDNA, brackets, trailing dot."""
+    """One spelling of *host* for noting and lookup: case, IDNA, brackets, trailing dot,
+    and one form per IP address (``::1`` and ``0:0:0:0:0:0:0:1`` are one origin)."""
     text = host.strip().strip("[]").rstrip(".").lower()
+    try:
+        return ipaddress.ip_address(text).compressed
+    except ValueError:
+        pass
     try:
         return text.encode("idna").decode("ascii")
     except UnicodeError:

@@ -21,6 +21,14 @@ An `apm.yml` is eligible when the root also has `.apm/` or the manifest
 declares APM or MCP dependencies. To intentionally select a plugin layout,
 omit `apm.yml` or keep it metadata-only, without `.apm/` or dependencies.
 
+A root `plugin.json` with the recognized Agent Plugins `$schema` takes
+precedence over a co-located `.claude-plugin/plugin.json`, unless the package
+has an `apm.yml` with an `.apm/` folder or declared dependencies. The package
+then installs only as a portable Agent Plugin: only the `copilot` target
+receives it; `claude`, `codex` and other targets receive nothing from it, even
+when `.claude-plugin/plugin.json` is valid. Without the root `plugin.json`, it
+installs as a Claude plugin collection.
+
 Claude plugin MCP files (`.mcp.json`, `mcp.json`, `.github/.mcp.json`, or JSON
 files named by `plugin.json` `mcpServers`) may use `{"mcpServers": {...}}` or a
 flat top-level server map whose values are all server objects. A file with no

@@ -22,6 +22,7 @@ from scripts.architecture_linter.checks.contracts_generation_footer import (
     check_generation_footer_authority,
 )
 from scripts.architecture_linter.checks.contracts_legacy import LEGACY_CHECKS
+from scripts.architecture_linter.checks.contracts_pack_lock_exporters import pack_exporter_findings
 from scripts.architecture_linter.checks.contracts_same_repo_pin import same_repo_pin_findings
 from scripts.architecture_linter.checks.contracts_strip_charset import (
     check_strip_charset_literals,
@@ -103,9 +104,8 @@ _SRC_PREFIX = "src/apm_cli/"
 _LOCKFILE_OWNER = "src/apm_cli/deps/lockfile.py"
 
 _LOCKFILE_CONSUMERS = (
-    "src/apm_cli/bundle/packer.py",
-    "src/apm_cli/bundle/plugin_exporter.py",
-    "src/apm_cli/bundle/agent_plugin_exporter.py",
+    # Every bundle format reads the lock it packs from through this one owner (#7443).
+    "src/apm_cli/bundle/pack_lock.py",
     "src/apm_cli/commands/outdated.py",
     "src/apm_cli/commands/lock.py",
     "src/apm_cli/install/bundle_admission.py",
@@ -322,7 +322,7 @@ def check_lockfile_read_resolution(provider: FactsProvider) -> tuple[Violation, 
             findings.append(
                 _summary(rule_id, consumer_path, "Lockfile loads must route through LockFile.read")
             )
-    return tuple(findings)
+    return (*findings, *pack_exporter_findings(provider, rule_id))
 
 
 def _assigns_generated_at(target: ast.expr) -> bool:
@@ -734,7 +734,7 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
     )
     materialization_body = _awk_body(
         materialization, re.compile(r"^def build_materialization_path\("), re.compile(r"^def ")
-    )
+    ) + _awk_body(materialization, re.compile(r"^def _remote_parts\("), re.compile(r"^def "))
     if (
         not _body_has(unique_key_body, "normalize_package_repo_url(")
         or not _present_re(materialization, re.compile(r"^def prepare_materialization_path\("))

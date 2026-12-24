@@ -61,6 +61,9 @@ from scripts.architecture_linter.checks.transport_held_directory_release import 
 from scripts.architecture_linter.checks.transport_host_lookup_port import (
     RULES as _HOST_LOOKUP_PORT_RULES,
 )
+from scripts.architecture_linter.checks.transport_logical_home import (
+    RULES as _LOGICAL_HOME_RULES,
+)
 from scripts.architecture_linter.checks.transport_ls_remote_tags import (
     COLLECTORS as _LS_REMOTE_TAG_COLLECTORS,
 )
@@ -120,6 +123,7 @@ RULES = (
     + _RMTREE_LINK_RULES
     + _HELD_DIRECTORY_RULES
     + _DEPLOY_STORE_RULES
+    + _LOGICAL_HOME_RULES
     + _CACHED_REPO_GIT_RULES
     + _CHECKOUT_VERIFY_RULES
     + _SPARSE_RULES

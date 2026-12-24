@@ -77,7 +77,7 @@ from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
 from ..core.deprecations import UPDATE_REFRESHES_DEPENDENCIES, deprecation_message
 from ..core.target_catalog import target_help_fragment
-from ..core.target_detection import TargetParamType
+from ..core.target_detection import TargetParamType, merge_repeated_target_option
 from ..deps.github_downloader import GitHubPackageDownloader
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..deps.revision_pins import (
@@ -907,7 +907,9 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
 @click.option(
     "--target",
     "-t",
-    type=TargetParamType(),
+    type=TargetParamType(preserve_tokens=True),
+    multiple=True,
+    callback=merge_repeated_target_option,
     default=None,
     help=(
         f"Agent target(s) to update for. {target_help_fragment('update')} "  # noqa: S608
@@ -1547,7 +1549,12 @@ def _run_dep_update_locked(
             if reconcile_note:
                 logger.info(reconcile_note)
             elif (
-                not _cache_rehydration_required and not _restored_provenance and not has_pin_repairs
+                not _cache_rehydration_required
+                and not _restored_provenance
+                and not has_pin_repairs
+                # A resolved skills:/targets: selection the lock does not record:
+                # install would redeploy and record it, so update does too (#7507).
+                and not plan.selection_changes
             ):
                 # No changes to apply: pre-update runs as it always has.
                 _fire_pre_update()

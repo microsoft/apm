@@ -1626,6 +1626,8 @@ class JourneyRun:
         # APM_HOME, which a later step must not inherit (#6510).
         env = {**self.world.env, **_step_env(self.world, step)}
         probe = replace(self.world, env=env)
+        if step.get("cwd"):  # where the step's own commands ran (#7468)
+            probe = replace(probe, project=_world_path(self.world, step["cwd"]))
         # A warning step exits 0 already: the advice must also clear the warning (#6510).
         red = any(c.result.returncode for c in facts.apm)
         warned = [] if red else _advice_lines(facts.text, step["remediate"])

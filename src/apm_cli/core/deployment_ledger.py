@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1040,6 +1040,13 @@ class DeploymentLedgerCodec(RowProjection):
         return claims
 
     @staticmethod
+    def unrecorded_claims(lockfile: LockFile, deployed: Iterable[str]) -> frozenset[str]:
+        """The *deployed* paths *lockfile* does not record; ``--frozen`` refuses any (#7388)."""
+        return frozenset(deployed).difference(
+            DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
+        )
+
+    @staticmethod
     def legacy_deployed_file_hash_paths(lockfile: LockFile) -> frozenset[str]:
         """Return paths explicitly file-shaped by compatibility hash views."""
         paths = set(lockfile.local_deployed_file_hashes)
@@ -1047,6 +1054,19 @@ class DeploymentLedgerCodec(RowProjection):
             if owner != ".":
                 paths.update(dependency.deployed_file_hashes)
         return frozenset(paths)
+
+    @staticmethod
+    def implied_deployed_rows(lockfile: LockFile) -> frozenset[str]:
+        """The rows *lockfile*'s hashes say an install wrote (#7381): each hashed file, and the
+        folder of each dependency SKILL.md under a skills root that no recorded folder holds."""
+        from apm_cli.integration.skill_layout import every_skill_root_prefix
+
+        roots = every_skill_root_prefix()
+        rows = {r.rstrip("/") for r in DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)}
+        deps = [d.deployed_file_hashes for o, d in lockfile.dependencies.items() if o != "."]
+        dirs = {p[:-9] for h in deps for p in h if p.endswith("/SKILL.md") and p.startswith(roots)}
+        held = {s for s in dirs for n in range(1, s.count("/") + 1) if s.rsplit("/", n)[0] in rows}
+        return DeploymentLedgerCodec.legacy_deployed_file_hash_paths(lockfile) | (dirs - held)
 
     @staticmethod
     def cleanup_snapshot(
