@@ -344,3 +344,66 @@ def test_compile_skips_a_looping_package_link_unnamed_as_before(
 
     linked, skipped = _compile_with_and_without(world, add, remove)
     assert skipped == [], _evidence(linked)
+
+
+def test_a_package_root_linking_elsewhere_in_the_project_compiles_as_before(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A package whose .apm links to a folder elsewhere in the project (a store under
+    apm_modules) is read as before: every output and line equals the same compile with
+    a real .apm folder, and no line is printed."""
+    world = _World(tmp_path, apm_binary_path, "codex")
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    apm_dir = world.installed / ".apm"
+    store = world.project.root / "apm_modules" / "_store-7535" / "shared-apm"
+    store.parent.mkdir(parents=True)
+
+    def add() -> None:
+        shutil.move(str(apm_dir), str(store))
+        apm_dir.symlink_to(store, target_is_directory=True)
+
+    def remove() -> None:
+        apm_dir.unlink()
+        shutil.move(str(store), str(apm_dir))
+
+    linked, skipped = _compile_with_and_without(world, add, remove)
+    assert skipped == [], _evidence(linked)
+    agents = (world.project.root / "src" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Use type hints." in agents, _evidence(linked)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="needs a search-bit check: root searches any folder, Windows has no search bit",
+)
+@pytest.mark.parametrize("base", [".apm", ".github"])
+@pytest.mark.parametrize("target", ["codex", "claude"])
+def test_compile_leaves_an_unsearchable_package_root_unread_as_before(
+    tmp_path: Path, apm_binary_path: Path, target: str, base: str
+) -> None:
+    """A package .apm or .github that can be listed but not searched (mode 444) is
+    left unread as before: the compile exits 0, names nothing, and writes what the
+    same compile writes without that folder."""
+    world = _World(tmp_path, apm_binary_path, target)
+    installed = world.apm("install")
+    assert installed.returncode == 0, _evidence(installed)
+    folder = world.installed / base
+    if base == ".github":
+        (folder / "instructions").mkdir(parents=True)
+        (folder / "instructions" / "g.instructions.md").write_text(_RULE, encoding="ascii")
+    folder.chmod(0o444)
+    try:
+        locked = world.apm("compile")
+        locked_outputs = world.outputs()
+    finally:
+        folder.chmod(0o755)
+    shutil.move(str(folder), str(tmp_path / "aside"))
+    world.clear_outputs()
+    plain = world.apm("compile")
+
+    output = locked.stdout + locked.stderr
+    assert locked.returncode == plain.returncode == 0, _evidence(locked)
+    assert locked_outputs == world.outputs(), _evidence(locked)
+    assert "Skipped " not in output, _evidence(locked)
+    assert "Traceback" not in output and "Errno" not in output, _evidence(locked)

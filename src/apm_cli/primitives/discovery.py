@@ -611,7 +611,7 @@ def _scan_patterns(
     source: str,
     inventory: CompileInventory | None = None,
     package_root: Path | None = None,
-) -> None:
+) -> bool:
     """Walk *base_dir* once, match files against all patterns, parse and collect.
 
     Replaces the previous per-pattern ``glob.glob`` loop with a single
@@ -624,7 +624,7 @@ def _scan_patterns(
         source: Source identifier for discovered primitives.
     """
     if not base_dir.exists():
-        return
+        return False
     shown_root = base_dir.name  # the package's own spelling, before any link resolves
     try:
         base_dir = base_dir.resolve()
@@ -658,6 +658,7 @@ def _scan_patterns(
                 collection.add_primitive(primitive)
             except Exception as e:
                 print(f"Warning: Failed to parse dependency primitive {file_path}: {e}")
+    return bool(files)  # whether the scan listed any file (#7535 root links)
 
 
 def _links_outside(file_path: Path, package_root: Path) -> bool:
@@ -666,38 +667,38 @@ def _links_outside(file_path: Path, package_root: Path) -> bool:
     Resolves the link's path only; the target is never opened. Containment is
     path_security's filesystem-aware verdict; an undecidable one counts as outside.
     """
-    if not file_path.is_symlink():
-        return False
     try:
+        if not file_path.is_symlink():
+            return False
         target = resolve_for_containment(file_path)
-    except (OSError, RuntimeError):  # a looping link resolves nowhere: skipped, unnamed
+    except (OSError, RuntimeError):  # unsearchable parent or looping link: left as main
         return False
     return filesystem_containment(target, resolve_for_containment(package_root)) is not True
 
 
-def _outside_root_link(
+def _name_outside_roots(
     base_dir: Path,
     patterns: dict[str, list[str]],
     package_root: Path,
     collection: PrimitiveCollection,
+    read: bool,
     source: str,
-) -> bool:
+) -> None:
     """Record each instruction root of *base_dir* that is a link out of the package.
 
-    A root is ``base_dir`` itself or the first directory of an instruction
-    pattern (``instructions``): discovery reads it when it is a real directory.
-    A link out of the package is named once and never entered; other primitive
-    roots stay unnamed (#7535 names skipped instructions only).
-    Returns whether ``base_dir`` itself is such a link (nothing to scan).
+    A root is ``base_dir`` itself, named only when its scan listed nothing (*read*
+    False: a root linking elsewhere in the project compiles as before), or the
+    first directory of an instruction pattern (``instructions``), which discovery
+    never enters as a link. Other primitive roots stay unnamed (#7535 names
+    skipped instructions only).
     """
-    if _links_outside(base_dir, package_root):
+    if not read and _links_outside(base_dir, package_root):
         collection.outside_package_links.append((source, base_dir.name))
-        return True
+        return
     roots = sorted({pattern.split("/", 1)[0] for pattern in patterns.get("instruction", [])})
     for root in roots:
         if _links_outside(base_dir / root, package_root):
             collection.outside_package_links.append((source, f"{base_dir.name}/{root}"))
-    return False
 
 
 def outside_package_link_warnings(primitives: PrimitiveCollection) -> list[str]:
@@ -743,35 +744,33 @@ def scan_directory_with_source(
     """
     # Scan .apm directory within the dependency
     apm_dir = directory / ".apm"
-    apm_outside = _outside_root_link(
-        apm_dir, DEPENDENCY_PRIMITIVE_PATTERNS, directory, collection, source
+    apm_read = apm_dir.exists() and _scan_patterns(
+        apm_dir,
+        DEPENDENCY_PRIMITIVE_PATTERNS,
+        collection,
+        source,
+        inventory=inventory,
+        package_root=directory,
     )
-    if apm_dir.exists() and not apm_outside:
-        _scan_patterns(
-            apm_dir,
-            DEPENDENCY_PRIMITIVE_PATTERNS,
-            collection,
-            source,
-            inventory=inventory,
-            package_root=directory,
-        )
+    _name_outside_roots(
+        apm_dir, DEPENDENCY_PRIMITIVE_PATTERNS, directory, collection, apm_read, source
+    )
 
     # Also scan .github directory — some packages store primitives there instead of (or
     # in addition to) .apm/.  Without this, dependency instructions in .github/instructions/
     # are silently skipped in the normal compile path (issue #631).
     github_dir = directory / ".github"
-    github_outside = _outside_root_link(
-        github_dir, DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS, directory, collection, source
+    github_read = github_dir.exists() and _scan_patterns(
+        github_dir,
+        DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS,
+        collection,
+        source,
+        inventory=inventory,
+        package_root=directory,
     )
-    if github_dir.exists() and not github_outside:
-        _scan_patterns(
-            github_dir,
-            DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS,
-            collection,
-            source,
-            inventory=inventory,
-            package_root=directory,
-        )
+    _name_outside_roots(
+        github_dir, DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS, directory, collection, github_read, source
+    )
 
     # Check for SKILL.md in the dependency root
     _discover_skill_in_directory(
