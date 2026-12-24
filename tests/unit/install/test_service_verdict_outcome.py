@@ -29,3 +29,25 @@ def test_a_server_declaration_holds_the_verdict_only_where_services_settle_it(
     context.reconcile_services = Mock() if settles else None
     context.frozen = frozen
     assert result_from_install_context(context).service_pending_count == pending
+
+
+def test_a_failed_settlement_is_never_cached_as_success(tmp_path: Path, monkeypatch) -> None:
+    """#7570 review: when the owner lookup after reconciliation fails (an unreadable
+    lockfile), settle() re-raises that failure on every call; it never returns the
+    reconciliation result cached before the verdict was settled."""
+    from apm_cli.install import service_integration
+    from apm_cli.install.service_integration import ServiceReconciliation
+
+    reconciliation = ServiceReconciliation(Mock(), Mock(), lock_path=tmp_path / "apm.lock.yaml")
+    monkeypatch.setattr(reconciliation, "_reconcile", Mock(return_value=Mock()))
+    monkeypatch.setattr("apm_cli.install.outcome.service_verdict_pending", Mock(return_value=True))
+    monkeypatch.setattr(
+        service_integration,
+        "service_deploying_owners",
+        Mock(side_effect=OSError("lockfile unreadable")),
+    )
+
+    for _ in range(2):
+        with pytest.raises(OSError, match="lockfile unreadable"):
+            reconciliation.settle(Mock())
+    assert reconciliation.result is None

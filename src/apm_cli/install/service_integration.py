@@ -447,29 +447,37 @@ class ServiceReconciliation:
         return self.result or self(install_result)
 
     def __call__(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
+        # The result is cached only once the verdict is settled (#7570 review).
         try:
-            self.result = self._reconcile(install_result)
+            result = self._reconcile(install_result)
+            self.deploying_owners = self._settle_verdict(install_result, result)
         except Exception as error:
             self.failure = error
             raise
+        self.result = result
+        return result
+
+    def _settle_verdict(
+        self, install_result: InstallResult | None, result: ServiceIntegrationResult
+    ) -> frozenset[str]:
+        """Settle the #2796 verdict on the servers *result* left on a target (#7559)."""
         from apm_cli.install.outcome import service_verdict_pending, settle_service_deployments
 
         if not service_verdict_pending(install_result):
-            self.deploying_owners = frozenset()
-            return self.result
+            return frozenset()
         from apm_cli.core.scope import InstallScope
 
         mode = self._ctx.install_mode
-        self.deploying_owners = service_deploying_owners(
+        owners = service_deploying_owners(
             self._options["lock_path"],
             mcp=mode is not InstallMode.APM,
             lsp=mode is InstallMode.ALL,
-            runtimes=self.result.reconciled_runtimes(
+            runtimes=result.reconciled_runtimes(
                 user_scope=self._ctx.scope is InstallScope.USER, runtime=self._ctx.runtime
             ),
         )
-        settle_service_deployments(install_result, self.deploying_owners)
-        return self.result
+        settle_service_deployments(install_result, owners)
+        return owners
 
     def _reconcile(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
         from apm_cli.install.commit_gate import refuse_blocked_mcp
