@@ -232,6 +232,11 @@ def writing_for(*targets: str) -> Iterator[None]:
         _WRITER.reset(token)
 
 
+def writing_personally() -> bool:
+    """Whether the enclosed deploy writes only for this install's personal harnesses."""
+    return personal_writer(*_WRITER.get())
+
+
 def personal_force_replaced(rel_path: str, target_path: Path | None = None) -> str | None:
     """The one line naming a file a personal harness's --force write replaces (#6608 J
     note 1): --force may overwrite an untracked file the developer wrote, never silently.

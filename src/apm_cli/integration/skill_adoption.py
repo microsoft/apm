@@ -163,11 +163,14 @@ def keep_shipped_members(
 ) -> None:
     """Keep each shipped file of a folder kept as the user's that stays this package's (#7697).
 
-    A member the lock records is kept. A member without a row is recorded again when
-    this installation's trusted receipt vouches for the bytes it holds (the trust of
-    :func:`skill_tree_baselines`), so the lock claims it again. A file with neither,
-    such as one of the user's own, is never kept or recorded.
+    A member the lock records is kept, unless a personal harness writes the folder: the
+    lock's row is the team's, so the team's rules decide it (the lock wins). A member
+    without a row is recorded again when this installation's trusted receipt vouches
+    for the bytes it holds (the trust of :func:`skill_tree_baselines`), so the lock
+    claims it again. A file with neither, such as one of the user's own, is never kept
+    or recorded.
     """
+    from apm_cli.core.deployment_personal import writing_personally
     from apm_cli.install.skill_winners import keeps_skipped_member
 
     session = integrator._materialization_session
@@ -180,7 +183,8 @@ def keep_shipped_members(
             continue
         entry = integrator._skill_path_entry(member, session.root)
         if entry in rows:
-            integrator._skill_member_skipped(member)
+            if not writing_personally():  # a team row a personal write never keeps
+                integrator._skill_member_skipped(member)
             continue
         digest = session.baseline(member, targets)
         if digest and compute_file_hash(member) == digest:
