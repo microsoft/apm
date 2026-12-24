@@ -239,10 +239,8 @@ def posix_shell_words(command: str) -> str | None:
     try:
         return " ".join(shlex.split(command)) if _posix_shell_host() else None
     except ValueError:  # a shell comment may hold a lone quote: read the words before it
-        # Lazy: keeps hook_script_operands off the install verb's import path.
-        from apm_cli.integration.hook_script_operands import strip_comments
-
-        return " ".join(shlex.split(strip_comments(command)))
+        from apm_cli.integration.hook_script_operands import strip_comments  # lazy: install path
+    return " ".join(shlex.split(strip_comments(command)))
 
 
 def _home_word(reference: str) -> str:
