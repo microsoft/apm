@@ -209,8 +209,11 @@ def _write_kiro_hook_docs(
     files_integrated = 0
     files_skipped = 0
     files_adopted = 0
-    hooks, _ = representable_hooks(rewritten, "kiro", _KIRO_EVENT_MAP, (package_name, hook_file))
-    _emit_hook_event_diagnostics(list(hooks.keys()), "kiro", _KIRO_EVENT_MAP)
+    planning = integrator._overwrite_plan is not None  # the run itself reports and writes (#7743)
+    warn_for = None if planning else (package_name, hook_file)
+    hooks, _ = representable_hooks(rewritten, "kiro", _KIRO_EVENT_MAP, warn_for)
+    if not planning:
+        _emit_hook_event_diagnostics(list(hooks.keys()), "kiro", _KIRO_EVENT_MAP)
     for target_filename, event_name, action, doc in kiro_hook_docs(hooks, package_name, hook_file):
         target_path = hooks_dir / target_filename
         ensure_path_within(target_path, hooks_dir)
@@ -222,6 +225,8 @@ def _write_kiro_hook_docs(
 
         existing = read_per_file_hook(target_path, project_root, user_scope=user_scope)
         if existing is not None and existing == rendered.encode("utf-8"):
+            if planning:
+                continue
             write_seam.chmod(target_path, 0o600)
             files_adopted += 1
             target_paths.append(target_path)
@@ -245,6 +250,8 @@ def _write_kiro_hook_docs(
             expected_content=rendered,
         ):
             files_skipped += 1
+            continue
+        if planning:
             continue
 
         atomic_write_text(target_path, rendered, new_file_mode=0o600)
@@ -387,6 +394,8 @@ def integrate_kiro_hooks(
         files_integrated += written
         files_skipped += skipped
         files_adopted += adopted
+        if integrator._overwrite_plan is not None:
+            continue
         copied, adopted_scripts = _copy_scripts(
             integrator,
             scripts,

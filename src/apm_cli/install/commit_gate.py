@@ -732,9 +732,19 @@ def _refuse_native_mcp_collisions(
 PlannedPackage = tuple[Any, Any, "set[str] | None"]
 # The file primitives whose managed files OverwriteGate guards (#4360).
 _GATED_PRIMITIVES = ("prompts", "agents", "commands", "instructions")
+# Targets that split one package's hooks into a file per event: an edit to one
+# file must hold back the others, so their hook files are planned too (#7743).
+_PER_EVENT_HOOK_TARGETS = frozenset({"kiro"})
 # Targets whose primitives deploy outside files (the Copilot App's SQLite
 # workflows): no OverwriteGate applies and planning them would write.
 _UNGATED_TARGETS = frozenset({"copilot-app"})
+
+
+def _gated_primitives(target: Any) -> tuple[str, ...]:
+    """The primitives whose files *target*'s plan may refuse."""
+    if getattr(target, "name", None) in _PER_EVENT_HOOK_TARGETS:
+        return (*_GATED_PRIMITIVES, "hooks")
+    return _GATED_PRIMITIVES
 
 
 def _refuse_unproven_overwrites(ctx: InstallContext, write_plan: Sequence[PlannedPackage]) -> None:
@@ -810,7 +820,7 @@ def _gated_dest_dirs_empty(ctx: InstallContext, write_plan: Sequence[PlannedPack
             or getattr(target, "managed_deploy_root", None) is not None
         ):
             return False
-        for primitive in _GATED_PRIMITIVES:
+        for primitive in _gated_primitives(target):
             mapping = primitives.get(primitive)
             if mapping is None:
                 continue
@@ -844,6 +854,7 @@ def _planned_keeps(
     """Plan one package's gated file writes; a package the plan cannot render is left to its run."""
     from apm_cli.copilot_plugins.capability import admits_native_plugin
     from apm_cli.core.deployment_ledger import recorded_writes
+    from apm_cli.core.scope import is_user_scope
     from apm_cli.integration import write_seam
     from apm_cli.integration.dispatch import get_dispatch_table
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -855,12 +866,15 @@ def _planned_keeps(
     targets = [t for t in plan.target_selection.targets if t in plan.projection_targets]
     table = get_dispatch_table()
     kept: list[tuple[str, Path, str | None]] = []
-    for primitive in _GATED_PRIMITIVES:
+    for primitive in (*_GATED_PRIMITIVES, "hooks"):
         integrator = ctx.integrators.get(primitive.removesuffix("s"))
-        if integrator is None:
+        if integrator is None or (primitive == "hooks" and not plan.approvals[0]):
             continue
+        scoped = {"user_scope": is_user_scope(ctx.scope)} if primitive == "hooks" else {}
         for target in targets:
             if target.primitives.get(primitive) is None or target.name in _UNGATED_TARGETS:
+                continue
+            if primitive not in _gated_primitives(target):
                 continue
             planned: list[tuple[Path, str | None]] = []
             integrator._overwrite_plan = planned
@@ -880,6 +894,7 @@ def _planned_keeps(
                         diagnostics=DiagnosticCollector(),
                         scope=ctx.scope,
                         source_plan=plan.source_plan,
+                        **scoped,
                     )
             except write_seam.PlannedWriteError:
                 raise

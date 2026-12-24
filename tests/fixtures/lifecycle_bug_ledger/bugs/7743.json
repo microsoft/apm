@@ -1,0 +1,18 @@
+{
+  "issue": 7743,
+  "fixed_in": "Unreleased",
+  "summary": "Kiro gets one hook file per event. When the user edited one of a package's files and the package changed it too, apm install exited 1 but still wrote the other event's file and apm.lock.yaml. The commit gate's overwrite plan (install/commit_gate.py) covered prompts, agents, commands and instructions but no hooks, so the refusal came from the writer, one file at a time. The gate now plans hook files for a target with one file per event, when the package's hooks are approved, and the Kiro writer only judges files while planning.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_refused_hook_file_writes_nothing_lifecycle.py::test_an_edited_kiro_event_file_refuses_before_any_write",
+    "tests/integration/test_refused_hook_file_writes_nothing_lifecycle.py::test_a_change_to_an_unedited_event_still_installs",
+    "tests/integration/test_refused_hook_file_writes_nothing_lifecycle.py::test_an_edited_copilot_hook_file_still_refuses_and_writes_no_hook"
+  ],
+  "why_missed": "The cells for an edited hook file used targets with one hook file per package, where no sibling hook file can be written; no cell edited one of several files of the same package.",
+  "negative_control": "On main both Kiro cells (user and project scope) fail: the refused run rewrites spaced-start-pretooluse-1.json and apm.lock.yaml. Mutation: empty _PER_EVENT_HOOK_TARGETS; both cells go red again."
+}
