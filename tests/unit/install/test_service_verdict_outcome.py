@@ -51,3 +51,29 @@ def test_a_failed_settlement_is_never_cached_as_success(tmp_path: Path, monkeypa
         with pytest.raises(OSError, match="lockfile unreadable"):
             reconciliation.settle(Mock())
     assert reconciliation.result is None
+
+
+@pytest.mark.parametrize(
+    ("exclude", "runtime", "expected"),
+    [
+        ("claude", None, {"codex"}),
+        (None, None, {"claude", "codex"}),
+        ("claude", "codex", {"codex"}),
+    ],
+    ids=["exclude-claude", "no-exclude", "runtime-wins"],
+)
+def test_an_excluded_runtime_never_vouches_for_the_verdict(
+    exclude: str | None, runtime: str | None, expected: set[str]
+) -> None:
+    """#7635 review: an --exclude'd runtime is one the writers skipped, so an earlier
+    run's rows for it never count toward the #2796 verdict."""
+    from apm_cli.install.service_integration import ServiceIntegrationResult
+
+    decision = Mock()
+    decision.runtime_targets_for_scope.return_value = ("claude", "codex")
+    decision.lsp_targets = ("claude",)
+    result = ServiceIntegrationResult(0, 0, decision)
+
+    assert result.reconciled_runtimes(user_scope=False, runtime=runtime, exclude=exclude) == (
+        frozenset(expected)
+    )

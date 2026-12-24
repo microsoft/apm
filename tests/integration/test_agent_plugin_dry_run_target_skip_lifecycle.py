@@ -665,7 +665,9 @@ def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
 
 
 @pytest.mark.parametrize(
-    ("narrowed", "rc"), [("codex", 1), ("claude", 0)], ids=["unselected-row", "selected-row"]
+    ("narrowed", "rc"),
+    [("--target codex", 1), ("--target claude", 0), ("--exclude claude", 1)],
+    ids=["unselected-row", "selected-row", "excluded-row"],
 )
 def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
     tmp_path: Path, apm_binary_path: Path, narrowed: str, rc: int
@@ -674,7 +676,8 @@ def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
     claude only, so the first install records it under claude. A rerun narrowed to
     ``--target codex`` reconciles codex alone: the claude row is an earlier run's and
     cannot satisfy #2796 beside the skipped plugin, so it refuses with no changed byte,
-    as on v1.0.0 (#7635). Control: ``--target claude`` keeps its own row and exits 0."""
+    as on v1.0.0 (#7635). ``--exclude claude`` skips the claude writer the same way
+    (#7570 review). Control: ``--target claude`` keeps its own row and exits 0."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
     env = isolated.subprocess_env()
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
@@ -693,9 +696,7 @@ def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
     assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text(encoding="utf-8")
     before = _tree_bytes(project)
 
-    rerun = runner.run(
-        _with_policy(("install", "--target", narrowed), policy), cwd=project, env=env
-    )
+    rerun = runner.run(_with_policy(("install", *narrowed.split()), policy), cwd=project, env=env)
 
     text = rerun.stdout + rerun.stderr
     assert rerun.returncode == rc, _evidence(rerun)
