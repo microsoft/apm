@@ -2041,10 +2041,10 @@ def audit(  # noqa: PLR0913 -- Click handler
         from ..install.split_registry_id import warn_split_ids_on_audit
 
         _warn_claude_marketplace_policy(project_root)
-        warn_split_ids_on_audit(project_root)
         from ..policy.explicit_source import replacing_policy_scope
 
         with _json_error_envelope(output_format), replacing_policy_scope(policy_source):
+            warn_split_ids_on_audit(project_root, no_policy=no_policy)
             _audit_ci_gate(
                 cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
             )
@@ -2081,7 +2081,7 @@ def audit(  # noqa: PLR0913 -- Click handler
             from ..install.split_registry_id import warn_split_ids_on_audit
 
             _warn_claude_marketplace_policy(project_root)
-            warn_split_ids_on_audit(project_root)
+            warn_split_ids_on_audit(project_root, no_policy=no_policy)
             _report_shared_marketplace(project_root)
         _audit_content_scan(
             cfg,

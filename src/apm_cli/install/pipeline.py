@@ -622,8 +622,10 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     # ------------------------------------------------------------------
     from .commit_gate import check_before_resolve
     from .phases import resolve as _resolve_phase
+    from .split_registry_id import warn_split_ids_on_install
 
     check_before_resolve(ctx, _early_lockfile)
+    warn_split_ids_on_install(ctx)  # resolving the shorter id can fail (#7758)
     refused = False
     ctx.tui.__enter__()
     try:
@@ -840,10 +842,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
                         )
 
         from .local_edits import hint_local_edits_before_install
-        from .split_registry_id import warn_split_ids_on_install
 
         hint_local_edits_before_install(ctx, existing_lockfile)
-        warn_split_ids_on_install(ctx)
 
         # Normalize path separators once for O(1) lookups in check_collision
         from ..integration.base_integrator import BaseIntegrator

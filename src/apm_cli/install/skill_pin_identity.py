@@ -174,10 +174,11 @@ def declared_skill_pin_requests(
     selecting: bool,
     dependency_reference_cls: Any,
 ) -> builtins.list:
-    """Replace each request *other_deps* declares in another casing by that entry.
+    """Replace each request *other_deps* declares in another spelling by that entry.
 
-    Applies to a ``--skill`` request (*selecting*) and to one without a version,
-    which takes it from the declaration (#7646).
+    A ``--skill`` request (*selecting*) and one without a version, which takes it
+    from the declaration (#7646), match in any casing. One that names a version
+    matches only an ``id:`` it spells exactly (#7758).
 
     The other section is searched by plain identity, which misses a
     registry-served declaration whose casing the enterprise host keeps.
@@ -186,13 +187,12 @@ def declared_skill_pin_requests(
     for package in packages:
         declared: Any = package
         for dep_ref in parsed_dependency_entries([package], dependency_reference_cls):
-            if dep_ref.reference and not selecting:
-                continue
             identity = skill_pin_identity(
                 dep_ref,
                 other_deps,
                 default_registry,
                 dependency_reference_cls=dependency_reference_cls,
+                folds_casing=selecting or not dep_ref.reference,
             )
             if identity == dep_ref.get_identity():
                 continue

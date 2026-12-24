@@ -17,6 +17,7 @@ from tests.integration.test_registry_skill_pin_lifecycle import _World
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_package_registry import flat_registry_archive
+from tests.utils.local_scripted_https_proxy import ScriptedRequest, ScriptedResponse
 
 pytestmark = [
     pytest.mark.integration,
@@ -28,6 +29,7 @@ pytestmark = [
 ]
 
 _ALL = {"alpha", "beta", "gamma"}
+NEWER_SCHEMA = "https://microsoft.github.io/apm/specs/schemas/manifest-1.1.0.schema.json"
 _IDS = ("acme/skills", "acme/team/skills", "Acme/Team/Skills")
 _SELECTIONS = {"none": None, "named": "beta", "reset": "*"}
 
@@ -109,6 +111,39 @@ def test_a_request_keeps_the_declared_registry_id(
         assert not [
             r for r in proxy.observations if "/packages/acme/team/versions" in unquote(r.path)
         ]
+
+
+@pytest.mark.parametrize("package", ["acme/team/skills", "Acme/Team/Skills"])
+@pytest.mark.parametrize("skill", [None, "beta"], ids=["none", "named"])
+@pytest.mark.parametrize(
+    ("section", "flags"),
+    [("devDependencies", ()), ("dependencies", ("--dev",))],
+    ids=["lent-from-dev", "moved-to-dev"],
+)
+def test_a_typed_request_finds_the_id_in_the_other_section(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    package: str,
+    skill: str | None,
+    section: str,
+    flags: tuple[str, ...],
+) -> None:
+    """Both directions leave one declaration, under ``devDependencies``."""
+    world = _World(tmp_path, apm_binary_path, package)
+    _seed_shorter_id(world)
+    world.gateway.registry.seed(package, "2.0.0", world.archive)
+    entry = {"id": package, "version": "1.0.0", "skills": ["alpha"]}
+    _write(world, section, entry)
+
+    with world.serve():
+        args = ("--skill", skill) if skill else ()
+        world.install(f"{package}#2.0.0", *args, *flags)
+
+    skills = ["alpha", "beta"] if skill else ["alpha"]
+    manifest = load_yaml(world.project / "apm.yml")
+    assert manifest["devDependencies"]["apm"] == [{**entry, "version": "2.0.0", "skills": skills}]
+    assert not (manifest.get("dependencies") or {}).get("apm")
+    _assert_declared_package(world, package, set(skills))
 
 
 def test_a_typed_version_moves_only_the_version(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -276,3 +311,87 @@ def test_control_a_shorthand_path_prints_nothing(tmp_path: Path, apm_binary_path
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "also serves" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("command", [("install",), ("update", "--yes")], ids=" ".join)
+@pytest.mark.parametrize("shorter", ["missing", "path-not-installable"])
+def test_a_failing_shorter_package_still_prints_the_restore_step(
+    tmp_path: Path, apm_binary_path: Path, shorter: str, command: tuple[str, ...]
+) -> None:
+    """A fresh checkout fails on the shorter id, after the notice names the longer one."""
+    world = _World(tmp_path, apm_binary_path, "acme/team/skills/alpha")
+    if shorter != "missing":
+        files = [("apm.yml", "name: team\nversion: 1.0.0\n"), ("skills/alpha/notes.txt", "x\n")]
+        world.gateway.registry.seed("acme/team", "1.0.0", flat_registry_archive(files))
+    _write(world, "dependencies", _SPLIT)
+
+    with world.serve():
+        failed = world.attempt(*command)
+        assert failed.returncode == 1, failed.stdout + failed.stderr
+        assert len(_notices(failed)) == 1, failed.stdout + failed.stderr
+
+        _write(world, "dependencies", {"id": "acme/team/skills/alpha", "version": "1.0.0"})
+        world.install()
+
+    _assert_declared_package(world, "acme/team/skills/alpha", _ALL)
+
+
+@pytest.mark.parametrize("command", [("install",), ("audit", "--ci")], ids=" ".join)
+def test_a_denied_entry_is_refused_before_the_registry_is_asked(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    policy = world.policy.read_text(encoding="ascii")
+    world.policy.write_text(policy.replace("contoso/forbidden", "acme/team/**"), encoding="ascii")
+
+    with world.serve() as proxy:
+        result = world.attempt(*command, "--policy", str(world.policy))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "also serves" not in result.stdout + result.stderr
+    assert not [r for r in proxy.observations if "/packages/" in r.path]
+
+
+@pytest.mark.parametrize("command", _COMMANDS, ids=" ".join)
+def test_a_malformed_version_list_prints_nothing_and_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """The lookup is optional: an unusable answer is no answer."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    handle = world.gateway.registry.handle
+    asked = []
+
+    def malformed(request: ScriptedRequest) -> ScriptedResponse:
+        if unquote(request.path).endswith("/acme/team/skills/alpha/versions"):
+            asked.append(request.path)
+            return ScriptedResponse(
+                200, {"Content-Type": "application/json"}, b'{"versions": [null]}'
+            )
+        return handle(request)
+
+    world.gateway.registry.handle = malformed
+    with world.serve():
+        world.install()
+        asked.clear()
+        result = world.attempt(*command)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "also serves" not in result.stdout + result.stderr
+    assert asked
+
+
+def test_an_entry_of_a_newer_manifest_is_read_under_its_own_rules(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A field this APM does not know neither stops the install nor hides the notice."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["$schema"] = NEWER_SCHEMA
+    manifest["dependencies"]["apm"] = [{**_SPLIT, "future": True}]
+    dump_yaml(manifest, world.project / "apm.yml")
+
+    with world.serve():
+        for command in (("install",), ("audit",)):
+            result = world.attempt(*command)
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert len(_notices(result)) == 1, result.stdout + result.stderr
