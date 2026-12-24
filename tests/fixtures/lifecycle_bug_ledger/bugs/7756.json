@@ -2,7 +2,7 @@
   "issue": 7756,
   "pr": 7769,
   "fixed_in": "Unreleased",
-  "summary": "With apm.lock.yaml missing after an install parked a package's hooks, 'apm approve <key>' said the package was not installed and named 'apm approve --pending', which said every package was approved while the hooks stayed parked. commands/approve_unlocked.py now tells an owner folder from a package without the lockfile: 'approve <key>', '--pending' and '--all' name the scope's 'apm install', which writes the lockfile and prints the approve step that works. '--pending' also names each folder with executables it cannot check, for every layout an install writes.",
+  "summary": "With apm.lock.yaml missing after an install parked a package's hooks, 'apm approve <key>' said the package was not installed and named 'apm approve --pending', which said every package was approved while the hooks stayed parked. commands/approve_unlocked.py now knows a package without the lockfile only by the shapes install writes for one package; '--pending' names every other folder with executables, and approve and deny refuse with the scope's 'apm install', which writes the lockfile and prints the approve step that works.",
   "failure_modes": [
     "outcome"
   ],

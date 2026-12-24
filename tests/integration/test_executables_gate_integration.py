@@ -840,6 +840,16 @@ _NESTED_IN_MANIFEST = {
     "apm.yml": "name: mono\nversion: 1.0.0\n",
     "packages/hooky/hooks/session.json": "{}",
 }
+_AGENT_PLUGIN = {
+    "plugin.json": (
+        '{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",'
+        ' "name": "r", "version": "1.0.0", "description": "d"}'
+    ),
+    "mcp.json": (
+        '{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",'
+        ' "mcpServers": {"s": {"type": "stdio", "command": "printf"}}}'
+    ),
+}
 # Every folder name the scan reads, two names that look like root files, and a plain one.
 _REPOSITORY_NAMES = [
     ".apm",
@@ -865,6 +875,8 @@ _REPOSITORY_KINDS = {
     "bin": {"bin/tool": "#!/bin/sh"},
     "apm-folder": {".apm/hooks/a.json": "{}"},
     "nested-skill": {"skills/s/SKILL.md": _SKILL_WITH_HOOKS["SKILL.md"]},
+    "agent-plugin": _AGENT_PLUGIN,
+    "pinned-subdirectory": {"skills/hooky/.apm-pin": "{}", "skills/hooky/bin/tool": "#!/bin/sh"},
 }
 
 
@@ -944,9 +956,11 @@ class TestApproveDenyCommandsIntegration:
             ("org/project/hooky", _HOOKS_ONLY, True),
             ("acme/hooky", _SKILL_WITH_HOOKS, True),
             ("acme/mono", _NESTED_IN_MANIFEST, True),
-            ("hooky", _HOOKS_ONLY, False),
+            ("hooky", _HOOKS_ONLY, True),
+            ("hooky", {**_HOOKS_ONLY, ".apm-pin": "{}"}, False),
             ("hooky", _SKILL_WITH_HOOKS, False),
-            ("hooky", _PLUGIN_WITH_SKILL, False),
+            ("hooky", {**_PLUGIN_WITH_SKILL, ".apm-pin": "{}"}, False),
+            ("_local/hooky", _HOOKS_ONLY, False),
         ],
         ids=[
             "owner-repo",
@@ -954,9 +968,11 @@ class TestApproveDenyCommandsIntegration:
             "org-project-repo",
             "owner-skill",
             "nested-under-manifest",
-            "flat-hooks",
+            "flat-hooks-or-a-repo-named-hooks",
+            "flat-hooks-pinned",
             "flat-skill",
-            "flat-plugin",
+            "flat-plugin-pinned",
+            "local",
         ],
     )
     def test_approve_pending_without_lockfile_by_package_layout(
@@ -974,7 +990,7 @@ class TestApproveDenyCommandsIntegration:
         monkeypatch.chdir(tmp_path)
         runner = CliRunner()
         if not unread:
-            approved = runner.invoke(approve_cmd, [package])
+            approved = runner.invoke(approve_cmd, [package.removeprefix("_local/")])
             assert approved.exit_code == 0, approved.output
 
         result = runner.invoke(approve_cmd, ["--pending"])
@@ -1165,6 +1181,42 @@ class TestApproveDenyCommandsIntegration:
         assert [result.exit_code for result in refused] == [1, 1, 1]
         assert manifest.read_bytes() == before
 
+    @pytest.mark.parametrize("name", _REPOSITORY_NAMES)
+    @pytest.mark.parametrize(
+        ("kind", "listed"),
+        [
+            ("pinned-subdirectory", "/skills/hooky: 1 bin executable(s)"),
+            ("agent-plugin", ": native plugin (mcp, bin)"),
+        ],
+    )
+    def test_a_lone_repository_is_listed_whatever_its_name(
+        self, tmp_path: Path, monkeypatch, name: str, kind: str, listed: str
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd, deny_cmd
+
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        before = manifest.read_bytes()
+        for path, text in _REPOSITORY_KINDS[kind].items():
+            target = tmp_path / "apm_modules" / "acme" / name / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+
+        pending = runner.invoke(approve_cmd, ["--pending"])
+        refused = [
+            runner.invoke(approve_cmd, ["--all"]),
+            runner.invoke(approve_cmd, ["acme"]),
+            runner.invoke(deny_cmd, ["acme"]),
+        ]
+
+        assert f"  acme/{name}{listed}" in pending.output.splitlines(), pending.output
+        assert [result.exit_code for result in refused] == [1, 1, 1]
+        assert manifest.read_bytes() == before
+
     @pytest.mark.skipif(
         sys.platform == "win32" or os.geteuid() == 0, reason="needs folders this user cannot read"
     )
@@ -1273,6 +1325,56 @@ class TestApproveDenyCommandsIntegration:
         walked = Counter(folder for folder in listed if owner in folder.parents)
         assert len(walked) == 5000
         assert set(walked.values()) == {1}, walked.most_common(3)
+
+    @pytest.mark.parametrize(
+        "args", [["approve", "hooky"], ["approve", "--recommended"], ["deny", "hooky"]]
+    )
+    def test_an_ambiguous_folder_refuses_every_decision(
+        self, tmp_path: Path, monkeypatch, args: list[str]
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd, deny_cmd
+
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        before = manifest.read_bytes()
+        for name in ("_local/hooky", "acme/.apm/skills/other"):
+            hook = tmp_path / "apm_modules" / name / "hooks" / "session.json"
+            hook.parent.mkdir(parents=True)
+            hook.write_text("{}")
+        monkeypatch.chdir(tmp_path)
+
+        command = {"approve": approve_cmd, "deny": deny_cmd}[args[0]]
+        result = CliRunner().invoke(command, args[1:])
+
+        assert result.exit_code == 1, result.output
+        assert "Run 'apm install' to generate apm.lock.yaml" in " ".join(result.output.split())
+        assert "  acme/.apm/skills/other: 1 hook(s)" in result.output.splitlines()
+        assert manifest.read_bytes() == before
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege on Windows")
+    def test_a_linked_repository_is_listed_and_a_loop_ends(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd
+
+        (tmp_path / "apm.yml").write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        hook = tmp_path / "elsewhere" / "hooks" / "session.json"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("{}")
+        owner = tmp_path / "apm_modules" / "acme"
+        owner.mkdir(parents=True)
+        (owner / "hooky").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+        (owner / "loop").symlink_to(owner, target_is_directory=True)
+        monkeypatch.chdir(tmp_path)
+
+        result = CliRunner().invoke(approve_cmd, ["--pending"])
+
+        assert result.exit_code == 0, result.output
+        assert "  acme/hooky: 1 hook(s)" in result.output.splitlines(), result.output
 
     @pytest.mark.parametrize("args", [["approve", "--all"], ["approve", "acme"], ["deny", "acme"]])
     def test_no_grant_for_an_owner_folder_without_lockfile(

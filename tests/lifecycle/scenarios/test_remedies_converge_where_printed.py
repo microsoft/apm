@@ -44,6 +44,16 @@ _HOOKY = (
     "---\nname: hooky\ndescription: d\nhooks:\n  PreToolUse:\n    - matcher: Bash\n"
     "      hooks:\n        - type: command\n          command: echo hi\n---\nbody\n"
 )
+_AGENT_PLUGIN = {
+    "plugin.json": (
+        '{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",'
+        ' "name": "hooky", "version": "1.0.0", "description": "d"}'
+    ),
+    "mcp.json": (
+        '{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",'
+        ' "mcpServers": {"s": {"type": "stdio", "command": "printf"}}}'
+    ),
+}
 
 
 def _output(result) -> str:
@@ -166,33 +176,42 @@ def test_approve_without_the_lockfile_prints_steps_that_reach_approval(
     assert _surfaces(world, scope), _output(deployed)
 
 
+@pytest.mark.parametrize(
+    ("package", "files"),
+    [
+        ("acme/hooky", {"SKILL.md": _HOOKY}),
+        ("acme/.apm/skills/hooky", {"skills/hooky/SKILL.md": _HOOKY}),
+        ("acme/.claude-plugin", _AGENT_PLUGIN),
+    ],
+    ids=["repo", "nested-in-repo-named-dot-apm", "repo-named-claude-plugin"],
+)
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_approve_all_without_the_lockfile_never_grants_the_owner_folder(
-    lifecycle_world: World, scope: str
+    lifecycle_world: World, scope: str, package: str, files: dict[str, str]
 ) -> None:
-    """A skill with hooks in ``apm_modules/acme/hooky`` and no apm.lock.yaml: ``--all``
-    writes nothing and exits 1, and its printed install followed by ``--all`` grants
-    ``acme/hooky``, never ``acme``. Red on main 007144dd: ``--all`` grants ``acme``
-    (#7800)."""
+    """Without apm.lock.yaml, ``--all`` writes nothing and exits 1 for a package below
+    ``apm_modules/acme``, and its printed install followed by ``--all`` grants that
+    package, never ``acme``. Red on main 007144dd: ``--all`` grants ``acme`` (#7800)."""
     world = lifecycle_world
     use_policy(world, "exec-gate-on")
     tree = world.root / "authored-hooky"
-    tree.mkdir()
-    (tree / "SKILL.md").write_text(_HOOKY, encoding="ascii")
+    for name, text in files.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text, encoding="ascii")
     repos = LocalGitRepositoryFactory(world.root / "hooky-repos", env=world.env)
     repository = repos.create("hooky", source_tree=tree)
     repos.commit(repository, message="hooky")
-    serve_repository(world, "acme/hooky", repository.origin)
+    serve_repository(world, "/".join(package.split("/")[:2]), repository.origin)
     _declare(world, scope, "p-exec:git")
     manifest = _root(world, scope) / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-    data["dependencies"]["apm"] = ["acme/hooky"]
+    data["dependencies"]["apm"] = [package]
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     flag = " -g" if scope == "user" else ""
     install, approve_all = f"apm install{flag}", f"apm approve --all{flag}"
     installed = _run_verbatim(world, install, scope)
     assert installed.returncode == 0, _output(installed)
-    assert (_root(world, scope) / "apm_modules" / "acme" / "hooky" / "SKILL.md").is_file()
+    assert (_root(world, scope) / "apm_modules" / package).is_dir(), _output(installed)
     before = manifest.read_bytes()
     (_root(world, scope) / "apm.lock.yaml").unlink()
 
@@ -206,7 +225,7 @@ def test_approve_all_without_the_lockfile_never_grants_the_owner_folder(
     approved = _run_verbatim(world, approve_all, scope)
     assert approved.returncode == 0, _output(approved)
     allowed = yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]["allow"]
-    assert [key.split("#", 1)[0] for key in allowed] == ["acme/hooky"], allowed
+    assert [key.split("#", 1)[0] for key in allowed] == [package], allowed
 
 
 @pytest.mark.parametrize("ci", [True, False], ids=["ci", "no-ci"])

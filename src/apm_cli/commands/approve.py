@@ -43,10 +43,10 @@ from ..models.manifest_io import InvalidManifestError
 from ..policy.outcome_routing import resolve_trust_policy
 from ..policy.schema import ApmPolicy
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
-from .approve_unlocked import is_namespace, unlocked_packages_remedy, unread_packages
+from .approve_unlocked import is_known_package, unlocked_packages_remedy, unread_packages
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from ..install.local_bundle_pending import PendingBundle
     from ..models.dependency.reference import DependencyReference
@@ -314,6 +314,8 @@ def approve_cmd(
 
         allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)
 
+        if recommended or approve_all:
+            _refuse_unread_packages(manifest)
         if recommended:
             _approve_recommended(manifest, user_scope, allow, deny, logger=logger)
             return
@@ -329,6 +331,8 @@ def approve_cmd(
         bundles = _resolve_bundle_keys(manifest, bundle_keys)
         packages = _canonical_specs(manifest, packages) if packages else ()
         selected, missing = _select_packages(manifest, packages)
+        if selected:
+            _refuse_unread_packages(manifest)
         # Refuse a still-denied package before any approval path writes (#4923).
         declared = _replaced_names(manifest, deny)
         _refuse_still_denied(manifest, user_scope, deny, selected, logger=logger, declared=declared)
@@ -404,6 +408,8 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
             _report_not_found(declarations, pkg, manifest, verb="deny", user_store=user_scope)
         sys.exit(1)
 
+    if any(not _is_content_bound_key(pkg) for pkg in packages):
+        _refuse_unread_packages(manifest)
     changed = 0
     for pkg in packages:
         decl = _find_declaration(declarations, pkg)
@@ -731,9 +737,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
     ctx = replace(effective, gate_enabled=True)
     bundles = _pending_bundles(manifest, ctx)
     if unread := unread_packages(manifest, _unlocked_declaration):
-        _rich_warning(unlocked_packages_remedy(_install_command(manifest)))
-        for line in unread:
-            _rich_echo(f"  {line}", soft_wrap=True)
+        _report_unread(manifest, unread, _rich_warning)
     elif not pending and not bundles:
         _rich_success("All packages with executables are approved.")
         return
@@ -833,9 +837,6 @@ def _approve_all_pending(
     logger: CommandLogger,
 ) -> None:
     """Approve all installed packages with unapproved or changed executables."""
-    if unread_packages(manifest, _unlocked_declaration):
-        _rich_error(unlocked_packages_remedy(_install_command(manifest)))
-        sys.exit(1)
     pending = _pending_declarations(manifest, logger=logger)
     if not pending:
         _rich_success("All packages with executables are already approved.")
@@ -1176,6 +1177,19 @@ def _org_denied_bundles(manifest: Path, bundles: list, *, user_scope: bool) -> s
 
     blocked = _bundles_still_denied(manifest, user_scope, {}, bundles, logger=None)
     return {k for k, layer in blocked.items() if layer not in (LAYER_PROJECT_DENY, LAYER_USER_DENY)}
+
+
+def _report_unread(manifest: Path, unread: list[str], report: Callable[[str], None]) -> None:
+    report(unlocked_packages_remedy(_install_command(manifest)))
+    for line in unread:
+        _rich_echo(f"  {line}", soft_wrap=True)
+
+
+def _refuse_unread_packages(manifest: Path) -> None:
+    """Exit 1 before any grant or deny while a folder needs the missing lockfile."""
+    if unread := unread_packages(manifest, _unlocked_declaration):
+        _report_unread(manifest, unread, _rich_error)
+        sys.exit(1)
 
 
 def _report_not_found(
@@ -2028,14 +2042,10 @@ def scan_installed_executable_packages(manifest: Path) -> list:
             if pkg_dir.name == "_local":
                 _scan_dir(pkg_dir)
                 continue
-            try:
-                decl = _unlocked_declaration(pkg_dir)
-            except OSError:
-                if is_namespace(pkg_dir, _unlocked_declaration):
-                    continue  # unread_packages names the folder that cannot be read
-                raise
-            # An owner folder is never listed, granted or denied as a package.
-            if decl.has_executables and not is_namespace(pkg_dir, _unlocked_declaration):
+            if not is_known_package(pkg_dir, _unlocked_declaration):
+                continue  # unread_packages names what it holds
+            decl = _unlocked_declaration(pkg_dir)
+            if decl.has_executables:
                 results.append(decl)
 
     _scan_dir(apm_modules)
