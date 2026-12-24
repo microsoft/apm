@@ -20,7 +20,7 @@ from typing import Any
 
 from ...mcp_env_reference import EnvReference
 
-_PLACEHOLDER = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_PLACEHOLDER = re.compile(r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,10 @@ class McpJsonSpec:
     """Server keys the harness reads; others are not written (empty: all)."""
     name_equivalent: tuple[str, ...] = ()
     """Name characters the harness treats as one: names differing only in them collide."""
+    sse_type_key: str | None = None
+    """Optional discriminator key emitted for SSE remotes (e.g. ``"transport"``); ``None`` refuses SSE."""
+    sse_type_value: str | None = None
+    """Discriminator value for SSE remotes when ``sse_type_key`` is set (e.g. ``"sse"``)."""
 
 
 def _refusal(spec: McpJsonSpec, row: EnvReference, name: str, entry: Mapping) -> str | None:

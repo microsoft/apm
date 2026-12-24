@@ -217,3 +217,134 @@ def test_devin_mcp_project_and_user_scope(tmp_path: Path, apm_binary_path: Path)
     assert user_cfg.is_file()
     user_data = json.loads(user_cfg.read_text(encoding="utf-8"))
     assert set(user_data["mcpServers"]) == {"docs-http", "local-stdio"}
+
+
+def test_devin_mcp_sse_remote_supported_and_pi_still_refuses(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    servers = [
+        {
+            "name": "legacy-sse",
+            "registry": False,
+            "transport": "sse",
+            "url": "https://example.invalid/sse",
+            "headers": {"X-SSE": "1"},
+        }
+    ]
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["devin", "pi"],
+                "dependencies": {"mcp": servers},
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = isolated.subprocess_env()
+    res = runner.run(
+        ("install", "--target", "devin,pi", "--no-policy"),
+        cwd=project,
+        env=env,
+        scenario_id="devin-mcp-sse",
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.stdout.isascii() and res.stderr.isascii()
+
+    devin_cfg = project / ".devin" / "mcp_config.json"
+    assert devin_cfg.is_file()
+    devin_entry = json.loads(devin_cfg.read_text(encoding="utf-8"))["mcpServers"]["legacy-sse"]
+    assert devin_entry["url"] == "https://example.invalid/sse"
+    assert devin_entry["transport"] == "sse"
+    assert devin_entry["headers"] == {"X-SSE": "1"}
+
+    # Pi still refuses SSE remotes.
+    pi_cfg = project / ".pi" / "mcp.json"
+    if pi_cfg.is_file():
+        assert "legacy-sse" not in json.loads(pi_cfg.read_text(encoding="utf-8")).get(
+            "mcpServers", {}
+        )
+
+
+def test_devin_mcp_preserves_env_references_even_when_set(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    servers = [
+        {
+            "name": "token-stdio",
+            "registry": False,
+            "transport": "stdio",
+            "command": "/bin/true",
+            "env": {"API_TOKEN": "${API_TOKEN}"},
+        },
+        {
+            "name": "token-http",
+            "registry": False,
+            "transport": "http",
+            "url": "https://example.invalid/mcp",
+            "headers": {"Authorization": "Bearer ${API_TOKEN}"},
+        },
+    ]
+    env = isolated.subprocess_env(overrides={"API_TOKEN": "old-secret-token"})
+
+    # Project scope
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["devin"],
+                "dependencies": {"mcp": servers},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_proj = runner.run(
+        ("install", "--target", "devin", "--no-policy"),
+        cwd=project,
+        env=env,
+        scenario_id="devin-mcp-env-project",
+    )
+    assert res_proj.returncode == 0, res_proj.stdout + res_proj.stderr
+    proj_text = (project / ".devin" / "mcp_config.json").read_text(encoding="utf-8")
+    assert "old-secret-token" not in proj_text
+    proj_data = json.loads(proj_text)["mcpServers"]
+    assert proj_data["token-stdio"]["env"]["API_TOKEN"] == "${env:API_TOKEN}"
+    assert proj_data["token-http"]["headers"]["Authorization"] == "Bearer ${env:API_TOKEN}"
+
+    # User scope
+    isolated.config_root.mkdir(parents=True, exist_ok=True)
+    (isolated.config_root / "apm.yml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "user-consumer",
+                "version": "1.0.0",
+                "targets": ["devin"],
+                "dependencies": {"mcp": servers},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_user = runner.run(
+        ("install", "-g", "--target", "devin", "--no-policy"),
+        cwd=project,
+        env=env,
+        scenario_id="devin-mcp-env-user",
+    )
+    assert res_user.returncode == 0, res_user.stdout + res_user.stderr
+    user_text = (isolated.home / ".config" / "devin" / "mcp_config.json").read_text(
+        encoding="utf-8"
+    )
+    assert "old-secret-token" not in user_text
+    user_data = json.loads(user_text)["mcpServers"]
+    assert user_data["token-stdio"]["env"]["API_TOKEN"] == "${env:API_TOKEN}"
+    assert user_data["token-http"]["headers"]["Authorization"] == "Bearer ${env:API_TOKEN}"

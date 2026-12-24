@@ -1270,7 +1270,9 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             config_file="mcp_config.json",
             label="Devin",
             evidence_url="https://docs.devin.ai/cli/extensibility/mcp/configuration",
-            allowed_keys=("command", "args", "env", "type", "url", "headers"),
+            allowed_keys=("command", "args", "env", "transport", "type", "url", "headers"),
+            sse_type_key="transport",
+            sse_type_value="sse",
         ),
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
