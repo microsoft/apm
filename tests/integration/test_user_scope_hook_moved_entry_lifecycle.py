@@ -28,6 +28,10 @@ moved copies keep one record each. A local bundle
 whose entry the user moved uninstalls at user scope: the entry is named and
 kept, not refused. A moved entry that runs the removed package's script is
 named in one line that also names the kept script, and the script stays.
+Dropping the package names its moved entry even when a kept copy of another
+of its hooks is named too. Two moved entries whose commands print alike are
+counted in one line. A package update keeps the moved entry's record, so a
+later denied install and uninstall still name it.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -806,3 +810,118 @@ def test_a_package_turning_codex_native_names_the_moved_entry_once(
     assert rc == 0, out
     assert moved.config.read_bytes() == before
     assert out.count(_MOVED) == 1, out
+
+
+def _moved_and_copied_package(root: Path, name: str) -> None:
+    """Two hooks under one event: the user moves one and copies the other."""
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    entries = [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": _COMMAND}]},
+        {"matcher": "Read", "hooks": [{"type": "command", "command": "echo copied-hook"}]},
+    ]
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": {_FROM: entries}}))
+
+
+def _instructions_package(root: Path, name: str) -> None:
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    write(
+        root / ".apm" / "instructions" / "other.instructions.md",
+        "---\napplyTo: '**'\ndescription: Other\n---\nOther.\n",
+    )
+
+
+def test_dropping_the_package_names_its_moved_entry_next_to_a_kept_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The orphan cleanup names the copy no record proves and the moved entry, each once."""
+    moved = MovedWorld(tmp_path, apm_binary_path, package=_moved_and_copied_package)
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    (entry, copied) = sorted(settings["hooks"].pop(_FROM), key=lambda e: e["matcher"])
+    settings["hooks"][_FROM] = [copied, copy.deepcopy(copied)]  # the user's identical copy
+    settings["hooks"][_TO] = [entry]
+    write(moved.config, json.dumps(settings, indent=2) + "\n")
+    moved.manifest(deps=[moved.world.publish("otherpkg", _instructions_package)])
+
+    rc, out = moved.run("install", "-g")
+
+    assert rc == 0, out
+    hooks = moved.hooks()
+    assert hooks[_TO] == [entry]  # the moved entry stays where the user put it
+    assert hooks[_FROM] == [copied]  # the recorded copy goes, the unproven one stays
+    assert out.count(_MOVED) == 1, out
+    assert out.count("cannot show who wrote this copy") == 1, out
+
+
+def _masked_package(root: Path, name: str) -> None:
+    """Two hooks whose printed commands are masked to the same text."""
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    entries = [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        for command in ("echo moved --one", "echo moved --two")
+    ]
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": {_FROM: entries}}))
+
+
+_MASKED = (
+    "Kept 2 hook entries in ~/.claude/settings.json under PostToolUse/Bash (command: echo "
+    "[REDACTED]): they match test/hookpkg's PreToolUse/Bash entry, but APM has no record of "
+    "writing them under PostToolUse (they may be yours), and they can still run. If you do "
+    "not want them to run, remove them from that file."
+)
+
+
+@pytest.mark.parametrize("operation", ["uninstall", "deny+install"])
+def test_two_moved_entries_printed_alike_are_counted_in_one_line(
+    tmp_path: Path, apm_binary_path: Path, operation: str
+) -> None:
+    """Masking prints both moved entries alike: the one line says there are two."""
+    moved = MovedWorld(tmp_path, apm_binary_path, package=_masked_package)
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert len(moved.hooks()[_FROM]) == 2  # positive control: both entries are deployed
+    _move_copies(moved, 2)
+    entries = moved.hooks()[_TO]
+
+    if operation == "uninstall":
+        rc, out = moved.run("uninstall", "-g", moved.dep)
+    else:
+        moved.deny()
+        rc, out = moved.run("install", "-g")
+
+    assert rc == 0, out
+    final = json.loads(moved.config.read_text(encoding="utf-8"))["hooks"]
+    assert final == {_TO: entries}  # both stay where the user put them
+    assert out.count(_MASKED) == 1, out
+    assert "Kept a hook entry" not in out, out
+
+
+def test_a_moved_entry_stays_named_after_its_package_updates(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The update keeps the moved entry's record: a later deny and uninstall still name it."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    repository = moved.world.repos["hookpkg"]
+    update = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo updated-hook"}]}
+    write(
+        repository.worktree / ".apm" / "hooks" / "hookpkg.json",
+        json.dumps({"hooks": {_FROM: [update]}}),
+    )
+    moved.world.factory.commit(repository, message="update")
+
+    rc, updated = moved.run("install", "-g", "--update")
+    assert rc == 0, updated
+    assert "echo updated-hook" in json.dumps(moved.hooks()[_FROM])  # positive control
+    moved.deny()
+    rc, denied = moved.run("install", "-g")
+    assert rc == 0, denied
+    rc, removed = moved.run("uninstall", "-g", moved.dep)
+
+    assert rc == 0, removed
+    final = json.loads(moved.config.read_text(encoding="utf-8"))["hooks"]
+    assert final == {_TO: [entry]}  # only the moved entry is left, as the user put it
+    for out in (updated, denied, removed):
+        assert out.count(_MOVED) == 1, out

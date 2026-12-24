@@ -6,8 +6,8 @@ that no entry in its own event matches (same content, marker aside) is free. A
 free record matches at most one unmarked entry with the same content under
 another event, and each entry matches at most one record. The match only names
 the entry: reinject and retirement stay event-exact, so a moved entry is never
-proven and never removed. The renderers ask :func:`moved_line` for its one line,
-which names the matched record's own marker on every path. A withheld package's
+proven and never removed. The renderers ask :func:`moved_lines` for their lines
+(one per rendering, counted), which name the matched record's own marker on every path. A withheld package's
 retire drops its records, so :func:`kept_lines_before_retire` names a moved
 entry first, reading only.
 """
@@ -140,10 +140,13 @@ def _recorded_event(records: list, record: dict) -> str:
     return next(event for event, item in records if item is record)
 
 
-def moved_line(event: str, entry: dict, shown: str, owners=None, scripts=()) -> str | None:
+def moved_line(
+    event: str, entry: dict, shown: str, owners=None, scripts=(), count: int = 1
+) -> str | None:
     """The one kept line for *entry* when it is a moved entry of *owners*, else ``None``.
 
     *scripts* are the removed package's scripts it runs: they stay, and this line says so.
+    *count* entries print alike (masking): the line names them all, so each is removed.
     """
     from apm_cli.core.remediation import kept_note
     from apm_cli.core.scope import invocation_user_scope
@@ -159,19 +162,45 @@ def moved_line(event: str, entry: dict, shown: str, owners=None, scripts=()) -> 
         return f"~/{path}" if user else path
 
     matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
-    subject = f"a hook entry in {home(shown)} under {printable_ascii_text(f'{event}/{matcher}')}"
+    one = count == 1
+    entries = "a hook entry" if one else f"{count} hook entries"
+    subject = f"{entries} in {home(shown)} under {printable_ascii_text(f'{event}/{matcher}')}"
     recorded = printable_ascii_text(f"{found[2]}'s {found[1]}/{matcher}")
+    it, they = ("it", "it") if one else ("them", "they")
     reason = (
-        f"it matches {recorded} entry, but APM has no record of writing it under "
-        f"{printable_ascii_text(event)} (it may be yours), and it can still run"
+        f"{'it matches' if one else 'they match'} {recorded} entry, but APM has no record of "
+        f"writing {it} under {printable_ascii_text(event)} ({they} may be yours), and "
+        f"{they} can still run"
     )
-    step = "If you do not want it to run, remove it from that file"
+    step = f"If you do not want {it} to run, remove {it} from that file"
     if scripts:
         one = len(scripts) == 1
         paths = printable_ascii_text(", ".join(sorted(home(str(path)) for path in scripts)))
         reason += f", so APM also kept the {'script' if one else 'scripts'} it runs ({paths})"
         step += f", then delete {'that script' if one else 'those scripts'}"
     return kept_note(subject + _commands_suffix([(event, entry)]), reason, step + ".")
+
+
+def moved_lines(pairs, shown: str, owners=None) -> tuple[list[str], list]:
+    """The kept lines for the moved entries in *pairs*, and the pairs that are not moved.
+
+    One line per rendering, counted by entry identity: masking can make distinct
+    entries print alike, and each must still be removed (#6263 F5).
+    """
+    found: dict[str, list] = {}
+    rest = []
+    for event, entry in pairs:
+        if line := moved_line(event, entry, shown, owners):
+            found.setdefault(line, []).append((event, entry))
+        else:
+            rest.append((event, entry))
+    lines = [
+        line
+        if (count := len({id(e) for _event, e in same})) == 1
+        else moved_line(*same[0], shown, owners, count=count)
+        for line, same in found.items()
+    ]
+    return lines, rest
 
 
 def without_script_runners(entries: list, removed_scripts) -> list:

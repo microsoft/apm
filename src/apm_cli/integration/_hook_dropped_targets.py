@@ -537,9 +537,9 @@ def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[
     from apm_cli.integration.cleanup_verdict import kept_file_line
 
     from .hook_bundle import hook_cleanup_root
+    from .hook_edited_notice import edited_entry_notice
     from .hook_ownership import (
         clean_source_entries,
-        edited_entry_notice,
         kept_entry_claims,
         restore_records,
         target_user_scope,

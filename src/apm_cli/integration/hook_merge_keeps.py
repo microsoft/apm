@@ -113,7 +113,7 @@ class MergeKeeps:
             diagnostics.warn(line, package=owner)
 
 
-def retained_records(hooks: dict, sidecar: dict, exclude=frozenset(), merging=frozenset()) -> dict:
+def retained_records(hooks: dict, sidecar: dict, exclude=frozenset()) -> dict:
     """The records of edited entries that survive a rebuild of *hooks*' sidecar (R134, R179).
 
     Every owner's (a sibling's too), except *exclude*: a retirement restores its
@@ -121,8 +121,9 @@ def retained_records(hooks: dict, sidecar: dict, exclude=frozenset(), merging=fr
     :func:`reinject_apm_source_from_sidecar` restored from *sidecar*. A twin
     byte-identical to a proving record is a user's copy, not an edit (R163): it
     keeps no record, so a repeated record collapses instead of being retained.
-    A moved entry's record stays unless its owner is *merging* (its entry is rewritten)
-    or is retiring (*exclude*, matched by ``in`` so a bundle's keyed record counts).
+    A moved entry's record stays through its own owner's merge too (an update may
+    drop that content, and the moved copy still runs), unless its owner is retiring
+    (*exclude*, matched by ``in`` so a bundle's keyed record counts).
     """
     from apm_cli.integration.hook_moved_entry import is_moved
     from apm_cli.integration.hook_ownership import (
@@ -153,7 +154,7 @@ def retained_records(hooks: dict, sidecar: dict, exclude=frozenset(), merging=fr
         (event, entry)
         for event, entry in kept_unproven_entries(hooks, sidecar, owners)
         if (_content_key(entry) not in proving_any and _edited_copy(event, entry, sidecar, owners))
-        or (is_moved(entry, owners) and not (is_moved(entry, merging) or is_moved(entry, exclude)))
+        or (is_moved(entry, owners) and not is_moved(entry, exclude))
     ]
     return edited_records(hooks, sidecar, owners, edits) if owners else {}
 
@@ -229,7 +230,7 @@ def merge_edited_keeps(hooks: dict, sidecar: dict, markers) -> MergeKeeps:
     markers = set(markers)
     # Every owner's edited-entry records survive this rebuild (a sibling's included);
     # only this package's kept entries are named by this merge.
-    retained = retained_records(hooks, sidecar, merging=markers)
+    retained = retained_records(hooks, sidecar)
     candidates = kept_unproven_entries(hooks, sidecar, markers)
     # A candidate byte-identical to a proving record is a user's twin, not an edit (R163).
     proving = {
@@ -260,15 +261,12 @@ def merge_edited_notice(
     is the retire path's.
     """
     from apm_cli.core.remediation import kept_note
-    from apm_cli.integration.hook_moved_entry import moved_line
+    from apm_cli.integration.hook_moved_entry import moved_lines
     from apm_cli.integration.hook_ownership import _commands_suffix
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    lines = []
-    for event, entry in kept:
-        if line := moved_line(event, entry, shown, owners):
-            lines.append(line)
-            continue
+    lines, rest = moved_lines(kept, shown, owners)
+    for event, entry in rest:
         matcher = entry.get("matcher")
         slot = printable_ascii_text(
             f"{owner}'s {event}/{matcher if isinstance(matcher, str) else '(no matcher)'}"

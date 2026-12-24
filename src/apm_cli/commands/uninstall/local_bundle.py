@@ -318,11 +318,8 @@ def _unproven_bundle_hooks(
         _script_path,
         local_bundle_paths,
     )
-    from ...integration.hook_ownership import (
-        LocalBundleMarkers,
-        _refusal_note,
-        edited_entry_notice,
-    )
+    from ...integration.hook_edited_notice import edited_entry_notice
+    from ...integration.hook_ownership import LocalBundleMarkers, _refusal_note
     from ...utils.content_hash import compute_file_hash
 
     lines = [

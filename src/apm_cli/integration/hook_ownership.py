@@ -14,8 +14,8 @@ from typing import Any, NoReturn
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
-from apm_cli.integration import hook_moved_entry, write_seam
 from apm_cli.integration import user_config_reader as user_config
+from apm_cli.integration import write_seam
 from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
 from apm_cli.integration.hook_config_ownership import (
     read_config_past_its_sidecar,
@@ -1717,27 +1717,6 @@ def edited_entries_left_by_removal(
     return notices
 
 
-def edited_entry_notice(
-    project_root: Path, target, markers: set[str], owner: str, *, refusing=False, kept_lines=None
-) -> list[str]:
-    """The notices for *owner*'s unproven candidates left in *target*'s merged config (R94, R100).
-
-    Empty when the config is linked at project scope, has no readable
-    sidecar, or holds no candidate of *markers*.
-    """
-    view = _target_view(project_root, target)
-    if view is None:
-        return []
-    _sidecar_path, sidecar, hooks, shown = view
-    kept = kept_unproven_entries(hooks, sidecar, markers)
-    kept = [(e, entry) for e, entry in kept if not named_once(project_root / shown, e, entry)]
-    from apm_cli.integration.hook_edited_notice import _edited_notice
-
-    return _edited_notice(
-        kept, owner, shown, refusing=refusing, owners=markers, kept_lines=kept_lines
-    )
-
-
 def named_once(json_path: Path, event: Any, entry: dict, by: str = "notice") -> bool:
     """Whether a -g leaf line (or, *by* that line, any line) named *entry* this command.
 
@@ -1804,6 +1783,8 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
     not kept for a user's byte-identical twin: that would make the twin
     look proven, and the next run would remove it.
     """
+    from apm_cli.integration import hook_moved_entry
+
     on_disk = Counter(  # per event: a copy under another event never stands in for it
         (event, (_content_key(entry), hook_moved_entry.owner_of(entry["_apm_source"])))
         for event, entries in hooks.items()
@@ -1858,17 +1839,18 @@ def _claimed_packages(files, parent: str) -> set[str]:
 def _user_entry_notice(entries: list, owner: str, shown: str, removed=()) -> list[str]:
     """One [!] line per user entry left in a removed *owner*'s slot (S27); exit 0."""
     from apm_cli.core.remediation import kept_note
+    from apm_cli.integration import hook_moved_entry
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    lines = []
-    for event, entry in hook_moved_entry.without_script_runners(entries, removed):
+    kept = hook_moved_entry.without_script_runners(entries, removed)
+    lines, rest = hook_moved_entry.moved_lines(kept, shown, {owner})
+    for event, entry in rest:
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
         reason = "APM has no record of writing this entry (it may be yours), and it can still run"
         lines.append(
-            hook_moved_entry.moved_line(event, entry, shown, {owner})
-            or kept_note(subject, reason, "If you do not want it to run, remove it from that file.")
+            kept_note(subject, reason, "If you do not want it to run, remove it from that file.")
         )
     return list(dict.fromkeys(lines))
 
@@ -1951,6 +1933,7 @@ def kept_unproven_entries(
     of the owner, one running its deployed *scripts* (S4). A deleted entry's
     record names nothing (S3); others never return (S5); each returns once.
     """
+    from apm_cli.integration import hook_moved_entry
     from apm_cli.integration.hook_candidate_scope import runs_another_owners_script
 
     records = [

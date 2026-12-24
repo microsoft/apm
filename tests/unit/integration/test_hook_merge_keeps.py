@@ -92,6 +92,6 @@ def test_identical_moved_copies_keep_one_record_per_leaf(owners: tuple, kept: li
     sidecar = {"PreToolUse": [{**entry, "_apm_source": owner} for owner in owners]}
 
     with invocation_scope():
-        retained = retained_records(hooks, sidecar, merging={"test/otherpkg"})
+        retained = retained_records(hooks, sidecar)
 
     assert [r["_apm_source"] for r in retained.get("PreToolUse", [])] == kept
