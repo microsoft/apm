@@ -3419,11 +3419,11 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/commands/approve.py",
         old=(
             "    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))\n"
-            "    allow, deny = _load_store(manifest, user_scope)"
+            "    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)"
         ),
         new=(
             "    packages = _bundle_paths_as_keys(manifest, packages, user_scope)\n"
-            "    allow, deny = _load_store(manifest, user_scope)"
+            "    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)"
         ),
         intent="apm deny keys the store by the raw install spec instead of the package identity.",
     ),
