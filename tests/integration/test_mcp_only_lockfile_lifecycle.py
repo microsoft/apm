@@ -410,7 +410,8 @@ def test_frozen_stale_mcp_lock_is_read_only_and_normal_install_repairs(
         env=environment,
     )
     assert frozen.returncode != 0
-    assert "MCP server 'fixture-mcp' config differs" in frozen.stdout
+    assert "MCP server 'fixture-mcp' config differs" in frozen.stderr
+    assert "MCP server 'fixture-mcp' config differs" not in frozen.stdout
     _assert_same_state(stale, _snapshot(project))
     assert_unchanged(cache_before, ArtifactSnapshot.capture(isolated.cache_root))
 
