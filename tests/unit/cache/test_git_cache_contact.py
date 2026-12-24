@@ -170,12 +170,10 @@ def test_a_parallel_request_without_a_contact_leaves_the_other_threads_contact(
 
 
 def test_the_tag_only_commit_probe_never_lazy_fetches(tmp_path: Path) -> None:
-    import subprocess
-
     cache = GitCache(tmp_path)
     cache._contacts[_KEY] = _CONTACT
     staged = tmp_path / "staged"
-    subprocess.run(["git", "init", "-q", "--bare", str(staged)], check=True)
+    staged.mkdir()
     envs: list[dict[str, str]] = []
 
     def _fake_run(*args, **kwargs):
