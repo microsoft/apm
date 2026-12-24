@@ -94,15 +94,17 @@ def _has_package_root_file(folder: Path, read: ReadPackage) -> bool:
 def _has_package_parts(folder: Path) -> bool:
     """Whether *folder* has its own ``.apm/`` or hook files, not a repository so named.
 
-    A repository has its own manifest or the pin install writes at a package root.
+    A repository has its own manifest, ``SKILL.md`` or plugin manifest, or the pin
+    install writes at a package root.
     """
     from ..install.cache_pin import MARKER_FILENAME
 
+    root_files = ("SKILL.md", *_PLUGIN_MANIFESTS, MARKER_FILENAME)
     return any(
         part.is_dir()
         and (part.name == ".apm" or any(part.glob("*.json")))
         and not manifest_file(part).exists()
-        and not (part / MARKER_FILENAME).is_file()
+        and not any((part / name).is_file() for name in root_files)
         for part in (folder / name for name in _PACKAGE_PARTS)
     )
 

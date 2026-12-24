@@ -1015,30 +1015,43 @@ class TestApproveDenyCommandsIntegration:
         assert "All packages with executables are approved" not in result.output
 
     @pytest.mark.parametrize("repo", ["acme/.apm", "acme/hooks"])
-    def test_an_installed_repo_named_like_a_package_part_is_not_its_owner(
-        self, tmp_path: Path, monkeypatch, repo: str
+    @pytest.mark.parametrize("neighbour", [None, "acme/hooky"], ids=["alone", "neighbour"])
+    @pytest.mark.parametrize("root_file", ["SKILL.md", "plugin.json", "apm.yml", ".apm-pin"])
+    def test_a_repo_named_like_a_package_part_is_not_its_owner(
+        self, tmp_path: Path, monkeypatch, repo: str, neighbour: str | None, root_file: str
     ) -> None:
         from click.testing import CliRunner
 
-        from apm_cli.commands.approve import approve_cmd
-        from apm_cli.install.cache_pin import write_marker
+        from apm_cli.commands.approve import approve_cmd, deny_cmd
 
         manifest = tmp_path / "apm.yml"
         manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
         before = manifest.read_bytes()
-        root = tmp_path / "apm_modules" / repo
-        (root / "hooks").mkdir(parents=True)
-        (root / "hooks" / "session.json").write_text("{}")
-        (root / "package.json").write_text("{}")
-        write_marker(root, "a" * 40)
+        repos = [repo, neighbour] if neighbour else [repo]
+        skill = _SKILL_WITH_HOOKS["SKILL.md"]
+        for name in repos:
+            root = tmp_path / "apm_modules" / name
+            root.mkdir(parents=True)
+            if name == repo and root_file != "SKILL.md":
+                (root / root_file).write_text("{}")
+                (root / "hooks").mkdir()
+                (root / "hooks" / "session.json").write_text("{}")
+            else:
+                (root / "SKILL.md").write_text(skill)
         monkeypatch.chdir(tmp_path)
         runner = CliRunner()
 
         pending = runner.invoke(approve_cmd, ["--pending"])
-        approve_all = runner.invoke(approve_cmd, ["--all"])
+        refused = [
+            runner.invoke(approve_cmd, ["acme"]),
+            runner.invoke(approve_cmd, ["--all"]),
+            runner.invoke(deny_cmd, ["acme"]),
+        ]
 
-        assert f"  {repo}: 1 hook(s)" in pending.output.splitlines(), pending.output
-        assert approve_all.exit_code == 1, approve_all.output
+        assert {f"  {name}: 1 hook(s)" for name in repos} <= set(pending.output.splitlines()), (
+            pending.output
+        )
+        assert [result.exit_code for result in refused] == [1, 1, 1]
         assert manifest.read_bytes() == before
 
     @pytest.mark.skipif(sys.platform != "linux", reason="the path is too long elsewhere")
