@@ -78,6 +78,24 @@ steps:
       - "lifecycle/p-exec#1.0.0: 1 hook(s), 1 MCP server(s), 1 bin executable(s)"
       - "verdict: blocked"
       - "(layer: project-deny)"
+  # A lost lockfile: approve cannot match lifecycle/p-exec to a recorded identity,
+  # so it names the install that records it again (#7756).
+  - n: 7
+    run: [rm apm.lock.yaml, apm approve --pending]
+    exit: 0
+    files: [apm.lock.yaml]
+    key_lines:
+      - "apm.lock.yaml is missing, so the installed packages cannot be checked. Run 'apm install' to generate apm.lock.yaml."
+    forbidden_lines: [All packages with executables are approved]
+  # Step 8 runs the install step 7 printed, as printed (#6277 lane 3).
+  - n: 8
+    hint:
+      from: 7
+      advice: apm install
+      outcome: {has: {apm.lock.yaml: [lifecycle/p-exec]}}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml]
 known_cells:
   # The install deletes the retired hook file but never names it; it instead
   # warns that historical claims were retained (the --verbose list names the
