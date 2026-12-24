@@ -306,6 +306,7 @@ def test_compile_names_the_package_path_when_apm_links_inside_the_package(
     assert skipped == [_warning(_LINKS[0])], _evidence(linked)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="ESC and newline are not valid in Windows file names")
 def test_compile_shows_a_skipped_link_name_with_control_characters_as_printable(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
