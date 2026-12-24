@@ -52,6 +52,7 @@ from apm_cli.install.errors import (
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
+    refuse_non_bundle_archive,
     reject_manifest_before_write,
     render_apm_dependency_failure,
 )
@@ -1369,8 +1370,6 @@ def install(  # noqa: PLR0913
                 # The local-bundle handler renders its own success summary.
                 summary_rendered = True
                 return
-            from ..install.local_bundle_handler import refuse_non_bundle_archive
-
             refuse_non_bundle_archive(_probe, packages)
         # IM8: --as is only meaningful for local-bundle installs.  If we get
         # here, no local bundle was detected, so reject --as instead of
