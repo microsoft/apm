@@ -11,6 +11,7 @@ import sys
 import uuid
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import tomlkit
@@ -22,7 +23,9 @@ from apm_cli.models.apm_package import DependencyReference
 from apm_cli.utils.content_hash import compute_native_bundle_hash, compute_package_hash
 from apm_cli.utils.path_security import safe_rmtree
 from apm_cli.utils.yaml_io import dump_yaml
+from tests.lifecycle import driver, oracles
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [
@@ -237,6 +240,123 @@ def _audit_cache(
             cached.chmod(original_mode)
 
 
+def _native_install_state(home: Path, ledger: Path, config: Path, installed: Path) -> dict:
+    """Detect even a rewrite that leaves identical bytes on a healthy install."""
+    paths = [home / "apm.yml", home / "apm.lock.yaml", ledger, config, *installed.rglob("*")]
+    return {
+        path: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes())
+        for path in paths
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("mode", ["frozen", "plain", "interrupted"])
+def test_reinstall_restores_missing_codex_plugin(
+    tmp_path: Path, apm_binary_path: Path, mode: str
+) -> None:
+    """#7812: repair a missing installed copy at the same pin, then leave it alone."""
+    codex = shutil.which("codex")
+    assert codex is not None
+    env = _environment(tmp_path)
+    # Codex maintains its own volatile SQLite files. Snapshot its durable state separately.
+    native = tmp_path / "codex"
+    native.mkdir()
+    env["CODEX_HOME"] = str(native)
+    home = Path(env["APM_HOME"])
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "source"
+    _source(source, "ORIGINAL")
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "targets": ["codex"],
+            "dependencies": {"apm": [str(source)]},
+        },
+        home / "apm.yml",
+    )
+    ledger = home / ".codex-native/ownership.json"
+    config = native / "config.toml"
+    world = SimpleNamespace(project=project, apm_home=home, env=env)
+    entry = (str(apm_binary_path),)
+
+    def install(*flags: str) -> None:
+        args = ("install", "-g", *flags)
+        result = driver.run(world, args, scope="user", entry_point=entry)
+        assert result.returncode == 0, result.stdout + result.stderr
+        oracles.check_output(result, oracles.operation_for(args, scope="user"))
+
+    def record() -> dict:
+        (owned,) = json.loads(ledger.read_bytes())["plugins"].values()
+        return owned
+
+    def assert_healthy_replay(installed: Path) -> None:
+        before = _native_install_state(home, ledger, config, installed)
+        install("--frozen")
+        assert _native_install_state(home, ledger, config, installed) == before
+
+    install()
+    original = record()
+    installed = Path(original["installed_root"])
+    assert compute_native_bundle_hash(installed) == compute_native_bundle_hash(source)
+    (plugin,) = tomlkit.parse(config.read_text())["plugins"]
+    _native_write(
+        codex,
+        env,
+        tmp_path,
+        {
+            f'plugins."{plugin}".enabled': True,
+            f'plugins."{plugin}".mcp_servers.example.enabled': False,
+        },
+    )
+    settings = tomlkit.parse(config.read_text()).unwrap()["plugins"]
+    assert settings[plugin] == {"enabled": True, "mcp_servers": {"example": {"enabled": False}}}
+    locked = LifecycleStateSnapshot.capture(home)
+    assert locked.lockfile_bytes
+    assert_healthy_replay(installed)
+
+    _native(codex, env, tmp_path, "fs/remove", {"path": str(installed), "recursive": True})
+    assert not os.path.lexists(installed)
+    pending_snapshot = None
+    if mode == "interrupted":
+        # Block just this refresh's local Git transport after APM journals the repair.
+        args = ("install", "-g", "--frozen")
+        failed = _apm(
+            ApmLifecycleRunner(entry),
+            args,
+            project,
+            {**env, "GIT_ALLOW_PROTOCOL": "none"},
+            "codex-native-blocked-refresh",
+        )
+        assert failed.returncode == 1, failed.stdout + failed.stderr
+        oracles.check_output(failed, oracles.operation_for(args, scope="user"))
+        pending = record()
+        assert pending["pending"] is True, failed.stderr
+        assert pending["previous"] == original["snapshot"]
+        pending_snapshot = pending["snapshot"]
+        assert not os.path.lexists(installed)
+        assert tomlkit.parse(config.read_text()).unwrap()["plugins"] == settings
+        assert LifecycleStateSnapshot.capture(home) == locked
+
+    if mode == "plain":
+        install()
+    else:
+        install("--frozen")
+    repaired = record()
+    assert repaired["pending"] is False and repaired["previous"] is None
+    assert repaired["snapshot"]["content_commit"] == original["snapshot"]["content_commit"]
+    assert repaired["snapshot"]["catalog_commit"] != original["snapshot"]["catalog_commit"]
+    if pending_snapshot is not None:
+        assert repaired["snapshot"] == pending_snapshot
+    restored = Path(repaired["installed_root"])
+    assert compute_native_bundle_hash(restored) == original["source_hash"]
+    assert tomlkit.parse(config.read_text()).unwrap()["plugins"] == settings
+    assert LifecycleStateSnapshot.capture(home) == locked
+    assert_healthy_replay(restored)
+
+
 @pytest.mark.parametrize("mcp_shape", ["file", "inline"])
 def test_installed_cli_registers_complete_codex_bundle_disabled(
     tmp_path: Path,
@@ -384,7 +504,10 @@ def test_installed_cli_registers_complete_codex_bundle_disabled(
         ("missing", "fs/remove", {"path": str(installed), "recursive": True, "force": False}),
     ):
         _native(codex, env, tmp_path, method, params)
-        assert compute_native_bundle_hash(installed) != compute_native_bundle_hash(source)
+        if method == "fs/remove":
+            assert not os.path.lexists(installed)
+        else:
+            assert compute_native_bundle_hash(installed) != compute_native_bundle_hash(source)
         before = next(iter(json.loads(ledger.read_bytes())["plugins"].values()))
         result = _apm(
             runner,
