@@ -665,6 +665,10 @@ _ADMISSION_ROUTES: dict[str, tuple[str, ...]] = {
     "prepare_unpack_record": ("ensure_lockfile_writable",),
     "_bundle_target_decision": ("pack_target_prefixes",),
     "record_unpacked_files": ("DeploymentLedgerCodec.record_local_bundle_files",),
+    # The changed-bundle remedy and the run's options repeat the typed install
+    # options from their one owner (install/typed_options.py, #7782).
+    "_changed_bundle_step": ("typed_install_options",),
+    "use_run_policy": ("typed_install_options",),
 }
 # Pack ships dependency content only after the same org dependency policy.
 _PACK_ENTRY_POINTS: dict[tuple[str, str], tuple[str, ...]] = {

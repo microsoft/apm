@@ -7593,6 +7593,19 @@ PACK_LOCK_EXPORTER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# The typed install options owner (#7782) feeds the changed-bundle remedy; this edge
+# extends the bundle admission guard and allocates no competing one (#7869).
+BUNDLE_TYPED_OPTIONS_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-bundle-admission-owner",
+        rule_id="install-deployment-bundle-admission-owner",
+        path="src/apm_cli/install/bundle_admission.py",
+        old="    options = typed_install_options()\n",
+        new="    options = None\n",
+        intent="The changed-bundle remedy rebuilds its install options without the typed options owner.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
@@ -7602,6 +7615,7 @@ _EDGE_MUTATIONS = (
     + POLICY_ORIGIN_EDGE_MUTATIONS
     + SSH_ORIGIN_SEND_EDGE_MUTATIONS
     + PACK_LOCK_EXPORTER_EDGE_MUTATIONS
+    + BUNDLE_TYPED_OPTIONS_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
@@ -10558,6 +10572,13 @@ def test_every_stale_deleter_consumes_the_skip_set(
             "    bundled = locked_package_refs(",
             "    bundled = list(",
             id="pack-policy-ignores-locked-packages",
+        ),
+        pytest.param(
+            "install-deployment-bundle-admission-owner",
+            "src/apm_cli/install/bundle_admission.py",
+            "    _RUN_OPTIONS[:] = typed_install_options() or []\n",
+            "    _RUN_OPTIONS[:] = []\n",
+            id="bundle-run-options-skip-typed-options",
         ),
         pytest.param(
             "install-deployment-local-bundle-hook-trust",
