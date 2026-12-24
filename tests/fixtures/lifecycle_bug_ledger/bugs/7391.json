@@ -1,0 +1,22 @@
+{
+  "issue": 7391,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall <local bundle> never named the MCP servers the bundle left wired, and its count of files left installed covered every local bundle in the scope without saying so: with two bundles installed it also counted the other bundle's files and hook scripts. uninstall_local_bundles in commands/uninstall/local_bundle.py now prints one [i] line that names the uninstalled bundles' MCP servers (the mcp_config_provenance rows under the package id in the approval key, which it reads before the hook records leave) and says the file count is not tracked per bundle. What the command removes and keeps is unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_bundle_uninstall_leftovers_lifecycle.py::test_uninstall_names_the_mcp_server_a_bundle_leaves[project]",
+    "tests/integration/test_bundle_uninstall_leftovers_lifecycle.py::test_uninstall_names_the_mcp_server_a_bundle_leaves[user]",
+    "tests/integration/test_bundle_uninstall_leftovers_lifecycle.py::test_uninstall_never_names_another_bundles_mcp_server",
+    "tests/integration/test_bundle_uninstall_leftovers_lifecycle.py::test_uninstall_of_a_bundle_without_other_files_names_its_mcp_server_or_nothing[None]",
+    "tests/integration/test_bundle_uninstall_leftovers_lifecycle.py::test_uninstall_of_a_bundle_without_other_files_names_its_mcp_server_or_nothing[pkga-server]",
+    "tests/integration/test_bundle_uninstall_leftovers_lifecycle.py::test_uninstall_names_the_mcp_server_of_a_renamed_bundle[hook-records]",
+    "tests/integration/test_bundle_uninstall_leftovers_lifecycle.py::test_uninstall_names_the_mcp_server_of_a_renamed_bundle[pending-record]"
+  ],
+  "why_missed": "The two cells that read this line (#3700 and the unset COPILOT_HOME one) uninstall a bundle with hooks and one skill that is the only bundle in its scope, so a missing server name and a count that covers other bundles both looked right.",
+  "negative_control": "On main 007144dd every cell but [None] fails at the printed line, after its checks of the files, the lockfile and the exit code pass; [None] is the hooks-only control and passes on both. Mutation: look the servers up by installed name only -> both renamed cells red; skip the pending record -> [pending-record] red; skip the hook records, or read them after the hooks are removed -> [hook-records] red; name every bundle's servers -> test_uninstall_never_names_another_bundles_mcp_server red."
+}

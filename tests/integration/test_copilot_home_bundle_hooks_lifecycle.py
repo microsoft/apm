@@ -320,8 +320,10 @@ _UNSET_UNINSTALL_LINES = [
     "[i] Uninstalling from user scope (<ROOT>/home/.apm/)",
     "[>] Uninstalling 1 package...",
     "[+] Removed hooks from local bundle 'hookpkg'",
-    "[i] 1 other file(s) from local bundles stay installed: 'apm uninstall' removes a local "
-    "bundle's hooks only. See https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles",
+    # Reworded since that capture (#7391).
+    "[i] 1 file(s) from local bundles stay installed (not tracked per bundle). 'apm uninstall' "
+    "removes a local bundle's hooks only. See "
+    "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles",
 ]
 
 

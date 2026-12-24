@@ -36,13 +36,20 @@ pytestmark = [
 ]
 
 
-def _hooked_package(root: Path, name: str, matcher: str, skill: str) -> Path:
+def _hooked_package(
+    root: Path, name: str, matcher: str, skill: str | None, server: str | None = None
+) -> Path:
     write(
         root / "apm.yml",
         f"name: {name}\nversion: 1.0.0\ndescription: h\nlicense: MIT\ntargets: [claude, copilot]\n"
         "dependencies:\n  apm: []\n",
     )
-    write(root / ".apm" / "skills" / skill / "SKILL.md", skill_md(skill))
+    if skill is not None:
+        write(root / ".apm" / "skills" / skill / "SKILL.md", skill_md(skill))
+    if server is not None:
+        # An authored root .mcp.json is what pack ships (#3966).
+        config = {"type": "stdio", "command": "npx", "args": ["y"]}
+        write(root / ".mcp.json", json.dumps({"mcpServers": {server: config}}))
     hook = {
         "hooks": {
             "PreToolUse": [
@@ -57,9 +64,9 @@ def _hooked_package(root: Path, name: str, matcher: str, skill: str) -> Path:
     return root
 
 
-def _allow(project: Path, *keys: str) -> None:
+def _allow(project: Path, *keys: str, types: tuple[str, ...] = ("hooks",)) -> None:
     manifest = load_yaml(project / "apm.yml")
-    manifest["executables"] = {"allow": {key: {"hooks": True} for key in keys}}
+    manifest["executables"] = {"allow": {key: dict.fromkeys(types, True) for key in keys}}
     dump_yaml(manifest, project / "apm.yml")
 
 
@@ -535,8 +542,16 @@ def test_tampered_bundle_refusal_names_the_reason_and_remedy(
 _SIDECAR = ".github/apm-hooks.json"
 
 
-def _named_bundle(world: MarketplacePackWorld, tmp_path: Path, name: str) -> tuple[Path, str]:
-    producer = _hooked_package(world.isolated.work_root / name, name, "Bash", f"{name}-skill")
+def _named_bundle(
+    world: MarketplacePackWorld,
+    tmp_path: Path,
+    name: str,
+    *,
+    server: str | None = None,
+    with_skill: bool = True,
+) -> tuple[Path, str]:
+    skill = f"{name}-skill" if with_skill else None
+    producer = _hooked_package(world.isolated.work_root / name, name, "Bash", skill, server)
     world.apm(producer, "install", "--no-policy")
     world.apm(producer, "pack", "-o", str(tmp_path / f"out-{name}"))
     bundle = tmp_path / f"out-{name}" / f"{name}-1.0.0"
@@ -663,7 +678,7 @@ def test_uninstall_bundle_removes_its_hooks_and_claims(
     text = output(removed)
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     # R132a: exit 0; the bundle's other files are context with a docs pointer, not a kept item.
-    other = "1 other file(s) from local bundles stay installed"
+    other = "1 file(s) from local bundles stay installed (not tracked per bundle)"
     assert text.count(other) == 1, text
     assert "reference/cli/uninstall/#local-bundles" in text, text
     assert "Kept 1 other file(s)" not in text, text
