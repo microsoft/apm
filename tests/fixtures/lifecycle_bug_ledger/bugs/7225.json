@@ -1,5 +1,6 @@
 {
   "issue": 7225,
+  "pr": 7910,
   "fixed_in": "Unreleased",
   "summary": "With targets: [claude, copilot], apm install -g writes each skill to ~/.claude/skills and ~/.agents/skills. VS Code's Local sessions read personal skills from both folders (VS Code Agent Skills reference, Skill locations), so they may list a skill twice, and the install printed no note. The copilot reader record now names VS Code's Local sessions as a companion reader, data only and cited to that page, and the existing overlap note names 'VS Code (Local sessions) (~/.agents/skills, ~/.claude/skills)' once. The files written are unchanged, [claude, cursor] prints its note as before, and a single target prints none. The native scan never reads a companion's rows, so apm list is unchanged.",
   "failure_modes": [
