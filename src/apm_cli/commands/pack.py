@@ -201,7 +201,7 @@ def _build_pack(
     from ..marketplace.native_files import NativePlan, prepare_native_files
     from ..marketplace.yml_schema import MarketplaceYmlError
 
-    native = NativePlan()
+    native = NativePlan(options.project_root.resolve())
     if marketplace_filter is not None and options.marketplace_formats != ():
         try:
             native = prepare_native_files(options, check_clean, logger)

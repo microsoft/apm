@@ -1185,6 +1185,55 @@ def _routed_rule_components(
     return components
 
 
+def _packed_dependencies(lockfile: LockFile | None, manifest: Path) -> list[LockedDependency]:
+    dev_dep_urls = _get_dev_dependency_urls(manifest)
+    # Prefer lockfile is_dev flag (covers transitive deps);
+    # fall back to apm.yml URL matching for older lockfiles
+    return [
+        dep
+        for dep in (lockfile.get_all_dependencies() if lockfile else [])
+        if not (
+            getattr(dep, "is_dev", False)
+            or (dep.repo_url, getattr(dep, "virtual_path", "") or "") in dev_dep_urls
+        )
+    ]
+
+
+def _plugin_hooks(project_root, own_components, includes, hook_documents):
+    from .plugin_hooks import PluginHookResources
+
+    hook_resources = PluginHookResources(
+        project_root,
+        own_components,
+        includes=includes,
+        descriptors={path for path, _data in hook_documents},
+        output_path=lambda rel: _plugin_rel_for_deployed_path(rel, None),
+    )
+    root_hooks = {}
+    for descriptor, data in hook_documents:
+        _deep_merge(root_hooks, hook_resources.rewrite(data, descriptor), overwrite=False)
+    return hook_resources, root_hooks
+
+
+def plugin_staging_inputs(root: Path, includes: list[str], lockfile: LockFile | None) -> set[Path]:
+    """Keep dependency and hook inputs selected independently of local includes."""
+    from ..integration.hook_bundle import governing_package_json
+
+    paths: set[Path] = set()
+    for dep in _packed_dependencies(lockfile, manifest_file(root)):
+        if dep.deployed_files:
+            paths.update(source for source, _ in _collect_deployed_components(root, dep))
+
+    documents: list[tuple[Path, dict]] = []
+    components, _, _ = _collect_explicit_local_components(root, includes, documents=documents)
+    resources, _ = _plugin_hooks(root, components, includes, documents)
+    for source_root in resources.module_roots:
+        metadata = governing_package_json(root, source_root)
+        if metadata is not None:
+            paths.add(metadata)
+    return paths
+
+
 def export_plugin_bundle(
     project_root: Path,
     output_dir: Path,
@@ -1257,9 +1306,6 @@ def export_plugin_bundle(
         logger=logger,
     )
 
-    # 4. devDependencies filtering
-    dev_dep_urls = _get_dev_dependency_urls(apm_yml_path)
-
     # 5. Collect components -- deps first (lockfile order), then root package
     #    file_map: output_rel_posix -> (source_abs, owner_name)
     file_map: dict[str, tuple[Path, str]] = {}
@@ -1270,16 +1316,7 @@ def export_plugin_bundle(
 
     apm_modules_dir = project_root / "apm_modules"
 
-    # Prefer lockfile is_dev flag (covers transitive deps);
-    # fall back to apm.yml URL matching for older lockfiles
-    packed_deps = [
-        dep
-        for dep in (lockfile.get_all_dependencies() if lockfile else [])
-        if not (
-            getattr(dep, "is_dev", False)
-            or (dep.repo_url, getattr(dep, "virtual_path", "") or "") in dev_dep_urls
-        )
-    ]
+    packed_deps = _packed_dependencies(lockfile, apm_yml_path)
     rendered_rules: dict[Path, str] = {}
     routed_rules = _routed_rule_components(
         lockfile, project_root, {dep.get_unique_key() for dep in packed_deps}, rendered_rules
@@ -1334,7 +1371,6 @@ def export_plugin_bundle(
 
     # 6. Collect own components according to the local source authority.
     from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
-    from .plugin_hooks import PluginHookResources
 
     own_apm_dir = project_root / ".apm"
     hook_documents: list[tuple[Path, dict]] = []
@@ -1358,16 +1394,12 @@ def export_plugin_bundle(
             _deep_merge(root_hooks, root_hooks_top, overwrite=False)
         _warn_skipped_source_links(project_root, skipped_links, logger)
 
-    hook_resources = PluginHookResources(
+    hook_resources, root_hooks = _plugin_hooks(
         project_root,
         own_components,
-        includes=package.includes if isinstance(package.includes, list) else None,
-        descriptors={path for path, _data in hook_documents},
-        output_path=lambda rel: _plugin_rel_for_deployed_path(rel, None),
+        package.includes if isinstance(package.includes, list) else None,
+        hook_documents,
     )
-    root_hooks = {}
-    for descriptor, data in hook_documents:
-        _deep_merge(root_hooks, hook_resources.rewrite(data, descriptor), overwrite=False)
 
     if (
         not isinstance(package.includes, list)

@@ -10,12 +10,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from ..bundle.plugin_exporter import export_plugin_bundle
+from ..bundle.plugin_exporter import export_plugin_bundle, plugin_staging_inputs
 from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
 from ..core.scope import manifest_file
+from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read
 from ..models.apm_package import APMPackage
 from ..utils.atomic_io import atomic_copy_if_unchanged, lstat_identity
-from ..utils.path_security import is_link_stat
+from ..utils.path_security import ensure_path_within, has_symlink_component, is_link_stat
 from .migration import ConfigSource, detect_config_source, load_marketplace_config
 
 if TYPE_CHECKING:
@@ -72,9 +73,11 @@ def _staging_inputs(root: Path) -> set[Path] | None:
     if not isinstance(includes, list):
         # Without includes, hook resources may refer to arbitrary project files.
         return None
-    components = includes
-    paths = {root / name.replace("\\", "/") for name in components}
+    paths = {root / name.replace("\\", "/") for name in includes}
     paths.update(root / name for name in (*_FILES, ".lsp.json", "apm_modules", "apm.lock.yaml"))
+    lock_path = resolve_lockfile_path_for_read(root, read_only=True)
+    paths.add(lock_path)
+    paths.update(plugin_staging_inputs(root, includes, LockFile.read(lock_path)))
     paths.add(manifest)
     return paths
 
@@ -136,15 +139,25 @@ def _render(root: Path, owned: dict[str, str]) -> dict[str, tuple[bytes, int]]:
 
 @dataclass
 class NativePlan:
+    project: Path
     writes: list[tuple[Path, bytes, tuple | None]] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
     drift: list[str] = field(default_factory=list)
     modes: dict[Path, int] = field(default_factory=dict)
 
+    def validate_destination(self, path: Path) -> None:
+        ensure_path_within(path, self.project)
+        if has_symlink_component(self.project, path, raise_on_error=True):
+            raise ValueError(f"Cannot publish through a linked path: {path}")
+        # A command-scoped link check may predate staging. Recheck the live path.
+        if path.resolve() != self.project / path.relative_to(self.project):
+            raise ValueError(f"Destination changed while packing: {path}")
+
     def add(self, root: Path, check: bool, reserved: set[Path], owned: dict[str, str]) -> None:
         generated = _render(root, owned)
         for name, (data, mode) in generated.items():
             path = root / name
+            self.validate_destination(path)
             if path in reserved:
                 raise ValueError(f"Multiple writers for {path}")
             reserved.add(path)
@@ -169,13 +182,18 @@ class NativePlan:
             owned[name] = hashlib.sha256(data).hexdigest()
 
     def publish(self) -> None:
+        # Refuse a changed plan before publishing even the first plugin file.
+        for path, _, _ in self.writes:
+            self.validate_destination(path)
         with TemporaryDirectory() as temp:
             for index, (path, data, identity) in enumerate(self.writes):
                 stage = Path(temp) / str(index)
+                self.validate_destination(path)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 stage.write_bytes(data)
                 if path in self.modes:
                     stage.chmod(self.modes[path])
+                self.validate_destination(path)
                 if not atomic_copy_if_unchanged(stage, path, identity):
                     raise ValueError(f"File changed while packing: {path}")
 
@@ -187,8 +205,8 @@ def prepare_native_files(options: BuildOptions, check: bool, logger: CommandLogg
     from ..utils.yaml_io import load_yaml
     from .output_profiles import MARKETPLACE_OUTPUTS, resolve_effective_output_path
 
-    project = options.project_root
-    plan = NativePlan()
+    project = options.project_root.resolve()
+    plan = NativePlan(project)
     if detect_config_source(project) == ConfigSource.NONE:
         return plan
     config = load_marketplace_config(project, warn_callback=lambda _: None)
@@ -215,8 +233,7 @@ def prepare_native_files(options: BuildOptions, check: bool, logger: CommandLogg
             reserved.add(project / PLUGIN_ECOSYSTEM_PATHS[ecosystem])
 
     record = project / ".apm" / _RECORD
-    if record.parent.resolve() != project.resolve() / ".apm":
-        raise ValueError(f"Invalid marketplace state directory {record.parent}")
+    plan.validate_destination(record)
     if record in reserved:
         raise ValueError(f"Multiple writers for {record}")
     reserved.add(record)

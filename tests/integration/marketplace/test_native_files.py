@@ -374,3 +374,38 @@ def test_ownership_is_keyed_by_relative_source(plugin, tmp_path):
     before = snapshot(tmp_path)
     assert "plugin.json" in pack("--marketplace", "all", code=1)
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("link_at", ["preflight", "publish", None])
+def test_hook_destination_checked_before_and_after_planning(plugin, tmp_path, link_at):
+    from apm_cli.marketplace.native_files import NativePlan
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    project = tmp_path / "catalog"
+    project.mkdir()
+    local = plugin.rename(project / "demo")
+    target = local / "hooks"
+    target.mkdir()
+    plan = NativePlan(project)
+    outputs = {"hooks/scripts/probe.py": (b"fixture", 0o644)}
+
+    def replace_folder():
+        target.rmdir()
+        make_link(target, outside)
+
+    with patch("apm_cli.marketplace.native_files._render", return_value=outputs):
+        if link_at == "preflight":
+            replace_folder()
+            with pytest.raises(ValueError):
+                plan.add(local, False, set(), {})
+        else:
+            plan.add(local, False, set(), {})
+            if link_at == "publish":
+                replace_folder()
+                with pytest.raises(ValueError):
+                    plan.publish()
+            else:
+                plan.publish()
+                assert (target / "scripts/probe.py").read_bytes() == b"fixture"
+    assert list(outside.iterdir()) == []
