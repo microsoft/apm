@@ -96,6 +96,19 @@ def _unread_config(config: Path, include: str | None) -> UnreadGitConfigError:
     )
 
 
+def _denied_config(config: Path, error: OSError) -> UnreadGitConfigError:
+    """*config* exists but cannot be opened or read, and the step that settles it."""
+    from apm_cli.policy._remote import command_path_argument
+
+    quoted = command_path_argument(str(config))
+    step = f"run `chmod u+r {quoted}`" if quoted and os.name != "nt" else "make it readable"
+    return UnreadGitConfigError(
+        f"the Git config {config} cannot be read ({error.strerror or error}), so APM "
+        f"cannot tell whether its Git directory is this checkout's; {_PERSONAL_OFF}",
+        f"to use personal settings here, {step}, then rerun",
+    )
+
+
 @dataclass(frozen=True)
 class GitCheckout:
     """One working tree: the project, its own Git directory and the folder holding ``.git``."""
@@ -238,8 +251,10 @@ def _is_own_git_dir(git_dir: Path, root: Path) -> bool:
     config = git_dir / "config"
     try:
         text = _read_whole_small(config)
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError as exc:  # unread is unproven, never "not its own" (#7798)
+        raise _denied_config(config, exc) from exc
     core = None if text is None else _core_settings(text)
     if not isinstance(core, dict):
         raise _unread_config(config, core)
