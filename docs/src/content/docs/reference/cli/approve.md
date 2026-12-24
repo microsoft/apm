@@ -160,6 +160,10 @@ the next install will park and asks before writing:
     Continue? [y/N]:
 ```
 
+If an affected package's installed files differ from `apm.lock.yaml`, the
+`Approve them` hint first tells you to run `apm install` to restore them,
+then gives the approval command. Approval itself does not reinstall packages.
+
 Without a TTY it writes and keeps the warning; answering `N` writes nothing
 and exits 1. `--user` never turns the gate on.
 

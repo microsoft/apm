@@ -56,7 +56,12 @@ apm policy status [OPTIONS]
 | `-g`, `--global` | Show the user-scope (`apm install -g`) posture. User scope has no git remote, so no org policy is discovered: without the `policy-source` key, `outcome` is `no_git_remote` and `source` is `none`; with it set, status reports that source. See [Govern user-scope installs](../../../enterprise/apm-policy/#govern-user-scope-installs). |
 
 Direct policy URLs should not embed credentials. Cache metadata and command
-output omit URL userinfo, query strings, and fragments.
+output omit URL userinfo, query strings, and fragments. Exception: when the
+source is selected with `APM_POLICY_SOURCE` or the user `policy-source` key,
+it must be a file or `https://` URL, raw URLs receive no ambient credentials,
+and the remedy for a 401 or 403 refusal is an explicit credential in the URL
+itself, sent only to that policy host. An explicit `--policy-source` can use a
+forge reference instead.
 
 #### Output fields
 
