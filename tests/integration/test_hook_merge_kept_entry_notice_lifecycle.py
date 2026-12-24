@@ -517,9 +517,28 @@ def test_a_linked_sidecar_replaced_on_reinstall_is_named_once(
     assert result.returncode == 0, _text(result)
     assert _text(result).count(line) == 1, _text(result)
     assert not cell.sidecar.is_symlink()
+    assert cell.sidecar.read_bytes() == shared_before  # same bytes a fresh install writes
     assert shared.read_bytes() == shared_before
     assert "p.sh" in cell.config.read_text(encoding="utf-8")
 
     rerun = cell.apm("install")
     assert rerun.returncode == 0, _text(rerun)
     assert line not in _text(rerun), _text(rerun)
+
+
+def test_a_linked_sidecar_under_global_scope_prints_no_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7818 control: the same linked sidecar under `-g` prints no such line."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "user")
+    shared = cell.sidecar.parent / "shared-apm-hooks.json"  # -g: owned link, harness root
+    shared.write_bytes(cell.sidecar.read_bytes())
+    shared_before = shared.read_bytes()
+    cell.sidecar.unlink()
+    cell.sidecar.symlink_to(shared)
+
+    # -g refuses APM's own state names as links, so no [i] replacement line prints.
+    result = cell.world.apm("install", "-g", cwd=cell.world.isolated.home, expect=None)
+
+    assert "was a symbolic link" not in _text(result), _text(result)
+    assert shared.read_bytes() == shared_before
