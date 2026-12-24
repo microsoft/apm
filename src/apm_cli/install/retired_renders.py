@@ -435,7 +435,6 @@ def _earlier_links(
         folders |= _spellings(folder, prefixes)
     links: dict[str, str] = {}
     parenthesised = False
-    discovered: dict[Path, list[Path]] = {}  # one agent discovery per root for this file
     for position, (new, old) in enumerate(zip(new_parts[1::2], old_parts[1::2], strict=True)):
         if new == old:
             continue
@@ -450,10 +449,7 @@ def _earlier_links(
                     written.add(os.path.relpath(source, folder).replace("\\", "/"))
         if parenthesised_only or old not in written:
             if not _unrewritten_parenthesised(
-                old,
-                _source_texts(named, live, pinned_modules, discovered),
-                position,
-                len(old_parts[1::2]),
+                old, _source_texts(named, live, pinned_modules), position, len(old_parts[1::2])
             ):
                 return None
             parenthesised = True

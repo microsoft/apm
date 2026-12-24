@@ -14,6 +14,8 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from apm_cli.core.invocation_memo import memoized_per_invocation
+
 # The ``.apm`` source folder each file primitive is read from; a command
 # is authored as a prompt.
 _SOURCE_FOLDER = {
@@ -119,12 +121,7 @@ def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
     return [(root / ".apm" / "skills" / live.parent.name, False)]
 
 
-def _source_texts(
-    named: str,
-    live: Path,
-    pinned_modules: Path | None = None,
-    discovered: dict[Path, list[Path]] | None = None,
-) -> list[str]:
+def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) -> list[str]:
     """The link targets *live*'s actual source file contains, verbatim, in order.
 
     The source folder is rebuilt from the package root inside *named* --
@@ -138,8 +135,7 @@ def _source_texts(
     integrator finds it (:func:`_agent_sources`). Only targets that file
     actually wrote are returned: a bare-name link resolved through the context
     registry is claimed as written, and a computed relative path the
-    source never contained is not. *discovered* is the caller's per-proof
-    memo of agent discovery (:func:`_agent_sources`).
+    source never contained is not.
     """
     parts = Path(named).parts
     roots = []
@@ -167,7 +163,7 @@ def _source_texts(
             for root in roots
         ]
     matches = (
-        _agent_sources(roots, live, {} if discovered is None else discovered)
+        _agent_sources(roots, live)
         if _layout_primitive(live) == "agents"
         else _folder_sources(roots, live)
     )
@@ -188,9 +184,7 @@ def _source_texts(
     return LINK_PATH_TARGET.split(text)[1::2]
 
 
-def _agent_sources(
-    roots: list[Path], live: Path, discovered: dict[Path, list[Path]]
-) -> list[Path]:
+def _agent_sources(roots: list[Path], live: Path) -> list[Path]:
     """The agent files under *roots* that deploy as *live*, by file (#7858).
 
     An agent is found where the agent integrator finds it -- ``*.agent.md``
@@ -198,9 +192,8 @@ def _agent_sources(
     the way it names it for some target, so a root or nested agent proves
     its render without a folder guess. Zero or several claim nothing.
 
-    Cost: discovery walks each package root once per proof, however many of
-    the file's links it checks -- *discovered* memoizes it by resolved root
-    for the one caller's run, never across runs (#7862 review).
+    Cost: discovery walks each package root once per command, however many
+    deployed files and links it checks (:func:`_agent_files`, #7862 review).
     """
     from apm_cli.integration.agent_integrator import AgentIntegrator
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -211,22 +204,39 @@ def _agent_sources(
     for root in dict.fromkeys(roots):
         if not root.is_dir():
             continue
-        key = root.resolve()
-        if key not in discovered:
-            try:
-                discovered[key] = integrator.find_agent_files(root)
-            except OSError:
-                return []
-        files = discovered[key]
+        files = _agent_files(root.resolve())
+        if files is None:
+            return []
         found.update(
             source
-            for source in files
+            for source in (root / member for member in files)
             if any(
                 integrator.get_target_filename_for_target(source, "", target) == live.name
                 for target in targets
             )
         )
     return sorted(found)
+
+
+@memoized_per_invocation("retired-render-agent-files", keep=lambda files: files is not None)
+def _agent_files(resolved_root: Path) -> tuple[Path, ...] | None:
+    """The agent files under *resolved_root*, relative to it; ``None`` if unreadable.
+
+    Discovered once per root per command: package sources are pinned and
+    verified for the command's run, so one walk answers every deployed
+    file. Members stay relative, so each caller reads the chosen file
+    under its own spelling of the root. An unreadable root is not kept.
+    """
+    from apm_cli.integration.agent_integrator import AgentIntegrator
+
+    try:
+        found = AgentIntegrator().find_agent_files(resolved_root)
+    except OSError:
+        return None
+    return tuple(
+        path.relative_to(resolved_root) if path.is_relative_to(resolved_root) else path
+        for path in found
+    )
 
 
 def _folder_sources(roots: list[Path], live: Path) -> list[Path]:

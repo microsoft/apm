@@ -440,28 +440,23 @@ def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, l
     )
 
 
-def test_two_affected_links_in_one_agent_package_discover_agents_once(
-    tmp_path, monkeypatch
-) -> None:
-    """#7862 review: agent discovery walks the package root once per proof,
-    not once per link. Counted at the I/O boundary: the root ``*.agent.md``
-    glob."""
-    import os
+def test_agent_files_of_one_package_are_discovered_once_per_command(tmp_path, monkeypatch) -> None:
+    """#7862 review: agent discovery walks a package root once per command,
+    however many deployed agents of that package the command checks -- two
+    agents, one affected link each, in one invocation (an audit or frozen
+    install run). Counted at the I/O boundary: the root ``*.agent.md`` glob."""
     import pathlib
 
-    live, _rendered, old = _parenthesised_world(tmp_path, "agent")
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    live, rendered, old = _parenthesised_world(tmp_path, "agent")
     package = tmp_path / "apm_modules" / "org" / "p-linked"
-    other = package / ".apm" / "context" / "other(v2).context.md"
-    other.write_text("# Other\n", encoding="ascii")
-    other_old = "../context/other(v2).context.md"
-    (package / ".apm" / "agents" / "p-agent.agent.md").write_text(
-        f"Read [the manual]({old}) and [the other]({other_old}).\n", encoding="ascii"
+    (package / ".apm" / "agents" / "q-agent.agent.md").write_text(
+        f"Read [the manual]({old}).\n", encoding="ascii"
     )
-    manual = package / ".apm" / "context" / "manual(v2).context.md"
-    new = os.path.relpath(manual, live.parent).replace("\\", "/")
-    other_new = os.path.relpath(other, live.parent).replace("\\", "/")
-    rendered = f"Read [the manual]({new}) and [the other]({other_new}).\n"
-    deployed = f"Read [the manual]({old}) and [the other]({other_old}).\n".encode("ascii")
+    live_q = live.parent / "q-agent.md"
+    live_q.write_text("deployed\n", encoding="ascii")  # same folder: same rendered links
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
     walks: list[pathlib.Path] = []
     real_glob = pathlib.Path.glob
 
@@ -472,10 +467,13 @@ def test_two_affected_links_in_one_agent_package_discover_agents_once(
 
     monkeypatch.setattr(pathlib.Path, "glob", counting_glob)
 
-    assert retired_renders.trusts_earlier_spelling(
-        rendered, deployed, live, parenthesised_only=True
-    )
-    assert walks == [package]
+    with invocation_scope():
+        for agent in (live, live_q):
+            assert retired_renders.trusts_earlier_spelling(
+                rendered, deployed, agent, parenthesised_only=True
+            )
+
+    assert walks == [package.resolve()]
 
 
 @pytest.mark.parametrize(
