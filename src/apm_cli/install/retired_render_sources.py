@@ -119,7 +119,12 @@ def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
     return [(root / ".apm" / "skills" / live.parent.name, False)]
 
 
-def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) -> list[str]:
+def _source_texts(
+    named: str,
+    live: Path,
+    pinned_modules: Path | None = None,
+    discovered: dict[Path, list[Path]] | None = None,
+) -> list[str]:
     """The link targets *live*'s actual source file contains, verbatim, in order.
 
     The source folder is rebuilt from the package root inside *named* --
@@ -133,7 +138,8 @@ def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) ->
     integrator finds it (:func:`_agent_sources`). Only targets that file
     actually wrote are returned: a bare-name link resolved through the context
     registry is claimed as written, and a computed relative path the
-    source never contained is not.
+    source never contained is not. *discovered* is the caller's per-proof
+    memo of agent discovery (:func:`_agent_sources`).
     """
     parts = Path(named).parts
     roots = []
@@ -161,7 +167,7 @@ def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) ->
             for root in roots
         ]
     matches = (
-        _agent_sources(roots, live)
+        _agent_sources(roots, live, {} if discovered is None else discovered)
         if _layout_primitive(live) == "agents"
         else _folder_sources(roots, live)
     )
@@ -182,13 +188,19 @@ def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) ->
     return LINK_PATH_TARGET.split(text)[1::2]
 
 
-def _agent_sources(roots: list[Path], live: Path) -> list[Path]:
+def _agent_sources(
+    roots: list[Path], live: Path, discovered: dict[Path, list[Path]]
+) -> list[Path]:
     """The agent files under *roots* that deploy as *live*, by file (#7858).
 
     An agent is found where the agent integrator finds it -- ``*.agent.md``
     at the package root and any agent below ``.apm/agents/`` -- and named
     the way it names it for some target, so a root or nested agent proves
     its render without a folder guess. Zero or several claim nothing.
+
+    Cost: discovery walks each package root once per proof, however many of
+    the file's links it checks -- *discovered* memoizes it by resolved root
+    for the one caller's run, never across runs (#7862 review).
     """
     from apm_cli.integration.agent_integrator import AgentIntegrator
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -199,10 +211,13 @@ def _agent_sources(roots: list[Path], live: Path) -> list[Path]:
     for root in dict.fromkeys(roots):
         if not root.is_dir():
             continue
-        try:
-            files = integrator.find_agent_files(root)
-        except OSError:
-            return []
+        key = root.resolve()
+        if key not in discovered:
+            try:
+                discovered[key] = integrator.find_agent_files(root)
+            except OSError:
+                return []
+        files = discovered[key]
         found.update(
             source
             for source in files

@@ -440,6 +440,44 @@ def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, l
     )
 
 
+def test_two_affected_links_in_one_agent_package_discover_agents_once(
+    tmp_path, monkeypatch
+) -> None:
+    """#7862 review: agent discovery walks the package root once per proof,
+    not once per link. Counted at the I/O boundary: the root ``*.agent.md``
+    glob."""
+    import os
+    import pathlib
+
+    live, _rendered, old = _parenthesised_world(tmp_path, "agent")
+    package = tmp_path / "apm_modules" / "org" / "p-linked"
+    other = package / ".apm" / "context" / "other(v2).context.md"
+    other.write_text("# Other\n", encoding="ascii")
+    other_old = "../context/other(v2).context.md"
+    (package / ".apm" / "agents" / "p-agent.agent.md").write_text(
+        f"Read [the manual]({old}) and [the other]({other_old}).\n", encoding="ascii"
+    )
+    manual = package / ".apm" / "context" / "manual(v2).context.md"
+    new = os.path.relpath(manual, live.parent).replace("\\", "/")
+    other_new = os.path.relpath(other, live.parent).replace("\\", "/")
+    rendered = f"Read [the manual]({new}) and [the other]({other_new}).\n"
+    deployed = f"Read [the manual]({old}) and [the other]({other_old}).\n".encode("ascii")
+    walks: list[pathlib.Path] = []
+    real_glob = pathlib.Path.glob
+
+    def counting_glob(self, pattern, *args, **kwargs):
+        if pattern == "*.agent.md":
+            walks.append(self)
+        return real_glob(self, pattern, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "glob", counting_glob)
+
+    assert retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, parenthesised_only=True
+    )
+    assert walks == [package]
+
+
 @pytest.mark.parametrize(
     ("deployed", "mixed_layout"),
     [
