@@ -511,6 +511,12 @@ def _source_texts(named: str, live: Path, prefixes: list[tuple[str, str]]) -> se
         for root, folder, root_skill in folders
         if ((root / "SKILL.md").is_file() if root_skill else folder.is_dir())
     ]
+    # More than one candidate folder on disk (e.g. a root SKILL.md beside
+    # .apm/skills/<name>) means the proof is no longer "only the exact
+    # earlier render": claim nothing. A rare false drift is fine; a false
+    # claim is not.
+    if len(set(real)) > 1:
+        return set()
     texts = set()
     for folder in real or [folder for _root, folder, _root_skill in folders]:
         sources = _spellings(named, prefixes) | _spellings(os.path.realpath(named), prefixes)

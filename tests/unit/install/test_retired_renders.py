@@ -422,20 +422,26 @@ def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, l
 
 
 @pytest.mark.parametrize(
-    "deployed",
+    ("deployed", "mixed_layout"),
     [
         # A user edit beside a genuine old link: not APM's render.
-        b"Read [the manual](../../context/manual(v2).context.md), edited.\n",
+        (b"Read [the manual](../../context/manual(v2).context.md), edited.\n", False),
         # A one-byte near-miss of the old link text.
-        b"Read [the manual](../../context/manual(v3).context.md).\n",
+        (b"Read [the manual](../../context/manual(v3).context.md).\n", False),
         # The root-skill spelling, from a package with no root SKILL.md.
-        b"Read [the manual](.apm/context/manual(v2).context.md).\n",
+        (b"Read [the manual](.apm/context/manual(v2).context.md).\n", False),
+        # A genuine old link, but the package also has a root SKILL.md, so
+        # more than one candidate source folder exists: claim nothing.
+        (b"Read [the manual](../../context/manual(v2).context.md).\n", True),
     ],
-    ids=["user-edited", "one-byte-near-miss", "wrong-layout"],
+    ids=["user-edited", "one-byte-near-miss", "wrong-layout", "mixed-layout"],
 )
-def test_a_resembling_parenthesised_link_is_not_claimed(tmp_path, deployed) -> None:
+def test_a_resembling_parenthesised_link_is_not_claimed(tmp_path, deployed, mixed_layout) -> None:
     """#7707 adversarial cells: only the exact earlier render is claimed."""
     live, rendered, _old = _parenthesised_world(tmp_path, "skill")
+    if mixed_layout:
+        package = tmp_path / "apm_modules" / "org" / "p-linked"
+        (package / "SKILL.md").write_text("# Root\n", encoding="ascii")
 
     assert not retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
