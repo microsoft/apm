@@ -123,12 +123,8 @@ def _manifest(world: World, scope: str) -> Path:
     return world.project / "apm.yml" if scope == "project" else world.apm_home / "apm.yml"
 
 
-@pytest.mark.parametrize("scope", ["project", "user"])
-def test_frozen_after_a_bundle_deny_agrees_with_audit(
-    lifecycle_world: World,  # noqa: F811
-    scope: str,
-) -> None:
-    world = lifecycle_world
+def _allow_then_deny(world: World, scope: str) -> None:
+    """Install the hook-only bundle by path, allow its key, reinstall, then deny it."""
     spec = _hook_only_bundle(world)
     first = _apm(world, "install", spec, scope=scope)
     key = re.search(r'"(p-hook#[^"]+@sha256:[0-9a-f]+)"', first.stdout)
@@ -141,6 +137,15 @@ def test_frozen_after_a_bundle_deny_agrees_with_audit(
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     _ok(world, "install", spec, scope=scope)
     _ok(world, "deny", key.group(1), scope=scope)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_frozen_after_a_bundle_deny_agrees_with_audit(
+    lifecycle_world: World,  # noqa: F811
+    scope: str,
+) -> None:
+    world = lifecycle_world
+    _allow_then_deny(world, scope)
 
     roots = _roots(world, scope)
     before = _state(*roots)
@@ -187,3 +192,48 @@ def test_control_an_allowed_bundle_passes_frozen_and_audit(
     assert frozen.returncode == 0, _evidence(frozen)
     assert audit.returncode == 0, _evidence(audit)
     assert _state(world.project) == before, "an allowed --frozen install wrote bytes"
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_frozen_refuses_a_denied_bundle_that_claims_no_file(
+    lifecycle_world: World,  # noqa: F811
+    scope: str,
+) -> None:
+    """A Claude bundle's hooks live only in merged settings and its sidecar.
+
+    It claims no file in a lock an earlier install wrote, so only the sidecar
+    names it; --frozen must still ask audit's question and keep the hooks.
+    """
+    world = lifecycle_world
+    plain = world.root / "authored" / "p-plain"
+    (plain / ".apm" / "skills" / "plain").mkdir(parents=True)
+    (plain / "apm.yml").write_text(
+        yaml.safe_dump({**_HOOK_MANIFEST, "name": "p-plain"}), encoding="utf-8"
+    )
+    (plain / ".apm" / "skills" / "plain" / "SKILL.md").write_text(
+        "---\nname: plain\ndescription: plain\n---\nPlain.\n", encoding="ascii"
+    )
+    manifest = _manifest(world, scope)
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = ["claude"]
+    data.setdefault("dependencies", {})["apm"] = [str(plain)]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _ok(world, "install", scope=scope)
+    _allow_then_deny(world, scope)
+
+    home = world.project if scope == "project" else world.home
+    settings = home / ".claude" / "settings.json"
+    lock = yaml.safe_load((manifest.parent / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert not lock.get("local_deployed_files"), lock
+    assert "echo p-hook" in settings.read_text(encoding="utf-8")
+    roots = (manifest.parent, home / ".claude")
+    before = _state(*roots)
+    audit = _apm(world, "audit", "--ci", scope=_audit_scope(scope))
+    frozen = _apm(world, "install", "--frozen", scope=scope)
+    assert audit.returncode == 1, _evidence(audit)
+    assert frozen.returncode == 1, "I3: --frozen passed a denied bundle\n" + _evidence(frozen)
+    assert _state(*roots) == before, "I7: refused --frozen changed durable state"
+    text = _text(frozen)
+    assert "approval no longer granted" in text, _evidence(frozen)
+    assert "hooks stay deployed and active until the install named above" in text, _evidence(frozen)
+    assert "echo p-hook" in settings.read_text(encoding="utf-8")

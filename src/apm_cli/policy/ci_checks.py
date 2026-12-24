@@ -1614,9 +1614,10 @@ def _check_local_bundle_hooks(
     ownership: bool = True,
 ) -> CheckResult:
     """Fail when a deployed local-bundle hook or canvas extension's approval no longer holds."""
-    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_ledger import DeploymentLedgerCodec as Ledger
     from ..install.errors import PolicyViolationError
     from ..install.local_bundle_canvas import unadmitted_bundle_canvas
+    from ..install.local_bundle_hook_states import bundle_hook_sidecar_present
     from ..install.local_bundle_hook_trust import (
         bundle_hook_ownership,
         bundle_hook_recheck_targets,
@@ -1625,15 +1626,13 @@ def _check_local_bundle_hooks(
     )
     from ..security.executables import resolve_project_exec_allow_map
 
-    bundle_paths = DeploymentLedgerCodec.local_bundle_values(
-        DeploymentLedgerCodec.from_lockfile(lock)
-    )
+    bundle_paths = Ledger.local_bundle_values(Ledger.from_lockfile(lock))
     approved = CheckResult(
         name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
     )
-    if not bundle_paths and not ownership:  # --frozen without a local bundle reads nothing
-        return approved
     targets = bundle_hook_recheck_targets(targets, root=deployment_root, user_scope=user_scope)
+    if not (ownership or bundle_paths or bundle_hook_sidecar_present(deployment_root, targets)):
+        return approved  # --frozen with no local bundle in the lock or a sidecar reads nothing
 
     def allow_provider():
         return resolve_project_exec_allow_map(
