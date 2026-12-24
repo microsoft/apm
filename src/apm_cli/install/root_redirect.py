@@ -55,6 +55,30 @@ def _missing_dirs(target: Path) -> tuple[Path, ...]:
     return tuple(missing)
 
 
+def _remedy_root_word(root: Path, cwd: Path) -> tuple[str, str | None]:
+    """*root* as the ``--root`` word a remedy run from *cwd* prints, and the step that
+    must come first, if any (#7721).
+
+    Output stays printable ASCII, so a root whose path is not is never printed inside a
+    command: its path relative to *cwd* when that one is printable ASCII (sources stay in
+    the cwd, so the remedy still runs as printed there), else a ``<deploy-root>``
+    placeholder the step before it names.
+    """
+    from ..utils.diagnostics import printable_ascii_text
+    from .manifest_journal import shell_words
+
+    words = [str(root)]
+    with contextlib.suppress(ValueError):  # another drive on Windows: no relative path
+        words.append(os.path.relpath(root, cwd))
+    for word in words:
+        if printable_ascii_text(word) == word:
+            return shell_words([word]), None
+    shown = printable_ascii_text(str(root))
+    return "<deploy-root>", (
+        f"replace <deploy-root> with the path of {shown} (its name is not printable ASCII)"
+    )
+
+
 @contextmanager
 def install_root_redirect(
     root: str | os.PathLike | None,
@@ -106,14 +130,13 @@ def install_root_redirect(
         created = CreatedRoot(_missing_dirs(target))
         target.mkdir(parents=True, exist_ok=True)
     from ..core.remediation import bound_remedy_root
-    from .manifest_journal import shell_words
 
     original = Path.cwd()
     set_source_root_override(original)
     os.chdir(target)
     try:
-        # A remedy this command prints repeats --root DIR, absolute (#7721).
-        with bound_remedy_root(shell_words([str(Path.cwd())])):
+        # A remedy this command prints repeats --root DIR (#7721).
+        with bound_remedy_root(*_remedy_root_word(Path.cwd(), original)):
             yield created
     finally:
         # Restore both halves of the redirect unconditionally.  If the

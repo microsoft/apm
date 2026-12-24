@@ -23,6 +23,12 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
+from tests.lifecycle.world.builder import (
+    keep_home_bare,
+    seed_home_harnesses,
+    unseed_home_harnesses,
+)
+from tests.lifecycle.world.clone import clone
 from tests.lifecycle.world.fixtures import (  # noqa: F401
     _world_dir,
     lifecycle_template,
@@ -261,6 +267,70 @@ def test_the_frozen_refusal_remedy_runs_as_printed_in_the_invocation_scope(
     assert ("--root" in printed) == (row == "root"), printed
     if row == "root":
         assert printed[printed.index("--root") + 1] == str(deploy.resolve()), printed
+    _ok(world, "install", *where, "--frozen", scope=scope)
+
+
+@pytest.fixture
+def accented_world(lifecycle_template: World, tmp_path: Path) -> World:  # noqa: F811
+    """A world whose root, so its project and HOME, sits under a non-ASCII folder."""
+    world = clone(lifecycle_template, tmp_path / "caf\u00e9" / "world")
+    world.services.reset()
+    keep_home_bare(world.home, False)
+    return world
+
+
+# Each row's install options, the scope and the deploy root, under an accented world.
+_ACCENTED_ROWS = {
+    "accented-parent": ("--root", "project", ("deploy dir",)),
+    "accented-root": ("--root", "project", ("..", "..", "na\u00efve deploy")),
+    "accented-home": (None, "user", ()),
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="parses the printed remedy as POSIX shell words")
+@pytest.mark.parametrize("row", sorted(_ACCENTED_ROWS))
+def test_the_frozen_refusal_remedy_never_prints_a_lossy_root(
+    accented_world: World,
+    row: str,
+) -> None:
+    """Output is printable ASCII, so a lossy path never sits in a printed command (#7721).
+
+    A --root under a non-ASCII parent prints the root relative to the cwd: run as
+    printed there, it retires DIR's hooks and leaves the cwd project byte-same. A root
+    whose own name is not ASCII prints a <deploy-root> placeholder, and the step before
+    it names the root; filled in as that step says, it converges. -g names no path.
+    """
+    world = accented_world
+    option, scope, parts = _ACCENTED_ROWS[row]
+    # As lifecycle_world: a user-scope cell starts with the home harnesses.
+    (seed_home_harnesses if scope == "user" else unseed_home_harnesses)(world.home)
+    deploy = world.root.joinpath(*parts).resolve() if option else world.home
+    where = (option, str(deploy)) if option else ()
+    _allow_then_deny(world, scope, *where)
+    if option:
+        shutil.copyfile(world.project / "apm.yml", deploy / "apm.yml")
+    config_root = deploy / (".github" if option else ".copilot")
+    assert _hook_live(config_root), "the denied hook was never deployed"
+    roots = (world.project, deploy) if option else _roots(world, scope)
+    before = _state(*roots)
+    frozen = _apm(world, "install", *where, "--frozen", scope=scope)
+    assert frozen.returncode == 1, _evidence(frozen)
+    assert _state(*roots) == before, "I7: refused --frozen changed durable state"
+    text = _text(frozen)
+    assert text.isascii(), text
+    remedy = re.search(r"run (['\"])(apm install.*?)\1 to retire", text)
+    assert remedy, _evidence(frozen)
+    printed = shlex.split(remedy.group(2))
+    assert "?" not in remedy.group(2), f"a lossy path in the printed {remedy.group(2)!r}"
+    if row == "accented-root":
+        shown = re.escape("replace <deploy-root> with the path of ")
+        assert re.search(shown + r"\S*na\?ve deploy", text), text
+        printed = [str(deploy) if word == "<deploy-root>" else word for word in printed]
+    cwd_before = _state(world.project)
+    _ok(world, *printed[1:], scope=scope)
+    assert not _hook_live(config_root), f"{remedy.group(2)!r} left the denied hooks live"
+    if option:
+        assert _state(world.project) == cwd_before, "the printed remedy changed the cwd"
     _ok(world, "install", *where, "--frozen", scope=scope)
 
 

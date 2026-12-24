@@ -41,11 +41,12 @@ _SCOPED_PREFIX = re.compile(
 )
 # A quoted apm command inside before/then prose.
 _QUOTED_COMMAND = re.compile(r"'(apm [^']*)'")
-# The deploy root of a running ``--root DIR`` install or compile, as one quoted absolute
-# shell word: every printed install or compile acts on DIR, run from anywhere (#7721).
+# The deploy root of a running ``--root DIR`` install or compile, as one quoted shell
+# word: every printed install or compile acts on DIR, run from the cwd (#7721).
 # Bound by the redirect (install/root_redirect.py) for its block; a stack, not a
-# context variable, so a worker thread the command starts reads it too.
-_COMMAND_ROOT: list[str] = []
+# context variable, so a worker thread the command starts reads it too. Each entry is
+# the root word and the step a remedy naming it takes first, if any.
+_COMMAND_ROOT: list[tuple[str, str | None]] = []
 # The commands that take --root.
 _ROOT_PREFIX = re.compile(r"apm[ \t]+(?:install|compile)(?=[ \t]|$)")
 # Options that already choose where a command acts.
@@ -83,13 +84,14 @@ def _render_user_scope() -> bool:
 
 
 @contextmanager
-def bound_remedy_root(root_word: str) -> Iterator[None]:
+def bound_remedy_root(root_word: str, before: str | None = None) -> Iterator[None]:
     """Print every install or compile remedy with ``--root <root_word>`` in this block.
 
     *root_word* is the deploy root as one quoted shell word. The ``--root`` redirect
     binds it, so a remedy run as printed acts on that root, not on the cwd (#7721).
+    *before* is the step a remedy naming it takes first (a placeholder to fill in).
     """
-    _COMMAND_ROOT.append(root_word)
+    _COMMAND_ROOT.append((root_word, before))
     try:
         yield
     finally:
@@ -116,7 +118,7 @@ def _root_command(command: str) -> str:
     match = _ROOT_PREFIX.match(command)
     if match is None or _names_scope(command):
         return command
-    return f"{command[: match.end()]} --root {_COMMAND_ROOT[-1]}{command[match.end() :]}"
+    return f"{command[: match.end()]} --root {_COMMAND_ROOT[-1][0]}{command[match.end() :]}"
 
 
 # ``apm install`` options that take a value: the word after one is not a package.
@@ -236,8 +238,8 @@ class Remediation:
     # Set by bind(): every placeholder was filled, so a "{" left in the text is a
     # literal from a bound value (a path such as /tmp/{profile}), not a placeholder.
     _bound: bool = field(default=False, compare=False, repr=False)
-    # A remedy that deliberately names the project command (for example, change into a
-    # repository and install there): no scope ever rewrites it (#7365).
+    # A remedy that deliberately names its own scope (for example, change into a
+    # repository and install there, or a record's retry): no scope rewrites it (#7365).
     project_only: bool = field(default=False, compare=False, repr=False)
 
     def with_command(self, command: str) -> Remediation:
@@ -268,6 +270,9 @@ class Remediation:
 
         command = form(self.command)
         before, then = _quoted_forms(self.before, form), _quoted_forms(self.then, form)
+        word, step = _COMMAND_ROOT[-1] if _COMMAND_ROOT else ("", None)
+        if step and word in f"{command} {before} {then}":  # the root word's own step first
+            before = f"{step}, then {before}" if before else step
         if (command, before, then) == (self.command, self.before, self.then):
             return self
         return replace(self.with_command(command), before=before, then=then)
@@ -543,9 +548,15 @@ KEPT_HOOK_ENTRIES_REMOVE = _entry(
     before="remove those {count} hook entries from {config} by hand",
 )
 # The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
-INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
+# The record's own retry: it repeats the killed command's scope options (--global,
+# --root DIR), never the reader's (#7721).
+INTERRUPTED_ADD_RETRY = _entry(
+    "interrupted-add-retry", "apm install {packages}", "add it again", project_only=True
+)
 # ... and the apm.yml a killed migrating ``apm update`` left (#5676).
-INTERRUPTED_UPDATE_RETRY = _entry("interrupted-update-retry", "apm update", "apply it again")
+INTERRUPTED_UPDATE_RETRY = _entry(
+    "interrupted-update-retry", "apm update", "apply it again", project_only=True
+)
 # ... or kept it because it changed after the kill.
 INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
 # ... or could not be restored because its source directory is gone.
