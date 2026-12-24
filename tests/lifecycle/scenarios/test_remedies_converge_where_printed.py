@@ -551,6 +551,7 @@ def _deployed_copies(world: World, scope: str) -> set[str]:
     }
 
 
+@pytest.mark.promise("P-OWN-remediation-advice")
 @pytest.mark.parametrize("pin", sorted(_PINS))
 @pytest.mark.parametrize("layout", sorted(_COPIES))
 @pytest.mark.parametrize("scope", ["project", "user"])
