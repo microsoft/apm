@@ -7019,3 +7019,75 @@ def test_a_personal_write_leaves_a_render_the_team_still_claims_byte_for_byte(
     changed = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
     assert [line for line in changed if not line.endswith("my-notes.md")] == [], args
     assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+
+
+# #7911 (#7697's class on the personal path): a personal skill folder kept because the
+# developer edited one file loses the unedited files its package still ships.
+_PERSONAL_SIBLING_RETIRED = KnownFailure(
+    "#7911",
+    "a reinstall removes an unedited file of a personal skill kept for an edit",
+    r"an unedited shipped personal file was removed",
+)
+
+
+def _personal_review_with_a_guide(world: TeamWorld, *extra: str) -> tuple[Dev, Dev, str]:
+    """The team's review skill ships SKILL.md, guide.md and *extra*; Bob's personal cursor
+    copy holds them all. Returns Ana, Bob and the personal SKILL.md path."""
+    ana = _team_project(world)
+    for name in ("guide.md", *extra):
+        ana.write(f"packages/review/{name}", f"# Review {name}\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the review skill ships more files")
+    bob = world.dev("bob", harness="cursor")
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _args(bob, installed)
+    rel = next(p for p in sorted(_receipt_digests(bob)) if p.endswith("review/SKILL.md"))
+    return ana, bob, rel
+
+
+@_PERSONAL_SIBLING_RETIRED.mark()
+def test_a_personal_skill_folder_kept_for_an_edit_keeps_its_unedited_shipped_file(
+    tmp_path: Path,
+) -> None:
+    """#7911: Bob edits guide.md of his personal review skill, so his next installs keep
+    the folder as his. SKILL.md, which the package still ships and he never edited,
+    stays byte for byte and his record, nothing is reported removed, and his edit stays,
+    through two installs. Red on v1.0.1 9e2e36cb and main e843f17f."""
+    _ana, bob, rel = _personal_review_with_a_guide(TeamWorld(tmp_path))
+    shipped = (bob.project / rel).read_bytes()
+    guide = bob.project / rel.replace("SKILL.md", "guide.md")
+    guide.write_text("# Review guide.md\nmy edit\n", encoding="utf-8")
+
+    results = [bob.apm("install") for _ in range(2)]
+
+    args = tuple(_args(bob, result) for result in results)
+    assert [result.returncode for result in results] == [0, 0], args
+    assert (bob.project / rel).is_file(), ("an unedited shipped personal file was removed", args)
+    assert (bob.project / rel).read_bytes() == shipped, args
+    assert not any(_said(result, "Removed") for result in results), args
+    assert guide.read_text(encoding="utf-8") == "# Review guide.md\nmy edit\n", args
+    assert rel in _receipt_digests(bob), args
+
+
+def test_a_file_the_package_stopped_shipping_still_leaves_a_personal_skill_kept_for_an_edit(
+    tmp_path: Path,
+) -> None:
+    """#7911 control: the package drops old.md while Bob's personal copy of the folder is
+    kept for his guide.md edit. old.md, unedited, is removed from his personal path and
+    named; his edit stays."""
+    ana, bob, rel = _personal_review_with_a_guide(TeamWorld(tmp_path), "old.md")
+    folder = bob.project / rel.rsplit("/", 1)[0]
+    (folder / "guide.md").write_text("# Review guide.md\nmy edit\n", encoding="utf-8")
+    assert (folder / "old.md").is_file()
+    (ana.project / "packages" / "review" / "old.md").unlink()
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the review skill stops shipping old.md")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (folder / "old.md").exists(), args
+    assert _said(result, "old.md"), args
+    assert (folder / "guide.md").read_text(encoding="utf-8") == "# Review guide.md\nmy edit\n", args
