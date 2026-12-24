@@ -134,22 +134,31 @@ def _installed_identities(manifest: Path) -> frozenset[str]:
 
 
 def _unlocked_packages_remedy(manifest: Path) -> str | None:
-    """The next step when packages are installed but ``apm.lock.yaml`` is missing (#7756).
+    """The next step when ``apm.lock.yaml`` is missing for packages that need it (#7756).
 
-    Without the lockfile no installed package can be matched to the identity a
-    grant names, so approve sends the user to the install that records it.
+    Without the lockfile the scan reads only packages directly under
+    ``apm_modules/``. One in an ``owner/repo`` folder cannot be matched to the
+    identity a grant names, so approve names the install that records it.
     """
     from ..deps.lockfile import get_lockfile_path
 
     apm_modules = manifest.parent / "apm_modules"
     if get_lockfile_path(manifest.parent).exists() or not apm_modules.is_dir():
         return None
-    if all(entry.name.startswith(".") or not entry.is_dir() for entry in apm_modules.iterdir()):
+    if not any(_is_owner_dir(entry) for entry in apm_modules.iterdir()):
         return None
     return (
         "apm.lock.yaml is missing, so the installed packages cannot be checked. "
         f"{LOCKFILE_MISSING.with_command(_install_command(manifest)).sentence()}"
     )
+
+
+def _is_owner_dir(entry: Path) -> bool:
+    """Whether *entry* only groups packages (``owner/``), so it is not one itself."""
+    if entry.name.startswith(".") or entry.name == "_local" or not entry.is_dir():
+        return False
+    children = [child for child in entry.iterdir() if not child.name.startswith(".")]
+    return bool(children) and all(child.is_dir() for child in children)
 
 
 def _load_store(

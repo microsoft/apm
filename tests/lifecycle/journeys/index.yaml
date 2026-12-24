@@ -3524,6 +3524,37 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 7
+    cmd: rm apm.lock.yaml; apm approve --pending
+    argv:
+    - - apm
+      - approve
+      - --pending
+    kind: apm
+    exit: 0
+    key_lines:
+    - apm.lock.yaml is missing
+    forbidden_lines:
+    - All packages with executables are approved
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O5
+    - O3
+  - n: 8
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O6
+    - O8a
 - id: E03
   persona: enterprise
   title: Proxy-only and air-gapped

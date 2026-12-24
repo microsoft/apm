@@ -624,6 +624,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/approve.py::_unlocked_packages_remedy | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lockfile-missing"
+      ],
+      "step": "E02:8",
+      "outcome": "the printed install, run after apm.lock.yaml was deleted, records lifecycle/p-exec in apm.lock.yaml again"
+    },
+    {
       "id": "src/apm_cli/commands/approve.py::approve_cmd | apm install -g",
       "command": "apm install -g",
       "placeholders": []

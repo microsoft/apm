@@ -1,7 +1,7 @@
 {
   "issue": 7756,
   "fixed_in": "Unreleased",
-  "summary": "With apm.lock.yaml missing after an install parked a package's hooks, 'apm approve <key>' said the package was not installed and named 'apm approve --pending', which said every package was approved while the hooks stayed parked. commands/approve.py now detects installed packages without a lockfile (_unlocked_packages_remedy): 'approve <key>', '--pending' and '--all' name the scope's 'apm install', which writes the lockfile and prints the approve step that works. No grant is written without the lockfile.",
+  "summary": "With apm.lock.yaml missing after an install parked a package's hooks, 'apm approve <key>' said the package was not installed and named 'apm approve --pending', which said every package was approved while the hooks stayed parked. commands/approve.py now detects packages installed in an owner/repo folder without a lockfile (_unlocked_packages_remedy): 'approve <key>', '--pending' and '--all' name the scope's 'apm install', which writes the lockfile and prints the approve step that works. No grant is written without the lockfile.",
   "failure_modes": [
     "outcome"
   ],
@@ -9,7 +9,8 @@
     "outcome.printed_remedy_converges"
   ],
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_approve_without_the_lockfile_prints_steps_that_reach_approval"
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_approve_without_the_lockfile_prints_steps_that_reach_approval",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[E02]"
   ],
   "why_missed": "Printed-remedy cells ran approve only with the lockfile the install had written; no cell deleted it between the parked install and the printed approve.",
   "negative_control": "On main 791e116e both scope cells fail: '--pending' prints 'All packages with executables are approved.' Mutation: return None from _unlocked_packages_remedy; both cells go red again."
