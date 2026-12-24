@@ -251,3 +251,37 @@ def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
         return False
     report_dropped(journal, logger)  # discards the record, then names the outcome
     return True
+
+
+_NAMED_RECORDS: set[str] = set()  # each record this process could not clean, named once
+
+
+def clean_record(path: Path, record: dict[str, Any]) -> None:
+    """Drop from *record* any credential a package argument carried (#7891).
+
+    A record written by an earlier version keeps the arguments as typed. It is rewritten
+    with ``<your-package>`` in their place; when it cannot be rewritten it is removed
+    (the caller keeps the cleaned copy in memory); when neither works, its path is named
+    once so the user can delete it.
+    """
+    from apm_cli.install.manifest_journal import _remove, _write
+    from apm_cli.utils.credential_rendering import holds_credential, recorded_package
+
+    if not any(holds_credential(word) for word in record["packages"]):
+        return
+    record["packages"] = [recorded_package(word) for word in record["packages"]]
+    try:
+        _write(path, record)
+    except OSError:
+        try:
+            _remove(path)
+        except OSError:
+            if str(path) not in _NAMED_RECORDS:
+                from apm_cli.utils.console import _rich_warning
+
+                _NAMED_RECORDS.add(str(path))
+                _rich_warning(
+                    f"Could not rewrite or remove {path}, an install record an earlier "
+                    "APM version wrote with the package arguments as typed. Delete it.",
+                    symbol="warning",
+                )

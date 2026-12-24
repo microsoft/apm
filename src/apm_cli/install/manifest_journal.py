@@ -37,7 +37,6 @@ from typing import Any
 
 from apm_cli.utils.credential_rendering import (  # shell_words: callers import it here
     UNPRINTED_PACKAGE,
-    holds_credential,
     recorded_package,
     shell_words,
 )
@@ -623,11 +622,9 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
     if not all(isinstance(record.get(k), str | None) for k in ("link", "resolved")):
         raise ValueError("the record is malformed")
     record.setdefault("command", "install")  # records written before #5676
-    if any(holds_credential(word) for word in record["packages"]):
-        # A record written before #7874 kept a credential: rewrite it without one.
-        record["packages"] = [recorded_package(word) for word in record["packages"]]
-        with contextlib.suppress(OSError):  # printing stays clean even when home is read-only
-            _write(path, record)
+    from apm_cli.install.manifest_restore import clean_record
+
+    clean_record(path, record)  # one an earlier version wrote may keep a credential (#7891)
     if record["command"] not in _COMMANDS:
         raise ValueError("the record is malformed")
     prior = record.get("prior")
