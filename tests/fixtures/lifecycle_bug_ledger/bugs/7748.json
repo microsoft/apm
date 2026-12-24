@@ -1,5 +1,6 @@
 {
   "issue": 7748,
+  "pr": 7763,
   "fixed_in": "Unreleased",
   "summary": "A project file whose frontmatter cannot be parsed must be named: compile --validate fails, compile counts it as a warning and install reports it, instead of success with the file silently left out.",
   "failure_modes": ["outcome"],
