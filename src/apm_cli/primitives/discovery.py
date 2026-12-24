@@ -6,6 +6,7 @@ import fnmatch
 import logging
 import os
 import time
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -13,8 +14,9 @@ from apm_cli.core.scope import manifest_file
 
 from ..constants import DEFAULT_SKIP_DIRS
 from ..utils import perf_stats
+from ..utils.diagnostics import printable_ascii_text
 from ..utils.exclude import should_exclude, validate_exclude_patterns
-from ..utils.path_security import ensure_path_within
+from ..utils.path_security import ensure_path_within, has_symlink_component
 from ..utils.paths import portable_relpath, relative_to
 from .models import PrimitiveCollection
 from .parser import parse_primitive_file, parse_skill_file
@@ -159,9 +161,17 @@ def discover_for_compile(
     local_only: bool,
     exclude_patterns: list[str] | None,
     inventory: CompileInventory | None,
+    notices: UnreadNotices | None = None,
 ) -> PrimitiveCollection:
-    """Discover what compile needs, adding each unparsed project file to *warnings*."""
-    discover = discover_primitives if local_only else discover_primitives_with_dependencies
+    """Discover what compile needs, adding each unparsed project file to *warnings*.
+
+    *notices* names each dependency whose instructions are partly unread.
+    """
+    discover = (
+        discover_primitives
+        if local_only
+        else partial(discover_primitives_with_dependencies, notices=notices)
+    )
     collection = discover(
         base_dir, exclude_patterns=exclude_patterns, inventory=inventory, report_failures=False
     )
@@ -261,6 +271,7 @@ def discover_primitives_with_dependencies(
     inventory: CompileInventory | None = None,
     *,
     report_failures: bool = True,
+    notices: UnreadNotices | None = None,
 ) -> PrimitiveCollection:
     """Enhanced primitive discovery including dependency sources.
 
@@ -272,6 +283,7 @@ def discover_primitives_with_dependencies(
     Args:
         base_dir (str): Base directory to search in. Defaults to current directory.
         exclude_patterns (Optional[List[str]]): Glob patterns for paths to exclude.
+        notices: Names each dependency whose instructions are partly unread.
 
     Returns:
         PrimitiveCollection: Collection of discovered and parsed primitives with source tracking.
@@ -296,7 +308,7 @@ def discover_primitives_with_dependencies(
     # Phase 2: Dependency primitives (lower priority, with conflict detection)
     # Plugins are normalized into standard APM packages during install
     # (apm.yml + .apm/ are synthesized), so scan_dependency_primitives handles them.
-    scan_dependency_primitives(base_dir, collection, inventory=inventory)
+    scan_dependency_primitives(base_dir, collection, inventory=inventory, notices=notices)
 
     return collection
 
@@ -367,12 +379,14 @@ def scan_dependency_primitives(
     base_dir: str,
     collection: PrimitiveCollection,
     inventory: CompileInventory | None = None,
+    notices: UnreadNotices | None = None,
 ) -> None:
     """Scan all dependencies in apm_modules/ with priority handling.
 
     Args:
         base_dir (str): Base directory to search in.
         collection (PrimitiveCollection): Collection to add primitives to.
+        notices: Names each dependency whose instructions are partly unread.
     """
     apm_modules_path = Path(base_dir) / "apm_modules"
     if not apm_modules_path.exists():
@@ -397,6 +411,123 @@ def scan_dependency_primitives(
                 source=f"dependency:{dep_name}",
                 inventory=inventory,
             )
+            if notices is not None:
+                notices.name(dep_path, dep_name)
+
+
+def unread_instructions(package: Path) -> dict[str, int]:
+    """Count the instruction files of *package* that dependency discovery does not read.
+
+    Maps ``.apm/instructions`` and ``.github/instructions`` to the number of files
+    below them that no dependency pattern matches: those in sub-folders (#7574).
+    Lists these folders only and opens no file. A link (a symbolic link or a Windows
+    junction) is neither followed nor counted, wherever it points.
+    """
+    unread: dict[str, int] = {}
+    for base, patterns in (
+        (".apm", DEPENDENCY_PRIMITIVE_PATTERNS),
+        (".github", DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS),
+    ):
+        read = patterns["instruction"]
+        folder = package / base / "instructions"
+        try:
+            if not folder.is_dir() or has_symlink_component(package, folder):
+                continue
+            with os.scandir(folder) as children:
+                if not any(child.is_dir() for child in children):
+                    continue  # flat: do not load the compile package for an install
+            from ..compilation.inventory import CompileInventory
+
+            inventory = CompileInventory.collect(folder, skip_links=True)
+        except (OSError, ValueError) as exc:  # a notice never fails the command
+            logger.debug("Not listing %s: %s", folder, exc)
+            continue
+        count = sum(
+            1
+            for path in inventory.files_within(inventory.root)
+            if fnmatch.fnmatch(path.name, "*.instructions.md")
+            and not path.is_symlink()
+            and not _matches_any_pattern(
+                f"instructions/{relative_to(path, inventory.root).as_posix()}", read
+            )
+        )
+        if count:
+            unread[f"{base}/instructions"] = count
+    return unread
+
+
+def unread_instruction_notice(package: Path, name: str) -> str | None:
+    """The one line ``apm install`` and ``apm compile`` print for dependency *name*, or None.
+
+    Project scope only: ``apm compile -g`` reads a package's sub-folders
+    (``compilation/user_root_context.py``), so the line would be untrue there.
+    """
+    unread = unread_instructions(package)
+    if not unread:
+        return None
+    return (
+        f"{printable_ascii_text(name)}: {sum(unread.values())} instruction file(s) in "
+        f"sub-folders of {' and '.join(unread)} were skipped; "
+        "dependency instructions are read from a flat layout"
+    )
+
+
+class UnreadNotices:
+    """One compile run's :func:`unread_instruction_notice` lines, each dependency's once.
+
+    The team and the personal compile of a run share one, so a dependency both read is
+    named once. Keyed by dependency, since two names can print alike in ASCII. Every
+    run, each watch rebuild included, makes its own.
+    """
+
+    def __init__(self, logger=None, warnings: list[str] | None = None) -> None:
+        """Lines go to *logger*, or without one to *warnings*, which the caller reports."""
+        self._logger = logger
+        self._warnings = [] if warnings is None else warnings
+        self._seen: set[str] = set()
+
+    def name(self, package: Path, name: str) -> None:
+        """Print dependency *name*'s line, if it has one and this run has not looked yet."""
+        if name in self._seen:
+            return
+        self._seen.add(name)
+        if line := unread_instruction_notice(package, name):
+            if self._logger is None:
+                self._warnings.append(line)
+            else:
+                self._logger.warning(line)
+
+    def name_all(self, root: Path) -> None:
+        """The same for every dependency of *root*, for a run whose own compile prints none:
+        a personal dry run renders nothing, and ``--check`` compiles without output.
+        Reads only; never fails the command."""
+        try:
+            names = get_dependency_declaration_order(str(root))
+        except (OSError, ValueError) as exc:
+            logger.debug("Not looking for unread instructions: %s", exc)
+            return
+        for name in names:
+            self.name(root.joinpath("apm_modules", *name.split("/")), name)
+
+
+def unread_instruction_notices(
+    root: Path, package: APMPackage | None, lock: LockFile | None
+) -> list[str]:
+    """Install's lines: one per affected dependency, in the order compile reads them.
+
+    *package* and *lock* are the manifest and lockfile the install already holds, so
+    neither is read again. Only packages they name count: a directory a removed
+    dependency left in *root*'s ``apm_modules`` is not reported.
+    """
+    modules = root / "apm_modules"
+    try:
+        ensure_path_within(modules, root)
+        names = _declaration_order(package, lock, modules)
+    except (OSError, ValueError) as exc:  # a notice never fails the command
+        logger.debug("Not looking for unread instructions: %s", exc)
+        return []
+    lines = (unread_instruction_notice(modules.joinpath(*n.split("/")), n) for n in names)
+    return [line for line in lines if line is not None]
 
 
 def get_dependency_declaration_order(
@@ -427,9 +558,20 @@ def get_dependency_declaration_order(
     ensure_path_within(modules_root, installed_root)
     apm_yml_path = manifest_file(project_root)
     ensure_path_within(apm_yml_path, project_root)
-    dependency_names: list[str] = []
+    package = None
     if apm_yml_path.exists() or apm_yml_path.is_symlink():
         package = APMPackage.from_apm_yml(apm_yml_path)
+    lockfile_path = resolve_lockfile_path_for_read(installed_root, read_only=True)
+    ensure_path_within(lockfile_path, installed_root)
+    return _declaration_order(package, LockFile.read(lockfile_path), modules_root)
+
+
+def _declaration_order(
+    package: APMPackage | None, lock: LockFile | None, modules_root: Path
+) -> list[str]:
+    """:func:`get_dependency_declaration_order` for a manifest and lockfile already read."""
+    dependency_names: list[str] = []
+    if package is not None:
         for dep in package.get_apm_dependencies():
             # Marketplace references acquire their source coordinates at install;
             # their resolved roots come from the lockfile below.
@@ -438,9 +580,6 @@ def get_dependency_declaration_order(
                     portable_relpath(dep.get_install_path(modules_root), modules_root)
                 )
 
-    lockfile_path = resolve_lockfile_path_for_read(installed_root, read_only=True)
-    ensure_path_within(lockfile_path, installed_root)
-    lock = LockFile.read(lockfile_path)
     if lock is not None:
         dependency_names.extend(lock.get_installed_paths(modules_root))
         # Local bundles stage primitives without adding a manifest dependency.

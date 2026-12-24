@@ -47,6 +47,7 @@ from ...core.target_detection import (
 from ...deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ...install.locking import lifecycle_operation, serialized_lifecycle_unless
 from ...primitives.discovery import (
+    UnreadNotices,
     clear_discovery_cache,
     describe_parse_failures,
     discover_primitives,
@@ -1207,6 +1208,7 @@ def _compile_personal_instructions(
     logger: CommandLogger | None = None,
     single_agents: bool = False,
     personal_before_scripts: tuple[str, ...] | None = None,
+    notices: UnreadNotices | None = None,
 ) -> None:
     """The team's instructions for your personal harnesses, after the team compile (#6672).
 
@@ -1234,6 +1236,8 @@ def _compile_personal_instructions(
     harnesses = personal_before_scripts
     if harnesses is None:
         harnesses = personal_harnesses(root, target, single_agents)
+    withheld = withheld_personal(logger)
+    harnesses = tuple(name for name in harnesses if name not in withheld)
     compile_personal_instructions(
         root,
         target,
@@ -1245,8 +1249,8 @@ def _compile_personal_instructions(
         exclude=config.exclude or (),
         resolve_links=config.resolve_links and not no_links,
         with_constitution=with_constitution,
-        withheld=withheld_personal(logger),
         harnesses=harnesses,
+        notices=notices,
     )
 
 
@@ -1299,6 +1303,7 @@ def _run_compilation(
     source_root: Path | None = None,
     *,
     run_scripts: bool = False,
+    notices: UnreadNotices | None = None,
 ) -> None:
     """Main compilation flow: target resolution, config, compile, and output.
 
@@ -1426,7 +1431,7 @@ def _run_compilation(
     clear_discovery_cache()
     perf_stats.reset()
     compiler = AgentsCompiler(".", source_dir=str(_src))
-    result = compiler.compile(config, logger=logger)
+    result = compiler.compile(config, logger=logger, notices=notices)
     compile_has_critical = result.has_critical_security
 
     if result.success:
@@ -2019,6 +2024,7 @@ def compile(  # noqa: PLR0913 -- Click handler
             personal_before_scripts = _split_before_scripts(
                 target, source_root, logger, single_agents
             )
+            notices = UnreadNotices(logger)  # one line per dependency, whoever reads it first
             if not personal_only:
                 _run_compilation(
                     logger,
@@ -2035,6 +2041,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                     no_dedup,
                     source_root=source_root,
                     run_scripts=run_scripts,
+                    notices=notices,
                 )
             prepare = None
             if personal_only and run_scripts:
@@ -2058,6 +2065,7 @@ def compile(  # noqa: PLR0913 -- Click handler
                 logger=logger,
                 single_agents=single_agents,
                 personal_before_scripts=personal_before_scripts,
+                notices=notices,
             )
 
     except ImportError as e:
