@@ -13,7 +13,8 @@ A row is YAML::
 Promise ids must resolve in ``tests/quality/promise-catalog.json``. Package
 names in a command line are replaced by their ``PackageRef.spec``. A
 step is a command line, ``{run: <line>, exit: <code>}`` to pin its exit code,
-or ``{pair: [<audit line>, <install --frozen line>]}`` for the I3 probe.
+or ``{pair: [<audit line>, <install --frozen line>]}`` for the I3 probe, or
+``{absent: [<project path>, ...]}``, a precondition that runs no command.
 Every step runs ``check_cross_cutting``; every exit code must fall in the
 model's ``expected_exit`` unless the step pins it; ``then`` compares the
 final world with ``expected_deployed`` and ``announce`` must appear in the
@@ -177,6 +178,9 @@ class RowReplay:
             audit_line, frozen_line = step["pair"]
             audit = self._run(audit_line, read_only=True)
             self.last_pair = (audit, self._run(frozen_line, paired={"audit": audit.returncode}))
+        elif isinstance(step, Mapping) and "absent" in step:
+            present = sorted(p for p in step["absent"] if (self.world.project / p).exists())
+            assert not present, f"precondition: {present} exist before the next step"
         elif isinstance(step, Mapping):
             self._run(step["run"], pinned_exit=step.get("exit"))
         else:
