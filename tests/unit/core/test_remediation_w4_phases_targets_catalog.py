@@ -115,6 +115,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "(#7261)",
     "local-bundle-uninstall-slot-from": "printed command run as printed by "
     "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py (#7261)",
+    "local-bundle-uninstall-slot-move": "printed steps followed as printed by "
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py (#7277)",
 }
 
 

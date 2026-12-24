@@ -16,6 +16,7 @@ root's local state instead (``.apm-local/``, never committed).
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -238,12 +239,24 @@ def unkept_source_warning(slug: str, *, user_scope: bool) -> str:
     )
 
 
-def forget_bundle_source(state_root: Path, slug: str) -> None:
-    """Forget *slug*'s kept source for an uninstall; raises when it cannot, the
-    folder's ignore rules included, so the uninstall stops before removing anything."""
+def forget_bundle_source(state_root: Path, slug: str) -> dict | None:
+    """Forget *slug*'s kept source for an uninstall and return it; raises when it cannot,
+    the folder's ignore rules included, so the uninstall stops before removing anything."""
     bundles = _read_sources(state_root)
-    if bundles.pop(slug, None) is not None and not _write_sources(state_root, bundles):
+    entry = bundles.pop(slug, None)
+    if entry is not None and not _write_sources(state_root, bundles):
         raise ValueError(f"{_sources_path(state_root).parent.name}/.gitignore holds other rules")
+    return entry
+
+
+def restore_bundle_sources(state_root: Path, entries: dict[str, dict]) -> None:
+    """Keep again the sources an uninstall forgot before a later step failed (#7277), so
+    the same command by path still finds those bundles. Never raises: the name step works."""
+    if not entries:
+        return
+    bundles = _read_sources(state_root)
+    with contextlib.suppress(OSError, ValueError):
+        _write_sources(state_root, {**bundles, **entries})
 
 
 def _write_sources(state_root: Path, bundles: dict[str, dict]) -> bool:

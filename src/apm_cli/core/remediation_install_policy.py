@@ -607,6 +607,13 @@ LOCAL_BUNDLE_UNINSTALL_SLOT = _entry(
     "apm uninstall {name}",
     "uninstall the bundle installed as '{name}' instead",
 )
+# The name step when ./<name> or a manifest entry would take the name instead (#7277).
+LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE = _entry(
+    "local-bundle-uninstall-slot-move",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' instead",
+    before="rename or move ./{name}",
+)
 # The same step when the slot's source is known but no longer on disk: it names the
 # bundle the step removes.
 LOCAL_BUNDLE_UNINSTALL_SLOT_FROM = _entry(

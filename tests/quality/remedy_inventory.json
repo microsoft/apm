@@ -2344,16 +2344,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_finish_records | apm uninstall",
-      "command": "apm uninstall",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_finish_records | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_replaced_slot | apm uninstall {name}",
       "command": "apm uninstall {name}",
       "placeholders": [
@@ -2361,7 +2351,8 @@
       ],
       "catalog": [
         "local-bundle-uninstall-slot",
-        "local-bundle-uninstall-slot-from"
+        "local-bundle-uninstall-slot-from",
+        "local-bundle-uninstall-slot-move"
       ],
       "step": "J11:19",
       "outcome": "over a record with no source, the printed apm uninstall nb-inst removes the installed bundle's hooks: .github/hooks/nb-inst-hooks.json is gone"
@@ -2387,6 +2378,16 @@
       "catalog": [
         "uninstall-hook-entry-unproven"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_uninstall_command | apm uninstall",
+      "command": "apm uninstall",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_uninstall_command | apm uninstall -g",
+      "command": "apm uninstall -g",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::select_local_bundles | apm uninstall -g <bundle>",

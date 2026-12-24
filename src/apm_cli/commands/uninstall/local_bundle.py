@@ -36,6 +36,8 @@ class _BundleScope:
     targets: Any
     lock_dir: Path
     apm_package: Any
+    # apm.yml's dependencies as uninstall selects them, before any bundle (#7277).
+    declared: tuple = ()
 
 
 def _bundle_identity(path: Path) -> tuple[str, str] | None:
@@ -232,6 +234,7 @@ def _refuse_replaced_slot(
         LOCAL_BUNDLE_UNINSTALL_REPLACING,
         LOCAL_BUNDLE_UNINSTALL_SLOT,
         LOCAL_BUNDLE_UNINSTALL_SLOT_FROM,
+        LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE,
     )
     from ...core.scope import is_user_scope
     from ...install.local_bundle_handler import bundle_source
@@ -256,6 +259,8 @@ def _refuse_replaced_slot(
             else _slot_remedy(
                 LOCAL_BUNDLE_UNINSTALL_SLOT_FROM, user, name=slug, source=record.source.resolved
             )
+            if _name_selects_slot(slug, bundle_scope)
+            else _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, user, name=slug)
         )
     else:
         keys = {k for k in identities.get(slug, ()) if k}
@@ -268,7 +273,10 @@ def _refuse_replaced_slot(
             else f"cannot be matched to local bundle '{slug}': its install recorded neither "
             "its source nor its content"
         )
-        remedy = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT, user, name=slug)
+        entry = LOCAL_BUNDLE_UNINSTALL_SLOT
+        if not _name_selects_slot(slug, bundle_scope):
+            entry = LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE
+        remedy = _slot_remedy(entry, user, name=slug)
     logger.error(f"'{package}' {why}; no changes were made. {remedy.sentence()}")
     sys.exit(1)
 
@@ -303,9 +311,21 @@ def _replacing_path(
     if not selects:
         return None
     for path in (source.typed, source.resolved):
-        if bundle_source(path) == source.resolved:
+        if bundle_source(path) == source.resolved and not _declared(path, bundle_scope):
             return f"./{path}" if path.startswith("-") else path
     return None
+
+
+def _declared(package: str, bundle_scope: _BundleScope) -> bool:
+    """Whether uninstall would select an apm.yml entry for *package* before any bundle."""
+    status = select_manifest_dependency(package, list(bundle_scope.declared), None).status
+    return status is not DependencySelectionStatus.NOT_FOUND
+
+
+def _name_selects_slot(slug: str, bundle_scope: _BundleScope) -> bool:
+    """Whether ``apm uninstall <slug>`` selects that installed slot (#7277): a path of
+    that name in this directory, or a manifest entry, is selected before the name."""
+    return not os.path.lexists(slug) and not _declared(slug, bundle_scope)
 
 
 def _slot_remedy(entry: Any, user_scope: bool, **values: str):
@@ -369,6 +389,7 @@ def select_local_bundles(
             logger.error(f"Local bundle hooks could not be located: {bundle_scope}")
             sys.exit(1)
         return [], None
+    bundle_scope = replace(bundle_scope, declared=tuple(current_deps))
     # A target whose root -g cannot search has unreadable hook records: it is left out of
     # the lookup only, and a bundle refuses, naming it. Files behind a hooks folder that
     # cannot be searched, under a readable root, are the link preflight's (#7279, #7326).
@@ -630,6 +651,11 @@ _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
 _SOURCES_RECORD = ".apm-local/local-bundle-sources.json"
 
 
+def _uninstall_command(user_scope: bool) -> str:
+    """The uninstall command a retry step names, in the ``-g`` form at user scope."""
+    return "apm uninstall -g" if user_scope else "apm uninstall"
+
+
 def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any) -> bool:
     """Drop the hooks entry of each bundle whose hooks are gone; ``True`` when one failed.
 
@@ -638,7 +664,7 @@ def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any
     from ...core.scope import is_user_scope
     from ...install.local_bundle_pending import drop_bundle_exec_type
 
-    command = "apm uninstall -g" if is_user_scope(scope) else "apm uninstall"
+    command = _uninstall_command(is_user_scope(scope))
     failed = False
     for slug in slugs:
         try:
@@ -1438,6 +1464,7 @@ def uninstall_local_bundles(
     from ...install.local_bundle_pending import (
         forget_bundle_source,
         mark_bundle_retiring,
+        restore_bundle_sources,
         retiring_bundle_slugs,
     )
 
@@ -1489,24 +1516,32 @@ def uninstall_local_bundles(
     # Read first: the hook records that name a bundle's package id leave with its hooks.
     mcp_owners = _mcp_owner_tokens(slugs, bundle_scope)
     # A keyless bundle's kept source goes before its hooks: a failed update removes
-    # nothing, and the retry is the same command.
+    # nothing, and the retry is the same command. A later failure keeps it again (#7277).
+    command = _uninstall_command(is_user_scope(scope))
+    retry = "then run the same command again"
+    if all(_name_selects_slot(slug, bundle_scope) for slug in slugs):
+        retry = f"then run '{command} {' '.join(slugs)}' again"
+    forgotten: dict[str, dict] = {}
     try:
         for slug in slugs:
-            forget_bundle_source(root, slug)
+            if (entry := forget_bundle_source(root, slug)) is not None:
+                forgotten[slug] = entry
     except (OSError, ValueError) as exc:
+        restore_bundle_sources(root, forgotten)
         shown = _shown_state_path(root / _SOURCES_RECORD, bundle_scope, is_user_scope(scope))
         logger.error(
             f"Local bundle hooks were not removed: {shown} could not be updated ({exc}). "
-            "Fix that, then retry."
+            f"Fix that, {retry}."
         )
         sys.exit(1)
     try:
         for slug in slugs:
             mark_bundle_retiring(lock_dir, slug, "hooks")
     except (OSError, ValueError) as exc:
+        restore_bundle_sources(root, forgotten)
         logger.error(
             f"Local bundle hooks were not removed: {_PENDING_RECORD} could not be updated "
-            f"({exc}); no hooks were removed. Fix access to that file, then retry."
+            f"({exc}); no hooks were removed. Fix access to that file, {retry}."
         )
         sys.exit(1)
     unconfirmed: dict[str, tuple[str, ...]] = {}
@@ -1534,6 +1569,7 @@ def uninstall_local_bundles(
     failed = [slug for slug in slugs if slug in left]
     for slug in failed:
         _report_kept_hooks(logger, slug, ", ".join(left[slug]) or "merged hook configuration")
+    restore_bundle_sources(root, {slug: forgotten[slug] for slug in failed if slug in forgotten})
     if failed or record_failed:
         sys.exit(1)
     for slug in slugs:

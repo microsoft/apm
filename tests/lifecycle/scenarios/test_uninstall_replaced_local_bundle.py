@@ -697,7 +697,8 @@ def test_a_kept_source_that_cannot_be_dropped_stops_the_uninstall_and_the_retry_
     assert failed.returncode == 1, said
     assert (
         f"Local bundle hooks were not removed: {shown} could not be updated" in said
-        and "Fix that, then retry." in said
+        and f"Fix that, then run '{'apm uninstall -g' if scope == 'user' else 'apm uninstall'} {_SLOT}' again."
+        in said
     ), said
     assert _REMOVED not in said, said
     assert _state(world) == before, said
@@ -905,3 +906,94 @@ def test_a_user_settings_file_keeps_its_own_keys_when_a_hook_only_bundle_uninsta
     kept = json.loads(settings.read_text(encoding="utf-8"))
     assert kept.get("theme") == "dark", removed_said
     assert "echo a" not in settings.read_text(encoding="utf-8"), removed_said
+
+
+def _follow(world, said: str):
+    """Do what the refusal says, as printed: move a folder it names aside first, then
+    run its one 'apm uninstall ...' step."""
+    if "Rename or move ./" in said:
+        folder = said.split("Rename or move ./", 1)[1].split(",", 1)[0]
+        shutil.move(str(world.project / folder), str(world.root / f"moved-{folder}"))
+    return _run(world, *shlex.split(_printed_step(said))[1:])
+
+
+@pytest.mark.parametrize("gate", ["keyed", "keyless"])
+def test_the_printed_step_never_removes_a_bundle_a_same_named_folder_holds(lifecycle_world, gate):
+    """B replaced A and B's source is gone, so the refusal for A names the slot. A folder
+    ./nb-inst holds bundle C, installed as 'cc': a bare 'apm uninstall nb-inst' would
+    select that path, not the name. Doing what the refusal says removes B, never C."""
+    world = lifecycle_world
+    typed_a, typed_b = _replaced(world, gate)
+    shutil.rmtree(os.path.realpath(world.project / typed_b))
+    c = _twin(world, "c")
+    shutil.copytree(c, world.project / _SLOT)
+    if gate == "keyed":
+        _approve(world, world.project / _SLOT)
+    installed, said = _run(world, "install", f"./{_SLOT}", "--as", "cc")
+    assert installed.returncode == 0, said
+    kept = _slot_files(world.project, "cc")
+    assert kept and _slot_files(world.project, _SLOT), said
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a)
+
+    assert refused.returncode == 1, said
+    assert _state(world) == before
+    done, done_said = _follow(world, said)
+    assert _slot_files(world.project, "cc") == kept, done_said
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    assert not _slot_files(world.project, _SLOT), done_said
+
+
+def test_the_printed_step_never_names_a_declared_dependency(lifecycle_world):
+    """B's source path is also declared in apm.yml: 'apm uninstall <that path>' would
+    select the manifest entry, not the bundle. The refusal for A prints a step that
+    removes B and leaves the declared dependency in apm.yml."""
+    world = lifecycle_world
+    typed_a, typed_b = _replaced(world, "keyed")
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": [typed_b]}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    declared = manifest.read_bytes()
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a)
+
+    assert refused.returncode == 1, said
+    assert _state(world) == before
+    done, done_said = _follow(world, said)
+    assert manifest.read_bytes() == declared, done_said
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    assert not _slot_files(world.project, _SLOT), done_said
+
+
+# The slot's hook files under .github/hooks cannot be removed; every other file can.
+_HOOK_REMOVAL_FAULT = _SOURCES_WRITE_FAULT.replace(
+    "return str(name).endswith('local-bundle-sources.json')",
+    "return '/hooks/' + 'nb-inst' in str(name).replace(os.sep, '/')",
+)
+assert _HOOK_REMOVAL_FAULT != _SOURCES_WRITE_FAULT
+
+
+def test_a_failed_hook_removal_keeps_the_source_so_the_path_retry_finishes(lifecycle_world):
+    """A keyless bundle's uninstall drops its kept source, then cannot remove its hook
+    file. It exits 1 and keeps that source, so once the fault is gone the same command
+    by path finds the bundle and removes its hooks."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    _consumer(world, "keyless", a)
+    typed_a = _typed(world, a)
+    installed, said = _run(world, "install", typed_a)
+    assert installed.returncode == 0, said
+    assert _slot_files(world.project, _SLOT), said
+
+    failed, said = _run(world, "uninstall", typed_a, preload=_HOOK_REMOVAL_FAULT, fault=True)
+
+    assert failed.returncode == 1, said
+    sources = json.loads((world.project / _SOURCES).read_text(encoding="utf-8"))["bundles"]
+    assert _SLOT in sources, said
+    retried, retried_said = _run(world, "uninstall", typed_a)
+    assert retried.returncode == 0 and _REMOVED in retried_said, retried_said
+    assert not _slot_files(world.project, _SLOT), retried_said
+    _assert_lock_matches_disk(world)
