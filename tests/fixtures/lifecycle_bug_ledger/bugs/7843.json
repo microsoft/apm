@@ -1,6 +1,6 @@
 {
   "issue": 7843,
-  "pr": 0,
+  "pr": 7867,
   "fixed_in": "Unreleased",
   "summary": "Install wrote a second copy of a plain-command hook when the merged config already held an identical entry APM could not prove it wrote (apm-hooks.json missing or unreadable, a clone without it, or an entry the user wrote), so the hook ran twice. Install now leaves the one entry, unowned and named; audit counts it as the hook; uninstall names it as kept. An unreadable apm-hooks.json refuses the install on every target, as it did on Cursor.",
   "failure_modes": [
