@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 # The unmanaged-files gate lives in its sibling; re-exported for existing callers.
+from .gated_primitives import GATED_PRIMITIVES, gated_primitives
 from .unmanaged_files_gate import (
     judges_unmanaged_files,
     refuse_unmanaged_files,
@@ -730,21 +731,6 @@ def _refuse_native_mcp_collisions(
 
 # (package_info, its PackageDeploymentPlan, the managed files it integrates with)
 PlannedPackage = tuple[Any, Any, "set[str] | None"]
-# The file primitives whose managed files OverwriteGate guards (#4360).
-_GATED_PRIMITIVES = ("prompts", "agents", "commands", "instructions")
-# Targets that split one package's hooks into a file per event: an edit to one
-# file must hold back the others, so their hook files are planned too (#7743).
-_PER_EVENT_HOOK_TARGETS = frozenset({"kiro"})
-# Targets whose primitives deploy outside files (the Copilot App's SQLite
-# workflows): no OverwriteGate applies and planning them would write.
-_UNGATED_TARGETS = frozenset({"copilot-app"})
-
-
-def _gated_primitives(target: Any) -> tuple[str, ...]:
-    """The primitives whose files *target*'s plan may refuse."""
-    if getattr(target, "name", None) in _PER_EVENT_HOOK_TARGETS:
-        return (*_GATED_PRIMITIVES, "hooks")
-    return _GATED_PRIMITIVES
 
 
 def _refuse_unproven_overwrites(ctx: InstallContext, write_plan: Sequence[PlannedPackage]) -> None:
@@ -809,7 +795,7 @@ def _gated_dest_dirs_empty(ctx: InstallContext, write_plan: Sequence[PlannedPack
     base = str(ctx.project_root)
     dirs: set[str] = set()
     for target in targets.values():
-        if getattr(target, "name", None) in _UNGATED_TARGETS:
+        if not gated_primitives(target):
             continue
         root_dir = getattr(target, "root_dir", None)
         primitives = getattr(target, "primitives", None)
@@ -820,7 +806,7 @@ def _gated_dest_dirs_empty(ctx: InstallContext, write_plan: Sequence[PlannedPack
             or getattr(target, "managed_deploy_root", None) is not None
         ):
             return False
-        for primitive in _gated_primitives(target):
+        for primitive in gated_primitives(target):
             mapping = primitives.get(primitive)
             if mapping is None:
                 continue
@@ -866,15 +852,15 @@ def _planned_keeps(
     targets = [t for t in plan.target_selection.targets if t in plan.projection_targets]
     table = get_dispatch_table()
     kept: list[tuple[str, Path, str | None]] = []
-    for primitive in (*_GATED_PRIMITIVES, "hooks"):
+    for primitive in (*GATED_PRIMITIVES, "hooks"):
         integrator = ctx.integrators.get(primitive.removesuffix("s"))
         if integrator is None or (primitive == "hooks" and not plan.approvals[0]):
             continue
         scoped = {"user_scope": is_user_scope(ctx.scope)} if primitive == "hooks" else {}
         for target in targets:
-            if target.primitives.get(primitive) is None or target.name in _UNGATED_TARGETS:
+            if target.primitives.get(primitive) is None:
                 continue
-            if primitive not in _gated_primitives(target):
+            if primitive not in gated_primitives(target):
                 continue
             planned: list[tuple[Path, str | None]] = []
             integrator._overwrite_plan = planned
