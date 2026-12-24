@@ -7021,15 +7021,6 @@ def test_a_personal_write_leaves_a_render_the_team_still_claims_byte_for_byte(
     assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
 
 
-# #7911 (#7697's class on the personal path): a personal skill folder kept because the
-# developer edited one file loses the unedited files its package still ships.
-_PERSONAL_SIBLING_RETIRED = KnownFailure(
-    "#7911",
-    "a reinstall removes an unedited file of a personal skill kept for an edit",
-    r"an unedited shipped personal file was removed",
-)
-
-
 def _personal_review_with_a_guide(world: TeamWorld, *extra: str) -> tuple[Dev, Dev, str]:
     """The team's review skill ships SKILL.md, guide.md and *extra*; Bob's personal cursor
     copy holds them all. Returns Ana, Bob and the personal SKILL.md path."""
@@ -7045,7 +7036,6 @@ def _personal_review_with_a_guide(world: TeamWorld, *extra: str) -> tuple[Dev, D
     return ana, bob, rel
 
 
-@_PERSONAL_SIBLING_RETIRED.mark()
 def test_a_personal_skill_folder_kept_for_an_edit_keeps_its_unedited_shipped_file(
     tmp_path: Path,
 ) -> None:
