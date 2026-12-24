@@ -31,8 +31,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.install.retired_render_sources import _referenced_file_exists, _source_texts
-
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.drift import DriftFinding
@@ -424,6 +422,8 @@ def _earlier_links(
     lexical and physical forms. Nothing is normalized: a ``dir/..`` or ``./`` the
     earlier rule never wrote, or a target through any other symbolic link, is not it.
     """
+    from apm_cli.install.retired_render_sources import _referenced_file_exists, _source_texts
+
     new_parts = _link_target().split(rendered)
     old_parts = _link_target().split(deployed)
     if len(new_parts) != len(old_parts) or new_parts[::2] != old_parts[::2]:
