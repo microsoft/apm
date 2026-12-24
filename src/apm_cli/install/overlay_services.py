@@ -13,14 +13,15 @@ from pathlib import Path
 from apm_cli.install.overlay_state import in_git_checkout
 
 
-def team_service_decision(ctx, decision, package):
+def team_service_decision(ctx, decision, package, *, exact: bool = False):
     """The MCP/LSP target decision without harnesses outside the team set.
 
     A personal harness never gets a server in a shared MCP or LSP file, so a
     tracked one is never edited for one developer; its own per-user MCP scope
     comes with native local files (X5). A decision naming only harnesses
     outside the team falls back to the team set. Read from the manifest, as
-    the service run may not carry the targets phase's context.
+    the service run may not carry the targets phase's context. *exact* is the MCP
+    write's projection: an explicit list of personal harnesses alone gets none (#7278).
     """
     root = getattr(ctx, "project_root", None) or Path.cwd()
     # Outside git there is no overlay: the services keep legacy semantics.
@@ -68,8 +69,8 @@ def team_service_decision(ctx, decision, package):
         # target is this run's personal harness: those fall back to the team (QL 07:20).
         return decision
     kept = [name for name in names if name not in personal]
-    if kept or decision.from_flag:
-        # An explicit list is exact (#7278): its team harnesses get the services, and a
+    if kept or (exact and decision.from_flag):
+        # An explicit MCP list is exact (#7278): its team harnesses get the servers, and a
         # list of personal harnesses alone gets none, never the team's set instead.
         return EffectiveTargetDecision(kept, decision.source)
     if split.mode == "inferred":
@@ -88,19 +89,33 @@ def team_service_decision(ctx, decision, package):
     )
 
 
-def service_preflight_decision(ctx):
+def service_preflight_decision(ctx, *, exact: bool = False):
     """The decision the MCP/LSP preflights judge: the service write's own projection.
 
     Projected once per target decision, so the collision and projected-write
-    preflights reach the destinations the service write uses (#6608 C3d).
+    preflights reach the destinations the service write uses (#6608 C3d). An MCP
+    preflight passes *exact*, as the MCP write projects (#7278).
     """
     decision = ctx.target_decision
     memo = getattr(ctx, "_service_preflight_decision", None)
-    if isinstance(memo, tuple) and memo[0] is decision:
-        return memo[1]
-    projected = team_service_decision(ctx, decision, getattr(ctx, "apm_package", None))
-    ctx._service_preflight_decision = (decision, projected)
-    return projected
+    if not (isinstance(memo, tuple) and memo[0] is decision):
+        memo = (decision, {})
+        ctx._service_preflight_decision = memo
+    if exact not in memo[1]:
+        package = getattr(ctx, "apm_package", None)
+        memo[1][exact] = mcp_service_decision(ctx, decision, package, exact)
+    return memo[1][exact]
+
+
+def mcp_service_decision(ctx, decision, package, exact: bool = True, team=None):
+    """The MCP write's projection: :func:`team_service_decision` with an exact list.
+
+    Only a --target list projects differently; any other decision is the team's,
+    *team* when the caller already projected it.
+    """
+    if exact and decision is not None and decision.from_flag:
+        return team_service_decision(ctx, decision, package, exact=True)
+    return team if team is not None else team_service_decision(ctx, decision, package)
 
 
 def _profile(name: str) -> str:
@@ -205,9 +220,8 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
 def personal_only_projection(decision) -> bool:
     """Whether an explicit --target list lost every harness to the team projection (#7278).
 
-    The list is exact, so its personal harnesses get no MCP or LSP service: the service
-    gates skip instead of refusing the empty set. A stated team harness that cannot run
-    a server still fails its gate.
+    The MCP list is exact, so its personal harnesses get no MCP server: the MCP write
+    keeps the recorded state instead. LSP keeps the team projection.
     """
     return decision is not None and decision.from_flag and decision.value == []
 
@@ -223,12 +237,17 @@ def keep_personal_only_mcp_state(decision, lock_path, logger, recorded) -> bool:
     target_servers, provenance, native_hashes, current_view)`` as the run read them;
     ``target_servers`` is ``None`` when the lock recorded no ownership, which stays
     absent so legacy adoption still applies. A declared server it skips is noted for
-    :func:`personal_services_skipped`.
+    :func:`personal_mcp_skipped`.
     """
     if not personal_only_projection(decision):
         return False
     servers, configs, target_servers, provenance, native_hashes, view = recorded
-    note_personal_service_skip("mcp", bool(getattr(view, "configs", None)))
+    if getattr(view, "configs", None):
+        from apm_cli.core.invocation_memo import invocation_memo
+
+        memo = invocation_memo(_SKIPPED_SERVICES_MEMO)
+        if memo is not None:
+            memo["mcp"] = True
     if servers:
         from apm_cli.integration.mcp_integrator import MCPIntegrator
 
@@ -245,32 +264,19 @@ def keep_personal_only_mcp_state(decision, lock_path, logger, recorded) -> bool:
     return True
 
 
-def note_personal_service_skip(kind: str, skipped: bool) -> None:
-    """Record that this command's personal-only list skipped a *kind* server (#7278).
-
-    The LSP phase notes it before ``judged_service_writes`` filters the rows, so a
-    transitive-only server still earns the one [i] line.
-    """
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    memo = invocation_memo(_SKIPPED_SERVICES_MEMO) if skipped else None
-    if memo is not None:
-        memo[kind] = True
-
-
-def personal_services_skipped() -> bool:
-    """Whether this command's personal-only list skipped a declared MCP or LSP server."""
+def personal_mcp_skipped() -> bool:
+    """Whether this command's personal-only list skipped a declared MCP server."""
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_SKIPPED_SERVICES_MEMO)
-    return bool(memo and (memo.get("mcp") or memo.get("lsp")))
+    return bool(memo and memo.get("mcp"))
 
 
 def name_personal_service_targets(before, after, logger, *, writes: bool) -> None:
-    """Name once the harnesses an explicit list loses to the team projection (#7278).
+    """Name once the harnesses an explicit list loses to the MCP projection (#7278).
 
-    Their MCP and LSP servers are written nowhere; ``apm targets add`` makes them
-    team harnesses, which the next install configures.
+    Their MCP servers are written nowhere; ``apm targets add`` makes them team
+    harnesses, which the next install configures.
     """
     if not writes or logger is None or before is None or after is None or after is before:
         return
@@ -284,7 +290,7 @@ def name_personal_service_targets(before, after, logger, *, writes: bool) -> Non
     names = ", ".join(removed)
     one = len(removed) == 1
     logger.progress(
-        f"MCP and LSP servers go only to the project's targets; {names} "
+        f"MCP servers go only to the project's targets; {names} "
         f"{'is not one of them' if one else 'are not among them'}. To include "
         f"{'it' if one else 'them'}, run 'apm targets add {' '.join(removed)}'."
     )
