@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.service import FrozenDisposition
     from apm_cli.models.results import InstallResult
+    from apm_cli.native_plugins.scopes import NativeRoutes
 
 
 class ServiceCommandContext(Protocol):
@@ -60,7 +61,7 @@ def run_service_integrations(  # noqa: PLR0913
     explicit_target: str | list[str] | None,
     target_decision: EffectiveTargetDecision | None,
     active_package_keys: frozenset[str] | None = None,
-    claude_native_keys: frozenset[str] = frozenset(),
+    claude_native_keys: NativeRoutes | None = None,
     frozen_disposition: FrozenDisposition,
     judge_unmanaged_files: bool = False,
 ) -> ServiceIntegrationResult:
