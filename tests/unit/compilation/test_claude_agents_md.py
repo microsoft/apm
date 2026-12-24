@@ -762,3 +762,45 @@ def test_a_fresh_clone_reads_a_compiled_body_only_as_whole_lines_in_its_scope(
     )
 
     assert (CompiledCoverage(project).carrier(apply_to, body) is not None) is carried
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_fresh_clone_reads_only_the_managed_instruction_section(tmp_path, inside):
+    from apm_cli.compilation.claude_agents_md import CompiledCoverage
+
+    (tmp_path / "apm.yml").write_text(
+        "compilation:\n  agents_md:\n    mode: managed_section\n"
+        "    start_marker: '<!-- begin -->'\n    end_marker: '<!-- end -->'\n",
+        encoding="utf-8",
+    )
+    block = "## Global Instructions\n\nKeep it short.\n"
+    (tmp_path / "AGENTS.md").write_text(
+        "<!-- begin -->\n"
+        + (block if inside else "")
+        + "<!-- end -->\n"
+        + ("" if inside else "\n" + block),
+        encoding="utf-8",
+    )
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    assert (CompiledCoverage(tmp_path).carrier(None, "Keep it short.") is not None) is inside
+
+
+@pytest.mark.parametrize("mode", ["full", "managed_section"])
+def test_shared_carrier_reads_manifest_once(tmp_path, mode):
+    from unittest.mock import patch
+
+    from apm_cli.compilation.claude_agents_md import CompiledCoverage
+
+    (tmp_path / "apm.yml").write_text(
+        f"compilation:\n  agents_md:\n    mode: {mode}\n", encoding="utf-8"
+    )
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        "<!-- apm:start -->\n## Global Instructions\n\nFirst\n\nSecond\n\n<!-- apm:end -->\n",
+        encoding="utf-8",
+    )
+    with patch("builtins.open", wraps=open) as read:
+        coverage = CompiledCoverage(tmp_path)
+        assert coverage.has(None, "First")
+        assert coverage.has(None, "Second")
+    assert sum(call.args[0] == tmp_path / "apm.yml" for call in read.call_args_list) == 1

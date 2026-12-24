@@ -38,6 +38,7 @@ from apm_cli.install.primitive_classification import warn_unrecognized_plugin_sc
 from apm_cli.install.registry_wiring import (
     get_registry_resolver,
     registry_resolution_for_cached_registry_dep,
+    replay_locked_package,
     resolver_last_registry_resolution,
 )
 from apm_cli.install.source_helpers import (
@@ -751,12 +752,9 @@ class FreshDependencySource(DependencySource):
                     and dep_locked_chk.version
                     and not ref_changed
                 ):
-                    package_info = _registry_resolver.download_from_lockfile(
-                        download_ref,
-                        install_path,
-                        resolved_url=dep_locked_chk.resolved_url,
-                        resolved_hash=dep_locked_chk.resolved_hash,
-                        version=dep_locked_chk.version,
+                    _lock = ctx.existing_lockfile
+                    package_info = replay_locked_package(
+                        _registry_resolver, download_ref, install_path, dep_locked_chk, _lock
                     )
                 else:
                     package_info = download_registry_package(

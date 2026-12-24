@@ -1,0 +1,17 @@
+{
+  "issue": 7700,
+  "pr": 7723,
+  "fixed_in": "Unreleased",
+  "summary": "With --legacy-skill-paths, a team Claude install with a detected personal Cursor harness and .agents/skills linked to another folder still failed the whole install (exit 1, nothing deployed, no apm.lock.yaml). The symlinked-root withhold from #7633 checked Cursor's legacy skill folder (.cursor/skills), but the targets phase validates every target root in the default layout, where Cursor deploys skills to .agents/skills, before the legacy layout is applied. The withhold now checks the folders of both layouts in a legacy run, so the personal Cursor is withheld under one [!] line naming .agents/skills and apm targets remove cursor --local, as it is without the flag, and the team install completes.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.unusable_personal_record_never_fails_team_install"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_harness_symlinked_root.py::test_a_personal_harness_behind_a_linked_agents_folder_is_withheld_in_either_layout[legacy-skill-paths]"
+  ],
+  "why_missed": "The #7633 cells linked .claude/skills under the default skill layout only; no cell ran --legacy-skill-paths, where the withhold check and the target-root validation read different layouts, and none linked .agents/skills with a personal harness beside a team that does not deploy there.",
+  "negative_control": "On main 9e2e36cb src/apm_cli/install/harness_overlay.py (checked out from main) the legacy-skill-paths cell fails at 'TEAM-INSTALL-FAILED by a personal harness' (exit 1, Refusing deployment through a symlinked path component: .agents/skills -> ../shared). test_a_personal_harness_behind_a_linked_agents_folder_is_withheld_in_either_layout[default-layout] and test_control_a_regular_agents_folder_deploys_the_personal_cursor_in_its_legacy_folder pass on main and on the fix: without the flag the personal Cursor is already withheld, and without the link --legacy-skill-paths deploys it to .cursor/skills. Every cell runs under an enforced (block) org policy allowing claude and cursor."
+}

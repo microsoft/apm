@@ -69,9 +69,10 @@ Under `targets: []` (the team commits no harness files), a plain
 `apm compile` writes only the team's `AGENTS.md`: harness-neutral team
 content, never a harness's own root file and never your personal file
 (`apm compile --target <harness>` writes that). In a git checkout outside CI,
-compile writes the team's instructions for a personal Claude Code (one
+compile can write the team's instructions for a personal Claude Code (one
 `targets:` does not declare) into an APM-marked section of `CLAUDE.local.md`;
-see [Personal instructions](../targets/#personal-instructions). A hand-written `AGENTS.md` without
+see [Personal instructions](../targets/#personal-instructions) for when it skips
+that file. A hand-written `AGENTS.md` without
 markers is left untouched: compile prints one `[i]` line naming the
 `<!-- apm:start -->` and `<!-- apm:end -->` markers (with
 `compilation.agents_md.mode: managed_section`) that let APM write the team's
@@ -90,6 +91,21 @@ recorded package is no longer allowed and the policy enforces `block`,
 compile writes nothing and exits `1` naming the package; remove or replace it
 in `apm.yml` and run `apm install`. Under `enforcement: warn` it warns and
 compiles. `APM_POLICY_DISABLE=1` skips the check.
+
+Compile also applies the org policy's `compilation.target` rules (`allow` and
+`enforce`) to the targets it compiles for, with the same check and violation
+line as `apm install`. Under `enforcement: block` a refused target makes
+compile write nothing and exit `1`, `--dry-run` included; under `warn` it
+prints one warning and compiles. The check runs again right before each write:
+after `pre-compile` scripts and on every `--watch` rebuild (a refused rebuild
+writes nothing and watching continues). A personal harness the rule refuses gets
+no personal instruction file (`CLAUDE.local.md`) and one warning, as with
+`apm install`. Outside a Git repository compile picks its targets as install
+does: `--target`, then `targets:` in `apm.yml`, then a target saved with
+`apm config set target <name>`, then auto-detection; the policy then judges
+that set. When the policy refuses an auto-detected set, compile names a
+`--target` that passes it (the allowed harnesses it detected, plus any the
+policy enforces), or none when no such set passes.
 
 Discovery and output are bounded to the active Git checkout. Nested Git
 repositories and linked worktrees below it are excluded, including when
@@ -524,6 +540,14 @@ output from an earlier compile) do not count as `applyTo` matches, so
 re-running `apm compile` on unchanged sources gives the same layout.
 Hand-authored context files without the marker still count.
 
+In a git repository, `apm compile` does not place output files in folders
+git ignores (for example a generated `public/` folder); a file git tracks
+still counts inside an ignored folder. If an ignored path's name uses decomposed
+accents, or differs only by case or accents from a tracked path, its files may
+still count, as in 1.0.0. Instructions that git ignores are
+still compiled. Projects whose AGENTS.md was compiled with such folders
+present re-run `apm compile` once.
+
 When a deployed file that `apm.lock.yaml` records links into `apm_modules/` and the
 link target is missing (for example after a fresh clone), compile prints one warning
 naming the file, the missing target and the remedy, `apm install`. The exit code is
@@ -534,7 +558,7 @@ unchanged.
 | Code | Meaning |
 |------|---------|
 | 0 | Compilation succeeded (or `--validate` passed). |
-| 1 | No `apm.yml`, no primitives to compile, validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. Native `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` files are not APM content: with only those, compile reports `No APM content found to compile`. Hand-authored root context files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are never overwritten. |
+| 1 | No `apm.yml`, no primitives to compile (with `--dry-run` too), validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. Native `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` files are not APM content: with only those, compile reports `No APM content found to compile`. Hand-authored root context files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are never overwritten. |
 | 2 | Conflicting flags (e.g. `--all` combined with `--target`, or `--root` combined with `--watch`). |
 
 ## Related

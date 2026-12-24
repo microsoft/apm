@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
-    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.reference import DependencyReference
 
@@ -72,15 +72,49 @@ def local_catalog_selection_reasons(
     return reasons
 
 
+def _only_packed_lockfile_changed(
+    dependency: LockedDependency, source: Path, modules: Path
+) -> bool:
+    """Whether bundle *source* differs from its locked snapshot only in its packed lockfile.
+
+    A repack records a new packing time (#7375). The installed image supplies
+    the locked ``apm.lock.yaml`` bytes; the lock row's hash stays the oracle.
+    """
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+    from apm_cli.install.phases.local_content import compute_local_package_hash
+
+    if not (source.is_dir() and (source / "apm.lock.yaml").is_file()):
+        return False
+    try:
+        # The path route's directory rule: an APM source package is no bundle.
+        if detect_local_bundle(source) is None:
+            return False
+        image = dependency.to_dependency_ref().get_install_path(modules)
+        locked = image / "apm.lock.yaml"
+        if locked.is_symlink() or not locked.is_file():
+            return False
+        observed = compute_local_package_hash(
+            source,
+            framed=dependency.content_hash_framed,
+            overlay={"apm.lock.yaml": read_lockfile_bytes(locked)},
+        )
+    except (OSError, ValueError):
+        return False
+    return dependency.content_hash in (observed, observed.removeprefix("sha256:"))
+
+
 def local_content_reasons(
     apm_package: APMPackage,
     lockfile: LockFile,
     manifest_deps: list[DependencyReference],
+    modules_dir: Path | None = None,
 ) -> list[str]:
     """Name selected local dependencies whose content differs from the lock.
 
     The one local-content verdict that ``install --frozen`` and the ``apm
-    audit --ci`` replay apply (#4447).
+    audit --ci`` replay apply (#4447). *modules_dir* is the installed image
+    (``install --root DIR`` keeps sources in $PWD and the image under DIR).
     """
     from collections import deque
     from dataclasses import replace
@@ -106,6 +140,7 @@ def local_content_reasons(
         return []
     package_root = Path(apm_package.package_path).resolve()
     consumer_root = apm_package.source_path or package_root
+    modules = modules_dir or package_root / "apm_modules"
     rules = build_replacement_index(apm_package.replace_rules or [])
     root_local_dirs = collect_root_local_dirs(manifest_deps, consumer_root)
     parent_index = build_local_parent_index(lockfile)
@@ -150,6 +185,19 @@ def local_content_reasons(
                 observed_hash != expected_hash
                 and observed_hash.removeprefix("sha256:") != expected_hash
             ):
+                from apm_cli.install.bundle_admission import declared_bundle_refusal
+
+                # A bundle that fails its own packed manifest is named as install names it.
+                if refusal := declared_bundle_refusal(selected_source, warn=False):
+                    first, *rest = refusal.splitlines()
+                    reasons.extend((f"  - {first}", *(f"    {line}" for line in rest)))
+                    continue
+                if _only_packed_lockfile_changed(dependency, selected_source, modules):
+                    reasons.append(
+                        f"  - local bundle {declared.local_path!r} was repacked: its packed "
+                        "apm.lock.yaml changed and the rest matches its locked snapshot"
+                    )
+                    continue
                 reasons.append(
                     f"  - local dependency {declared.local_path!r} content differs "
                     "from its locked snapshot"
@@ -159,12 +207,16 @@ def local_content_reasons(
             # local declarations. Do not inspect orphan lock entries or
             # expand local paths declared by untrusted remote packages.
             if manifest_file(source).is_file():
-                package = APMPackage.from_apm_yml(manifest_file(source), source_path=source)
+                from apm_cli.models.validation import agent_plugin_package
+
+                package = agent_plugin_package(source) or APMPackage.from_apm_yml(
+                    manifest_file(source), source_path=source
+                )
                 for child in package.get_apm_dependencies():
                     child = rules.bind(
                         child,
                         consumer_root=consumer_root,
-                        modules_dir=package_root / "apm_modules",
+                        modules_dir=modules,
                         parent=key,
                         is_dev=dependency.is_dev,
                     )

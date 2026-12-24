@@ -310,13 +310,14 @@ class TestContextOptimizer:
         """Test inheritance pollution calculation."""
         optimizer = ContextOptimizer(str(temp_project))
         optimizer._analyze_project_structure()
+        # Placement records each directory's matches before it scores a candidate
+        optimizer._find_matching_directories("**/*.py")
+        root = temp_project.resolve()
 
-        # Test pollution for placing Python instruction at root
-        # This should create pollution for styles directory (no Python files)
-        pollution = optimizer._calculate_inheritance_pollution(temp_project.resolve(), "**/*.py")  # noqa: F841
-        # Note: pollution calculation depends on child directories existing
-        # If styles directory has no Python files, placing Python instruction at root creates pollution
-        # The actual value depends on the implementation details
+        # At root, only styles is polluted: server and tests have Python files
+        assert optimizer._calculate_inheritance_pollution(root, "**/*.py") == 0.5
+        # server has no child directories to pollute
+        assert optimizer._calculate_inheritance_pollution(root / "server", "**/*.py") == 0.0
 
     def test_analyze_context_inheritance(self, temp_project, sample_instructions):
         """Test context inheritance analysis."""

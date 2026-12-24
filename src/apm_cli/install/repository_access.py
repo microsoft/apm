@@ -12,20 +12,24 @@ import shlex
 
 from apm_cli.core.auth_outcome import (
     classify_auth_outcome,
-    is_repository_not_found,
     reports_repository_not_found,
 )
 from apm_cli.core.remediation import SSH_KEY_REMEDY
 from apm_cli.deps.transport_selection import contact_scheme, is_ado_services
 from apm_cli.deps.transport_selection import initial_transport_scheme as _initial_scheme
-from apm_cli.install.errors import AuthenticationError
-from apm_cli.install.validation import _uses_clone_root_probe
+from apm_cli.install.errors import AuthenticationError, SshProbeConnectionError
+from apm_cli.install.validation import _github_repository_over_ssh, _uses_clone_root_probe
 from apm_cli.models.dependency.host_virtual import dependency_repository_owner
 from apm_cli.utils.git_env import redact_git_diagnostic
 from apm_cli.utils.github_host import (
     default_host,
+    is_openssh_auth_refusal,
+    is_ssh_auth_failure_signal,
+    is_ssh_connectivity_failure,
     is_ssh_key_failure_signal,
+    is_ssh_repository_not_found,
     ssh_connection_failure,
+    ssh_failure_names_cause,
 )
 
 
@@ -72,7 +76,9 @@ def probe_failure_reason(
     clone_root_probe = _uses_clone_root_probe(dep_ref, protocol_pref=protocol_pref)
     ado_services = is_ado_services(dep_ref)
     initial_scheme = (
-        contact_scheme(dep_ref, protocol_pref) if ado_services else _initial_scheme(dep_ref)
+        contact_scheme(dep_ref, protocol_pref)
+        if ado_services
+        else _initial_scheme(dep_ref, protocol_pref)
     )
     # A virtual subdirectory with an explicit ref exhausts the four-step probe
     # chain; name it instead of the generic "not accessible". A clone-root
@@ -89,8 +95,10 @@ def probe_failure_reason(
             "credentials have read access"
         )
         return reason if verbose else reason + " (run with --verbose for the full probe log)"
-    ado_repository = ado_services and not dep_ref.is_virtual
-    if (clone_root_probe or ado_repository) and initial_scheme == "ssh":
+    ssh_repository = (ado_services and not dep_ref.is_virtual) or _github_repository_over_ssh(
+        dep_ref, protocol_pref
+    )
+    if (clone_root_probe or ssh_repository) and initial_scheme == "ssh":
         reason = "git ls-remote over SSH failed -- verify that your SSH key has read access to the repository"
         return reason if verbose else reason + " (run with --verbose for the git output)"
     return inaccessible_package_reason(
@@ -129,12 +137,12 @@ def raise_if_managed_auth_failure(
     """
     host = dep_ref.host or "dev.azure.com"
     stderr_text = result.stderr or ""
-    ssh_only = strict and getattr(failed_attempt, "scheme", None) == "ssh"
-    if ssh_only and is_ado_services(dep_ref):
-        if is_repository_not_found(stderr_text):
+    if strict and getattr(failed_attempt, "scheme", None) == "ssh":
+        # Exit 2: SSH worked but no branch matched, a validation miss as on main.
+        if result.returncode == 2 or is_ssh_repository_not_found(stderr_text):
             return
         git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}"
-        if is_ssh_key_failure_signal(stderr_text):
+        if is_ssh_key_failure_signal(stderr_text, strict=True):
             raise AuthenticationError(
                 f"SSH authentication failed for {host}",
                 diagnostic_context=(
@@ -143,10 +151,19 @@ def raise_if_managed_auth_failure(
                 ),
             )
         # Any other strict SSH failure names its cause: no HTTPS step applies (#7307 B5).
-        raise AuthenticationError(
-            ssh_connection_failure(host, stderr_text),
-            diagnostic_context=f"    No HTTPS request was made.\n{git_output}",
-        )
+        if ssh_failure_names_cause(host, dep_ref.host_type):
+            from apm_cli.deps.host_backends import ssh_attempt_port  # lazy: import budget
+
+            headline = ssh_connection_failure(
+                host, stderr_text, ssh_attempt_port(dep_ref, failed_attempt)
+            )
+            if not is_ado_services(dep_ref) and is_ssh_connectivity_failure(stderr_text):
+                # No connection: this package alone is rejected, as before #7448.
+                raise SshProbeConnectionError(f"{headline}; this SSH probe made no HTTPS request")
+            raise AuthenticationError(
+                headline,
+                diagnostic_context=f"    This SSH probe made no HTTPS request.\n{git_output}",
+            )
     outcome = classify_auth_outcome(
         host_info=auth_resolver.classify_host(
             host,
@@ -171,24 +188,40 @@ def raise_if_managed_auth_failure(
         )
 
 
-def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: str):
-    """The error an update preflight raises for an SSH auth failure.
+def preflight_reports_ssh_failure(dep_ref, stderr_text: str) -> bool:
+    """Whether an ``--update`` preflight SSH failure is reported there, not deferred.
 
-    Azure DevOps Services gets the one converging key remedy, or, for any other
-    cause, the one cause headline (#7307 B5); other hosts keep their current wording.
+    Azure DevOps Services reports any SSH auth or host-key failure (#7307 B5).
+    Every other host reports only a refused key or exhausted authentication
+    (``Permission denied (publickey,password)`` included); an unknown or changed
+    host key, a refused connection or a timeout is left to the download phase,
+    which names its cause (#7454).
     """
+    if is_ado_services(dep_ref):
+        return is_ssh_auth_failure_signal(stderr_text)
+    return is_ssh_key_failure_signal(stderr_text) or is_openssh_auth_refusal(stderr_text)
+
+
+def preflight_ssh_failure(dep_ref, host: str, host_display: str, stderr_text: str):
+    """The error an update preflight raises for an SSH auth failure on every host:
+    the one converging key remedy for a key failure, else the one cause headline
+    (#7307 B5, #7448)."""
     git_output = f"    git output: {redact_git_diagnostic(stderr_text.strip())}\n\n"
     unchanged = (
         "    No files were modified.\n    apm.yml, apm.lock.yaml, and apm_modules/ are unchanged."
     )
-    if is_ado_services(dep_ref) and not is_ssh_key_failure_signal(stderr_text):
+    key_failure = is_ssh_key_failure_signal(stderr_text, strict=True)
+    if not key_failure and ssh_failure_names_cause(host, dep_ref.host_type):
+        from apm_cli.deps.host_backends import ssh_attempt_port  # lazy: import budget
+
         return AuthenticationError(
-            ssh_connection_failure(host, stderr_text),
-            diagnostic_context=f"    No HTTPS request was made.\n\n{git_output}{unchanged}",
+            ssh_connection_failure(host, stderr_text, ssh_attempt_port(dep_ref)),
+            # An --update may probe an HTTPS sibling first: the claim is this probe's.
+            diagnostic_context=f"    This SSH probe made no HTTPS request.\n\n{git_output}{unchanged}",
         )
     step = (
         f"    {SSH_KEY_REMEDY}\n"
-        if is_ado_services(dep_ref)
+        if key_failure
         else (
             "    Ensure your SSH key is loaded in ssh-agent (ssh-add -l) and that the\n"
             "    public key is authorised on the server.\n"

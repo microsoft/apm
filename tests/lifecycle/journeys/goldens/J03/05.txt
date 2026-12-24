@@ -2,6 +2,8 @@
 $ apm audit --ci
 [exit 1]
 --- stdout
+[i] audit: not run -- checks after the first failure: the audit stopped after content-integrity failed; run with --no-fail-fast to run them
+
                                                                                                    [>] APM Policy Compliance
 +-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 | Status   | Check                      | Message                                                                                                                                                                             |

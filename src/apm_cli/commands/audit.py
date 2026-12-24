@@ -614,9 +614,10 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
         raise refusal_exit(error) from error
     import json as _json
 
-    from ..policy.models import CheckResult, CIAuditResult
+    from ..policy.models import CheckResult, CIAuditResult, NotRun
 
     ci_result = CIAuditResult(
+        not_run=[NotRun.stop("lockfile-fields-certifiable", needs_lockfile=True)],
         checks=[
             CheckResult(
                 name="lockfile-fields-certifiable",
@@ -624,7 +625,7 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
                 message=str(error).split("\n", 1)[0],
                 details=list(unknown),
             )
-        ]
+        ],
     )
     payload = ci_result.to_sarif() if report_format == "sarif" else ci_result.to_json()
     _write_ci_report(cfg, _json.dumps(payload, indent=2))
@@ -705,10 +706,14 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
     """Render CI check results as a Rich table (text format)."""
 
     console = _get_console()
+    for gap in ci_result.not_run:  # the report's own unrun parts (#7358)
+        _rich_info(printable_ascii_text(gap.line("audit")), symbol="info")
     for check in ci_result.checks:
         _render_coverage(check.coverage, CommandLogger("audit"))
         for note in check.notes:
             _rich_info(printable_ascii_text(note), symbol="info")
+        for gap in check.not_run:  # never claimed as checked (#7358)
+            _rich_info(printable_ascii_text(gap.line(check.name)), symbol="info")
 
     if console:
         try:
@@ -749,12 +754,14 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
                         bold=True,
                     )
                     # Details follow their header's stream (failed checks: stderr).
+                    # A multi-line detail keeps its lines, as install prints them.
                     for detail in check.details:
-                        _rich_echo(
-                            f"    - {printable_ascii_text(detail)}",
-                            color="dim",
-                            err=not check.warned,
-                        )
+                        for index, line in enumerate(str(detail).splitlines() or [""]):
+                            _rich_echo(
+                                f"    {'- ' if index == 0 else ''}{printable_ascii_text(line)}",
+                                color="dim",
+                                err=not check.warned,
+                            )
                     if check.next_step and not check.passed:
                         _rich_echo(f"    {printable_ascii_text(check.next_step)}", err=True)
 
@@ -1147,6 +1154,7 @@ def _audit_ci_gate(
                 policy_source=fetch_result.source,
                 audit=True,
             )
+            ci_result.not_run.extend(policy_result.not_run)  # the stops it made (#7358)
             if policy_obj.enforcement == "block":
                 ci_result.checks.extend(policy_result.checks)
             else:
@@ -1165,6 +1173,7 @@ def _audit_ci_gate(
                             warned=not check.passed,
                             notes=check.notes,
                             rule_hits=check.rule_hits,
+                            not_run=check.not_run,
                         )
                     )
 
@@ -1968,7 +1977,12 @@ def audit(  # noqa: PLR0913 -- Click handler
     from ..integration.targets import user_scope_link_policy
 
     # A user-scope audit reads through the links -g writes through, as -g does (#5578).
-    ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
+    user_scope = is_user_workspace(project_root)
+    ctx.with_resource(user_scope_link_policy(user_scope))
+    from ..core.remediation import bind_remedy_scope
+
+    # Audited from APM_HOME, every remedy names its -g form (#7471, #7555).
+    bind_remedy_scope(user_scope=user_scope)
     if not file_path:
         # Lockfile-backed audits refuse a format this APM cannot read; --ci also
         # refuses to certify fields a newer APM wrote that it does not know (#5549).

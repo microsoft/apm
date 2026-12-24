@@ -211,6 +211,14 @@ them before `apm.yml` is changed.
 
 Routing applies to every still-unrouted shorthand entry with a `#<ref>`: a valid semver range is range-matched, any other selector is exact-matched, and a malformed range-like ref is rejected. Object-form entries (`- git:`, `- path:`, `- id:`) are left alone. A marketplace declaration (`{name, marketplace}`) is not routed either: it resolves through its catalog, whose entry names the registry and version.
 
+To install only some skills of a package, add `--skill`. APM saves the selection as an `id:` entry with a `skills:` list, which still follows the default registry:
+
+```bash
+apm install acme/foo#^1.2.3 --skill code-review
+```
+
+An existing `- git:` entry stays on Git. `--skill` uses the default registry only when the package's host is `GITHUB_HOST`, or `github.com` if that is unset. For any other host, including one that comes only from `default_host:` in `apm.yml`, it uses Git, even where a plain install uses the registry. To select skills of such a package from a registry, declare it with `id:` and `skills:`. If an earlier `--skill` install wrote a `- git:` entry for a package you meant to take from the default registry, delete that entry and rerun the `--skill` install.
+
 ### Object form -- explicit per-dep routing and virtual packages
 
 Use the object form to pin a dep to a specific registry, or to install a **virtual package** (a single file or sub-directory inside a published package):
@@ -242,6 +250,9 @@ dependencies:
 | `registry` | no | Name from the merged registry map. Defaults to the effective default registry when omitted. |
 | `path` | no | Sub-path to a file or directory within the published package. Omit to install the whole package. |
 | `alias` | no | Local alias (controls install directory name). |
+| `skills` | no | Names of the skills to install from the package. Omit to install all of them. |
+
+With `path:`, APM downloads the published package and installs only the file or directory you name. The directory must itself be a skill or a package; a folder of loose files such as `.apm/instructions` is refused, and so is a path the package does not hold. A lockfile written by APM 1.0.1 or earlier recorded the whole package, so it keeps installing the whole package until you run `apm update`.
 
 ### Version selectors
 
@@ -270,7 +281,7 @@ Registry-routed deps are byte-for-byte reproducible via `resolved_hash`; Git-rou
 | `- git:` object form | Git (always -- explicit override) |
 | `- path:` object form | Local filesystem (unchanged) |
 
-A shorthand entry without any ref (`acme/foo`) is rejected at `apm install` time and at parse time -- a version selector is always required for registry-routed dependencies.
+A shorthand entry without any ref (`acme/foo`) is rejected at `apm install` time and at parse time -- a version selector is always required for registry-routed dependencies. On the command line you can leave it out for a package `apm.yml` already declares: `apm install acme/foo` and `apm install acme/foo --skill NAME` use the declared version and source.
 
 :::caution[Behavior change -- not a warning at install time]
 There is no one-time migration prompt. Existing Git shorthand deps begin routing to the registry as soon as a default is configured. Plan the audit before enabling the default; see [Pitfalls -- default registry rerouting](#default-registry-silently-reroutes-git-shorthand) and [Migration paths](../../getting-started/coming-from/).

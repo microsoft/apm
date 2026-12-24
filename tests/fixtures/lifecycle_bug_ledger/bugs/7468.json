@@ -1,0 +1,36 @@
+{
+  "issue": 7468,
+  "pr": 7520,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile judged the org policy's compilation.target rules once at command entry (#7458), so some renders escaped it: a trusted pre-compile script that added a refused target (the render even used the stale apm.yml parse), a --watch rebuild after an apm.yml edit, the personal CLAUDE.local.md for a refused personal harness, and, outside git, auto-detection rendering a harness while the policy judged the saved apm config target. commands/compile/target_policy now rechecks right before each render under the lifecycle lock, both read one selection owner (install's resolve_manifest_target_decision), and a refused personal harness is withheld with one [!] as install does.",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_pre_compile_script_that_adds_a_refused_target_is_refused",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_watch_rebuild_that_adds_a_refused_target_is_skipped",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_outside_git_a_saved_target_is_what_compile_renders_and_judges",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_refused_personal_harness_gets_no_claude_local_md",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_personal_harness_is_judged_beside_what_the_run_renders",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_outside_git_auto_detection_is_judged_as_it_renders",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_outside_git_the_enforce_remedy_names_a_compile_that_converges",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_watch_target_removed_then_restored_rebuilds_again",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_truncate_then_write_save_ends_fresh_under_watch",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_persistently_invalid_apm_yml_prints_one_error_per_save_under_watch",
+    "tests/unit/commands/compile/test_watch_failed_read_reporting.py::test_the_two_events_of_one_truncate_print_one_error",
+    "tests/unit/commands/compile/test_watch_failed_read_reporting.py::test_a_read_the_next_write_supersedes_prints_nothing",
+    "tests/unit/commands/compile/test_watch_failed_read_reporting.py::test_an_emptied_apm_yml_is_mid_save_and_neither_rebuilds_nor_takes_the_slot",
+    "tests/unit/commands/compile/test_watch_failed_read_reporting.py::test_an_apm_yml_still_empty_when_the_window_ends_is_judged_once",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_watch_under_a_warn_policy_warns_once_at_startup",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_outside_git_an_auto_detected_compile_names_the_allowed_targets",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_pre_compile_script_cannot_turn_a_personal_target_into_a_silent_skip",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_a_pre_compile_script_cannot_release_a_withheld_personal_harness"
+  ],
+  "why_missed": "The #7438 cells compiled once with the targets fixed before the command started; policy_refusal_parity was never crossed with a mid-command target change (pre-compile script, watch rebuild), with the personal-harness writer, or with a saved apm config target outside git, so a render after the entry check had no oracle.",
+  "negative_control": "With #7458 head 59a68ebd's src the pre-compile, watch, outside-git saved-target ([claude] fails at its converge step, [copilot] at the rendered target) and personal block/warn cells fail, and the no-policy personal control passes. Review folds: on ed6f83d7 the personal-beside-render, outside-git auto-detect (allow), .github-alone refusal and enforce-remedy cells fail, and the watch remove-then-restore cell fails (the restore never rebuilds). The no-policy outside-git controls (github-alone, claude-md-alone, github-and-claude) pass on 59a68ebd and the fix with identical trees; the #7458 cells (allowed, warn, no policy, enforce remedy, unusable policy, inferred team) pass on both. Watch save folds: on b5fa357a the truncate-then-write cells end stale (the empty read took the debounce slot); on 1bb6d60c they print 'Error during recompilation' (main prints none) and the superseded, duplicate and emptied-apm.yml component cells fail, while the separate-invalid-saves and persistently-invalid controls pass. On 21e29122 an apm.yml left empty printed nothing under watch: the left-empty watch case and the two emptied-apm.yml unit cells fail. Main's watch prints no error for an empty or invalid apm.yml and rebuilds with defaults; the persistently-invalid cell asserts the one-shot compile's cause once per save and no rebuild. Review folds on 1bb6da33: the watch-startup warn cell fails (the [!] line printed twice) and the auto-detected outside-git allowed-folders case fails (no remedy line); its no-allowed-folder control passes there and with the fix. On a17529e7 the auto-detected remedy ignored enforce: the enforce-all-github-only and allow-plus-enforce rows print a --target that fails again (or none) and fail; the nothing-can-pass row prints a remedy there and fails. On 28a08457, compile -t claude beside targets: [copilot] with a pre-compile script adding claude exits 0 writing and printing nothing; the no-policy row fails there (main writes CLAUDE.local.md with its [i] line) and passes with the split frozen before the scripts. On 28a08457 and 497e1f8a the [enforce-refused-by-allow] row (only .github/, allow [copilot], enforce claude) printed 'apm targets add claude', which allow refuses; it fails there and passes once that remedy is dropped. The [policy-refuses] split row is a control: refused at entry on both. On 99a4df95, a saved personal claude refused by allow [copilot] plus a pre-compile script adding claude to targets made compile -t copilot print the [!] withholding line and then write CLAUDE.local.md; that row fails there and passes once the entry check's withheld harnesses leave the pre-script split."
+}

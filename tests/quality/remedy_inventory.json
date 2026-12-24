@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 869,
+  "unmapped_ceiling": 868,
   "ceiling_history": [
     {
       "from": 848,
@@ -112,7 +112,6 @@
       "placeholders": [],
       "catalog": [
         "pack-dependency-unattested",
-        "pack-lockfile-missing",
         "pack-skill-subset-missing"
       ]
     },
@@ -125,6 +124,26 @@
       ]
     },
     {
+      "id": "src/apm_cli/bundle/pack_lock.py::read_pack_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:6",
+      "outcome": "apm.lock.yaml records lifecycle/p-skill and the next pack lists its skill"
+    },
+    {
+      "id": "src/apm_cli/bundle/pack_lock.py::unlocked_dependency_warnings | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:8",
+      "outcome": "apm.lock.yaml records lifecycle/p-lsp and the next pack lists .lsp.json, naming nothing unrecorded"
+    },
+    {
       "id": "src/apm_cli/bundle/packer.py::pack_bundle | apm audit",
       "command": "apm audit",
       "placeholders": []
@@ -134,8 +153,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "pack-installed-files-missing",
-        "pack-lockfile-missing"
+        "pack-installed-files-missing"
       ]
     },
     {
@@ -413,6 +431,16 @@
       "catalog": [
         "codex-native-registration-unverified"
       ]
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config",
+      "command": "apm config",
+      "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/commands/_helpers.py::<module> | apm config set github-auth-first true",
+      "command": "apm config set github-auth-first true",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/_helpers.py::_check_and_notify_updates | apm self-update --check",
@@ -1189,16 +1217,6 @@
     {
       "id": "src/apm_cli/commands/install.py::install | apm compile",
       "command": "apm compile",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config",
-      "command": "apm config",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm config set github-auth-first true",
-      "command": "apm config set github-auth-first true",
       "placeholders": []
     },
     {
@@ -3599,17 +3617,17 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
-      "command": "apm pack",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/install/bundle_admission.py::plugin_bundle_integrity.check | apm pack",
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_integrity_outcome | apm pack",
       "command": "apm pack",
       "placeholders": [],
       "catalog": [
         "bundle-integrity-failed"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/bundle_admission.py::bundle_policy_subjects | apm pack",
+      "command": "apm pack",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/install/cache_pin.py::sync_markers_for_lockfile | apm install",
@@ -3788,6 +3806,15 @@
       "catalog": [
         "frozen-lockfile-withheld"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/harness_overlay.py::withhold_symlinked_personal | apm targets remove {name} --local",
+      "command": "apm targets remove {name} --local",
+      "placeholders": [
+        "{name}"
+      ],
+      "step": "E08:16",
+      "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) no longer lists claude"
     },
     {
       "id": "src/apm_cli/install/helpers/absence_observation.py::verified_absent_dependency_values | apm install",
@@ -4588,6 +4615,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/scope_guards.py::refuse_project_install_in_apm_home.guarded | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved-global"
+      ],
+      "step": "J07:11",
+      "outcome": "the printed user-scope install records the user packages in ~/.apm/apm.lock.yaml and a second run changes nothing"
+    },
+    {
       "id": "src/apm_cli/install/service.py::InstallService._enforce_frozen_no_rewrite | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
@@ -4677,7 +4714,8 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "content-hash-lock-restore"
+        "content-hash-lock-restore",
+        "content-hash-nested-copy"
       ]
     },
     {
@@ -4781,8 +4819,15 @@
       "placeholders": [],
       "catalog": [
         "withheld-hook-entry-unrecorded",
-        "withheld-hook-file-unrecorded",
         "withheld-hook-paths-unchecked"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/_hook_dropped_targets.py::_name_kept_unreadable | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "hook-config-unreadable"
       ]
     },
     {
@@ -4791,14 +4836,6 @@
       "placeholders": [],
       "catalog": [
         "hook-sidecar-unreadable"
-      ]
-    },
-    {
-      "id": "src/apm_cli/integration/_hook_dropped_targets.py::reconcile_dropped_targets | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "hook-config-unreadable"
       ]
     },
     {
@@ -4926,11 +4963,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall",
       "command": "apm uninstall",
       "placeholders": [],
@@ -4939,15 +4971,20 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g {packages} --trust-lockfile",
       "command": "apm uninstall -g {packages} --trust-lockfile",
       "placeholders": [
         "{packages}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall {packages}",
+      "command": "apm uninstall {packages}",
+      "placeholders": [
+        "{packages}"
+      ],
+      "catalog": [
+        "uninstall-evidence-denied-hook"
       ]
     },
     {
@@ -6282,12 +6319,18 @@
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-install"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_ref_consistency | apm update",
       "command": "apm update",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "ref-mismatch-update"
+      ]
     },
     {
       "id": "src/apm_cli/policy/ci_checks.py::_check_skill_subset_consistency | apm install",
@@ -6337,6 +6380,27 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target <harness>",
+      "command": "apm compile --target <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "compile-targets-allowed"
+      ],
+      "step": "J10:28",
+      "outcome": "an auto-detected compile outside git, refused by allow, compiles the allowed harnesses ($HOME/allowed/AGENTS.md holds the instruction; no CLAUDE.md or GEMINI.md)"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm compile --target {names}",
+      "command": "apm compile --target {names}",
+      "placeholders": [
+        "{names}"
+      ],
+      "step": "J10:27",
+      "outcome": "claude compiles outside git ($HOME/standalone/CLAUDE.md imports @AGENTS.md)"
+    },
+    {
       "id": "src/apm_cli/policy/compilation_target.py::run_selection_enforce_failure | apm install -g --target <harness>",
       "command": "apm install -g --target <harness>",
       "placeholders": [
@@ -6378,6 +6442,16 @@
       "catalog": [
         "mcp-row-unclaimed"
       ]
+    },
+    {
+      "id": "src/apm_cli/policy/lock_completeness_check.py::check_lock_records_deployments | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-withheld"
+      ],
+      "step": "J12:14",
+      "outcome": "under CI the printed install --no-frozen records the skill folder in apm.lock.yaml again and apm audit --ci passes"
     },
     {
       "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install",

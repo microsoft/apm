@@ -368,6 +368,14 @@ class CommandLogger:
 
     # --- Dry-run awareness ---
 
+    def dry_run_refused_summary(self, timing_suffix: str = "") -> None:
+        """The one summary of a dry run whose policy verdict refuses the real run (#7426)."""
+        _rich_warning(
+            "Dry run completed: policy would refuse this install, so nothing "
+            f"would be installed or configured{timing_suffix}.",
+            symbol="warning",
+        )
+
     def dry_run_notice(self, what_would_happen: str):
         """Log what would happen in dry-run mode."""
         _rich_info(f"[dry-run] {what_would_happen}", symbol="info")
@@ -1385,6 +1393,7 @@ class InstallLogger(CommandLogger):
         stale_cleaned: int = 0,
         elapsed_seconds: float | None = None,
         disposition: InstallDisposition = InstallDisposition.SUCCESS,
+        refused: bool = False,
     ):
         """Log final install summary.
 
@@ -1400,6 +1409,8 @@ class InstallLogger(CommandLogger):
                 When provided, appended as `` in {x:.1f}s`` before the
                 terminating period so the user can see how long the
                 whole command took (F5, microsoft/apm#1116).
+            refused: A dry run whose policy verdict refuses the real run: its
+                summary says so and counts nothing (#7426).
         """
         parts = []
         if apm_count > 0:
@@ -1422,6 +1433,9 @@ class InstallLogger(CommandLogger):
             timing_suffix = f" in {elapsed_seconds:.1f}s"
 
         if disposition is InstallDisposition.DRY_RUN:
+            if refused:
+                self.dry_run_refused_summary(timing_suffix)
+                return
             if self._dry_run_incomplete:
                 noun = "dependency" if apm_count == 1 else "dependencies"
                 _rich_warning(
