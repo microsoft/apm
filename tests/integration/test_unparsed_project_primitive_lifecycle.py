@@ -133,3 +133,51 @@ def test_install_without_an_instructions_directory_still_succeeds(
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 0, text
     assert "could not be parsed" not in text, text
+
+
+def _codex_project(tmp_path: Path) -> tuple[IsolatedApmEnvironment, Path]:
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    project = isolated.work_root / "project"
+    (project / ".apm").mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: project\nversion: 1.0.0\ntargets: [codex]\n", encoding="utf-8"
+    )
+    return isolated, project
+
+
+@pytest.mark.parametrize("kind", ["context", "memory"])
+def test_install_names_a_kind_no_target_deploys(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    isolated, project = _codex_project(tmp_path)
+    (project / ".apm" / kind).mkdir()
+    (project / ".apm" / kind / f"bad.{kind}.md").write_text(_BAD, encoding="utf-8")
+
+    result = ApmLifecycleRunner((str(apm_binary_path),)).run(
+        ("install", "--no-policy"), cwd=project, env=isolated.subprocess_env()
+    )
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert f"bad.{kind}.md: could not be parsed" in text, text
+
+
+def test_install_does_not_read_through_a_symlinked_folder(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    isolated, project = _codex_project(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "outer.instructions.md").write_text(_BAD, encoding="utf-8")
+    try:
+        (project / ".apm" / "instructions").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    result = ApmLifecycleRunner((str(apm_binary_path),)).run(
+        ("install", "--no-policy"), cwd=project, env=isolated.subprocess_env()
+    )
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, text
+    assert "outer.instructions.md" not in text, text

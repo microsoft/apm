@@ -8,8 +8,15 @@ into prompts, skills, or agent definitions.
 
 from pathlib import Path
 
-from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+from apm_cli.install.deployable_source_plan import DeployableSourcePlan, _is_safe_source_path
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
+
+_ROOT_PRIMITIVE_FOLDERS = (
+    ("instructions", ".instructions.md"),
+    ("agents", ".agent.md"),
+    ("context", ".context.md"),
+    ("memory", ".memory.md"),
+)
 
 
 def _warn_unparsed_sources(
@@ -17,9 +24,9 @@ def _warn_unparsed_sources(
 ) -> None:
     """Name each of the project's own primitives that could not be parsed (#7748).
 
-    Reads the files the plan already lists. Only when no target deploys
-    instructions, so the plan lists none, is ``.apm/instructions`` walked. A
-    replayed package builds no root plan and does no work here.
+    Reads the files the plan already lists. A kind no target deploys is not
+    listed, so only its ``.apm`` folder is walked, under the plan's own path
+    checks. A replayed package builds no root plan and does no work here.
     """
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.primitives.discovery import (
@@ -31,13 +38,17 @@ def _warn_unparsed_sources(
 
     root = source_plan.source_root
     failed = PrimitiveCollection()
-    suffixes = (".instructions.md", ".agent.md", ".context.md", ".memory.md")
+    suffixes = tuple(suffix for _, suffix in _ROOT_PRIMITIVE_FOLDERS)
     paths = {root / relative for relative in source_plan.paths if relative.endswith(suffixes)}
-    rules = root / ".apm" / "instructions"
-    if rules.is_dir() and not any(path.name.endswith(".instructions.md") for path in paths):
-        for parent, _, names in BaseIntegrator.walk_source_tree(rules):
-            found = (Path(parent) / name for name in names if name.endswith(".instructions.md"))
-            paths.update(path for path in found if not path.is_symlink())
+    for folder, suffix in _ROOT_PRIMITIVE_FOLDERS:
+        base = root / ".apm" / folder
+        if any(path.name.endswith(suffix) for path in paths):
+            continue
+        if not (_is_safe_source_path(base, root) and base.is_dir()):
+            continue
+        for parent, _, names in BaseIntegrator.walk_source_tree(base):
+            found = (Path(parent) / name for name in names if name.endswith(suffix))
+            paths.update(path for path in found if _is_safe_source_path(path, root))
     for path in sorted(paths):
         try:
             parse_primitive_file(path, source="local")
