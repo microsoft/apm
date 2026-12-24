@@ -617,3 +617,80 @@ def test_audit_proof_reads_the_pinned_replay_copy_not_the_live_cache(
     )
 
     assert [(f.path, f.kind) for f in marked] == [(rel, kind)]
+
+
+@pytest.mark.parametrize(
+    ("pinned_manual", "kind"),
+    [(True, "stale"), (False, "modified")],
+    ids=["pinned-copy-proves-stale", "pinned-copy-missing-shows-drift"],
+)
+def test_audit_proof_on_a_cold_checkout_checks_the_pinned_copy(
+    tmp_path, pinned_manual, kind
+) -> None:
+    """#7707 review: on a CI checkout with no live ``apm_modules`` the proof
+    checks the referenced file in the pinned replay copy, so ``audit --ci``
+    does not report an unchanged pre-fix deployment as modified."""
+    import os
+
+    from apm_cli.install.drift import DriftFinding
+
+    live, scratch = tmp_path / "live", tmp_path / "scratch"
+    rel = ".agents/skills/p-linked/SKILL.md"
+    old = "../../context/manual(v2).context.md"
+    package = scratch / "apm_modules" / "org" / "p-linked"
+    if pinned_manual:
+        manual = package / ".apm" / "context" / "manual(v2).context.md"
+        manual.parent.mkdir(parents=True)
+        manual.write_text("# Manual\n", encoding="ascii")
+    source = package / ".apm" / "skills" / "p-linked" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(f"Read [the manual]({old}).\n", encoding="ascii")
+    deployed = live / rel
+    deployed.parent.mkdir(parents=True)
+    deployed.write_bytes(f"Read [the manual]({old}).\n".encode("ascii"))
+    manual = (
+        live / "apm_modules" / "org" / "p-linked" / ".apm" / "context" / "manual(v2).context.md"
+    )
+    new = os.path.relpath(manual, deployed.parent).replace("\\", "/")
+    replayed = scratch / rel
+    replayed.parent.mkdir(parents=True)
+    replayed.write_text(f"Read [the manual]({new}).\n", encoding="ascii")
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
+    )
+    finding = DriftFinding(path=rel, kind="modified", inline_diff="diff")
+
+    marked = retired_renders.mark_stale(
+        [finding], scratch, live, lock=lock, pinned_modules=scratch / "apm_modules"
+    )
+
+    assert [(f.path, f.kind) for f in marked] == [(rel, kind)]
+
+
+def test_a_primitive_named_ancestor_folder_does_not_pick_the_layout(tmp_path) -> None:
+    """#7707 review: the source layout comes from the path below the
+    deployment root, so a project under a folder named ``agents`` still
+    deploys its command from ``.apm/prompts``."""
+    import os
+
+    project = tmp_path / "agents" / "project"
+    package = project / "apm_modules" / "org" / "p-linked"
+    manual = package / ".apm" / "context" / "manual(v2).context.md"
+    manual.parent.mkdir(parents=True)
+    manual.write_text("# Manual\n", encoding="ascii")
+    old = "../context/manual(v2).context.md"
+    source = package / ".apm" / "prompts" / "p-cmd.prompt.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(f"Read [the manual]({old}).\n", encoding="ascii")
+    live = project / ".claude" / "commands" / "p-cmd.md"
+    live.parent.mkdir(parents=True)
+    live.write_text("deployed\n", encoding="ascii")
+    new = os.path.relpath(manual, live.parent).replace("\\", "/")
+    rendered = f"Read [the manual]({new}).\n"
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
+
+    assert retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, parenthesised_only=True
+    )

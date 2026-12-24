@@ -406,6 +406,23 @@ def _spellings(path: str, prefixes: list[tuple[str, str]]) -> set[str]:
     return found
 
 
+def _referenced_file_exists(named: str, pinned_modules: Path | None) -> bool:
+    """The file *named* (live coordinates) exists where the proof may look.
+
+    With a pinned replay copy, a package file is checked there, not in the
+    live tree: on a cold CI checkout there is no live ``apm_modules`` at
+    all, and an unverified live cache must not prove the claim either
+    (#7707 review). A file outside ``apm_modules`` has no pinned copy and
+    is checked live, as before.
+    """
+    if pinned_modules is not None:
+        parts = Path(named).parts
+        if "apm_modules" in parts:
+            index = parts.index("apm_modules")
+            return pinned_modules.joinpath(*parts[index + 1 :]).is_file()
+    return os.path.isfile(named)
+
+
 def _earlier_links(
     rendered: str,
     deployed: str,
@@ -437,7 +454,7 @@ def _earlier_links(
         if new == old:
             continue
         named = _target(real, new)
-        if named is None or not os.path.isfile(named):
+        if named is None or not _referenced_file_exists(named, pinned_modules):
             return None
         sources = _spellings(named, prefixes) | _spellings(os.path.realpath(named), prefixes)
         written = set()
@@ -467,25 +484,38 @@ def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
     from ``.apm/prompts``, an instruction from ``.apm/instructions``.
     """
     parts = live.parts
-    if "skills" in parts:
-        index = len(parts) - 1 - parts[::-1].index("skills")
-        if index + 2 < len(parts):
-            name, member = parts[index + 1], parts[index + 2 : -1]
-            return [
-                (root.joinpath(".apm", "skills", name, *member), False),
-                (root.joinpath("skills", name, *member), False),
-                (root.joinpath(*member), True),
-            ]
-    for segment, primitive in (
-        ("agents", "agents"),
-        ("commands", "prompts"),
-        ("prompts", "prompts"),
-        ("instructions", "instructions"),
-        ("rules", "instructions"),
-    ):
-        if segment in parts:
-            member = parts[parts.index(segment) + 1 : -1]
-            return [(root.joinpath(".apm", primitive, *member), False)]
+    primitives = {
+        "agents": "agents",
+        "commands": "prompts",
+        "prompts": "prompts",
+        "instructions": "instructions",
+        "rules": "instructions",
+    }
+    # The layout comes from the path below the deployment root: the
+    # primitive directory sits directly under the harness folder
+    # (.claude/commands, .agents/skills, ...), so an ancestor folder that
+    # happens to be named agents/commands/... above the root is not the
+    # layout (#7707 review). Without a harness folder, the last primitive
+    # segment is the closest one to the file.
+    anchored = [
+        index
+        for index in range(1, len(parts) - 1)
+        if parts[index] in primitives or parts[index] == "skills"
+    ]
+    index = next(
+        (i for i in reversed(anchored) if parts[i - 1].startswith(".")),
+        anchored[-1] if anchored else None,
+    )
+    if index is not None and parts[index] == "skills" and index + 2 < len(parts):
+        name, member = parts[index + 1], parts[index + 2 : -1]
+        return [
+            (root.joinpath(".apm", "skills", name, *member), False),
+            (root.joinpath("skills", name, *member), False),
+            (root.joinpath(*member), True),
+        ]
+    if index is not None and parts[index] in primitives:
+        member = parts[index + 1 : -1]
+        return [(root.joinpath(".apm", primitives[parts[index]], *member), False)]
     return [(root / ".apm" / "skills" / live.parent.name, False)]
 
 
