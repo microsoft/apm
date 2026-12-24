@@ -160,16 +160,19 @@ def locked_native_keys(
     LSP): ``native_service_runtimes`` then keeps a parked plugin's servers out
     of every harness that could load them, exactly as install does. A row with
     a ``native_plugin`` record is answered by the record and is not listed.
-    *declared* maps a key to its dependency in the current manifest: install
-    judges that selection (``skills:``, ``targets:``), not the one the row recorded.
+    *declared* returns ``{key: dependency}`` for the current manifest (install
+    judges that selection, ``skills:`` and ``targets:``, not the one the row
+    recorded), or ``None``. It is called at most once, and only for a row it
+    can change: a lock whose rows are all recorded or not plugins skips it.
 
-    cost: at most 1 manifest stat per recordless row with a plugin-shaped install dir; 0 for recorded or non-plugin rows.
+    cost: at most 1 manifest stat per recordless row with a plugin-shaped install dir; 0 for recorded or non-plugin rows; 1 declared-graph walk only when such a row exists (22-40 ms at 50 packages).
     """
     from pathlib import Path
 
     from apm_cli.install.drift import _build_package_info
 
     keys = set()
+    selections: list[Any] = []
     for key, dep in (getattr(lockfile, "dependencies", None) or {}).items():
         if key == "." or getattr(dep, "native_plugin", None) is not None:
             continue  # the record answers
@@ -178,13 +181,15 @@ def locked_native_keys(
         install_path = dep.to_dependency_ref().get_install_path(Path(modules_dir))
         if not install_path.is_dir():
             continue
+        if not selections:
+            selections.append((declared() if declared is not None else None) or {})
         try:
             routed, _targets = _routed_harnesses(
                 dep,
                 _build_package_info(dep, install_path),
                 targets,
                 key,
-                (declared or {}).get(key),
+                selections[0].get(key),
             )
         except (OSError, ValueError):  # AgentPluginError is a ValueError
             continue
