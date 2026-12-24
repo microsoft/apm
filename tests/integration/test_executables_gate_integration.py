@@ -965,6 +965,7 @@ class TestApproveDenyCommandsIntegration:
             ("org/project/hooky", _HOOKS_ONLY, "org/project/hooky: 1 hook(s)"),
             ("org/project/mono/a/b/c/d", _HOOKS_ONLY, "org/project/mono/a/b/c/d: 1 hook(s)"),
             ("acme/hooky/skills/s", _SKILL_WITH_HOOKS, "acme/hooky/skills/s: 1 hook(s)"),
+            ("acme/hooks", _HOOKS_ONLY, "acme/hooks: 1 hook(s)"),
             ("_local/hooky", _HOOKS_ONLY, "hooky: 1 hook(s)"),
             ("_local/hooky/skills/s", _SKILL_WITH_HOOKS, "hooky: 1 hook(s)"),
             ("_local/0123456789ab/hooky", _HOOKS_ONLY, "_local/0123456789ab/hooky: 1 hook(s)"),
@@ -975,6 +976,7 @@ class TestApproveDenyCommandsIntegration:
             "azure-devops",
             "azure-devops-deep-sub",
             "nested-skill",
+            "hooks-repo-with-hooks",
             "local",
             "local-nested-skill",
             "local-declared-by-local",
@@ -1053,6 +1055,47 @@ class TestApproveDenyCommandsIntegration:
         )
         assert [result.exit_code for result in refused] == [1, 1, 1]
         assert manifest.read_bytes() == before
+
+    @pytest.mark.parametrize("pinned", [False, True], ids=["no-pin", "pinned"])
+    @pytest.mark.parametrize("neighbour", [None, "acme/plain"], ids=["alone", "neighbour"])
+    @pytest.mark.parametrize("root_file", ["SKILL.md", "plugin.json", "apm.yml"])
+    def test_a_hook_free_hooks_repo_never_stands_for_its_owner(
+        self, tmp_path: Path, monkeypatch, root_file: str, neighbour: str | None, pinned: bool
+    ) -> None:
+        from click.testing import CliRunner
+
+        from apm_cli.commands.approve import approve_cmd, deny_cmd
+        from apm_cli.install.cache_pin import write_marker
+
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: test\nversion: 1.0.0\nexecutables: {}\n")
+        before = manifest.read_bytes()
+        repo = tmp_path / "apm_modules" / "acme" / "hooks"
+        repo.mkdir(parents=True)
+        text = {"SKILL.md": "---\nname: hooks\ndescription: d\n---\nbody\n"}
+        (repo / root_file).write_text(text.get(root_file, "{}"))
+        (repo / "package.json").write_text("{}")
+        if pinned:
+            write_marker(repo, "a" * 40)
+        if neighbour:
+            plain = tmp_path / "apm_modules" / neighbour / "SKILL.md"
+            plain.parent.mkdir()
+            plain.write_text(text["SKILL.md"])
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+
+        pending = runner.invoke(approve_cmd, ["--pending"])
+        refused = [
+            runner.invoke(approve_cmd, ["--all"]),
+            runner.invoke(approve_cmd, ["acme"]),
+            runner.invoke(deny_cmd, ["acme"]),
+        ]
+
+        assert [result.exit_code for result in refused] == [1, 1, 1]
+        assert manifest.read_bytes() == before
+        lines = pending.output.splitlines()
+        assert "  acme/hooks: cannot be checked without apm.lock.yaml" in lines, pending.output
+        assert not any(line.startswith("  acme:") for line in lines), pending.output
 
     @pytest.mark.skipif(sys.platform != "linux", reason="the path is too long elsewhere")
     @pytest.mark.parametrize("hook", [False, True], ids=["no-hook", "hook-at-the-bottom"])

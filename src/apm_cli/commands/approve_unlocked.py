@@ -41,7 +41,7 @@ def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
         f"{folder.relative_to(apm_modules).as_posix()}: {found}"
         for entry in entries
         if entry.is_dir() and not entry.name.startswith(".") and _may_hold_packages(entry, read)
-        for folder, found in _executables_below(entry, read)
+        for folder, found in _unread_below(entry, read)
     ]
 
 
@@ -55,7 +55,22 @@ def unlocked_packages_remedy(install_command: str) -> str:
 
 def is_namespace(folder: Path, read: ReadPackage) -> bool:
     """Whether *folder* only holds packages (``owner/``), so no grant may name it."""
-    return _may_hold_packages(folder, read) and any(True for _ in _executables_below(folder, read))
+    return _may_hold_packages(folder, read) and (
+        bool(_repository_parts(folder)) or any(True for _ in _executables_below(folder, read))
+    )
+
+
+def _unread_below(owner: Path, read: ReadPackage) -> list[tuple[Path, str]]:
+    """What :func:`unread_packages` names below *owner*.
+
+    A repository named ``hooks`` can make the scan see hooks where the walk finds
+    none. It is named too, so skipping *owner* never looks like an all-clear.
+    """
+    found = list(_executables_below(owner, read))
+    parts = _repository_parts(owner)
+    if found or not parts or not read(owner).has_executables:
+        return found
+    return [(part, "cannot be checked without apm.lock.yaml") for part in parts]
 
 
 def _may_hold_packages(folder: Path, read: ReadPackage) -> bool:
@@ -71,8 +86,10 @@ def _may_hold_packages(folder: Path, read: ReadPackage) -> bool:
         return False
     if _has_package_root_file(folder, read):
         return False
-    return not _has_package_parts(folder) or any(
-        True for _ in _executables_below(folder, read, apart=_PACKAGE_PARTS)
+    return (
+        bool(_repository_parts(folder))
+        or not _has_package_parts(folder)
+        or any(True for _ in _executables_below(folder, read, apart=_PACKAGE_PARTS))
     )
 
 
@@ -91,20 +108,37 @@ def _has_package_root_file(folder: Path, read: ReadPackage) -> bool:
     )
 
 
-def _has_package_parts(folder: Path) -> bool:
-    """Whether *folder* has its own ``.apm/`` or hook files, not a repository so named.
+def _repository_parts(folder: Path) -> list[Path]:
+    """The ``.apm`` and ``hooks`` folders in *folder* that are repositories so named.
 
     A repository has its own manifest, ``SKILL.md`` or plugin manifest, or the pin
-    install writes at a package root.
+    install writes at a package root. It proves an owner with or without executables.
+    So does its own ``.apm/``, or a ``hooks/hooks/`` with hook files: a package has
+    neither.
     """
     from ..install.cache_pin import MARKER_FILENAME
 
     root_files = ("SKILL.md", *_PLUGIN_MANIFESTS, MARKER_FILENAME)
+    return [
+        part
+        for part in (folder / name for name in _PACKAGE_PARTS)
+        if part.is_dir()
+        and (
+            manifest_file(part).exists()
+            or any((part / name).is_file() for name in root_files)
+            or (part / ".apm").is_dir()
+            or (part.name == "hooks" and any((part / "hooks").glob("*.json")))
+        )
+    ]
+
+
+def _has_package_parts(folder: Path) -> bool:
+    """Whether *folder* has its own ``.apm/`` or hook files, not a repository so named."""
+    repositories = _repository_parts(folder)
     return any(
         part.is_dir()
+        and part not in repositories
         and (part.name == ".apm" or any(part.glob("*.json")))
-        and not manifest_file(part).exists()
-        and not any((part / name).is_file() for name in root_files)
         for part in (folder / name for name in _PACKAGE_PARTS)
     )
 
