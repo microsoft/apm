@@ -5,7 +5,7 @@ import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -22,10 +22,12 @@ from apm_cli.codex_plugins.registrar import (
     synchronize_codex_plugins,
     verify_codex_source_identity,
 )
-from apm_cli.codex_plugins.snapshot import NativeSnapshot
+from apm_cli.codex_plugins.snapshot import NativeSnapshot, prepare_snapshot
 from apm_cli.core.scope import InstallScope
 from apm_cli.install.deployable_source_plan import DeployableSourcePlan
 from apm_cli.utils.content_hash import compute_native_bundle_hash
+from apm_cli.utils.path_security import PathTraversalError
+from tests.utils.git_link_fixture import git
 
 pytestmark = pytest.mark.component
 
@@ -126,6 +128,22 @@ def test_foreign_plugin_in_owned_namespace_blocks_removal(tmp_path):
         _preflight(config, "apm-owned", "example", None, removing=True)
 
 
+def _installed_detail(record: _Record, marketplace: str, installed: Path) -> dict:
+    return {
+        "summary": {
+            "id": f"{record.name}@{marketplace}",
+            "installed": True,
+            "source": {
+                "type": "git",
+                "url": record.snapshot.path.as_uri(),
+                "sha": record.snapshot.content_commit,
+            },
+        },
+        "mcpServers": [],
+        "skills": [{"path": str(installed / "skills/example/SKILL.md")}],
+    }
+
+
 @pytest.mark.parametrize(
     "fault, diagnostic",
     [
@@ -147,19 +165,7 @@ def test_observed_root_refuses_invalid_native_evidence(
     shutil.copytree(deployment.plugin.source_root, installed)
     snapshot = NativeSnapshot(tmp_path / "transport", "a" * 40, "b" * 40)
     record = _Record("example", deployment.source_hash, snapshot, tmp_path / "config.toml")
-    detail = {
-        "summary": {
-            "id": "example@apm-owned",
-            "installed": True,
-            "source": {
-                "type": "git",
-                "url": snapshot.path.as_uri(),
-                "sha": snapshot.content_commit,
-            },
-        },
-        "mcpServers": [],
-        "skills": [{"path": str(installed / "skills/example/SKILL.md")}],
-    }
+    detail = _installed_detail(record, "apm-owned", installed)
     assert _observed_root(detail, deployment, record, "apm-owned") == installed
     if fault == "source-pin":
         detail["summary"]["source"]["sha"] = "c" * 40
@@ -269,6 +275,90 @@ def test_pending_refresh_retries_without_replacing_native_disable(
             == "c" * 40
         )
         client.write_config.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["healthy", "missing", "file", "dangling-link"])
+def test_only_an_absent_copy_starts_codex_repair(tmp_path, monkeypatch, state):
+    """#7812: validate healthy copies without writes and refuse unsafe cache entries."""
+    deployment = _deployment(tmp_path)
+    modules = tmp_path / "apm_modules"
+    key = deployment.plugin.dependency_key
+    marketplace = marketplace_name(modules, key)
+    ledger = tmp_path / ".codex-native/ownership.json"
+    snapshot = prepare_snapshot(
+        deployment.source_plan,
+        ledger.parent / "snapshots/owned",
+        marketplace,
+        deployment.plugin.name,
+        expected_hash=deployment.source_hash,
+    )
+    installed = tmp_path / "installed"
+    manifest = tmp_path / "marketplace.json"
+    manifest.write_text("{}")
+    record = _Record(
+        deployment.plugin.name,
+        deployment.source_hash,
+        snapshot,
+        tmp_path / "config.toml",
+        marketplace_path=manifest,
+        installed_root=installed,
+        pending=False,
+    )
+    _write_records(ledger, {key: record})
+    original = ledger.read_bytes()
+    client = MagicMock(spec=CodexNativeClient)
+    client.read_config.return_value = NativeUserConfig(
+        record.config_path,
+        "version",
+        {
+            "marketplaces": {marketplace: registrar._marketplace(snapshot)},
+            "plugins": {f"{record.name}@{marketplace}": {"enabled": False}},
+        },
+    )
+    monkeypatch.setattr(CodexNativeClient, "for_scope", Mock(return_value=client))
+    repair = Mock(wraps=registrar.repair_generation)
+    monkeypatch.setattr(registrar, "repair_generation", repair)
+
+    def sync():
+        return synchronize_codex_plugins(
+            [deployment],
+            modules_dir=modules,
+            cwd=tmp_path,
+            scope=InstallScope.USER,
+            retained_keys={key},
+        )
+
+    if state == "missing":
+        client.upgrade.side_effect = CodexNativeError("interrupted refresh")
+        with pytest.raises(CodexNativeError, match="interrupted refresh"):
+            sync()
+        repair.assert_called_once_with(snapshot)
+        client.upgrade.assert_called_once()
+        pending = json.loads(ledger.read_bytes())["plugins"][key]
+        assert pending["pending"] is True
+        assert pending["previous"] == record.data()["snapshot"]
+        return
+
+    if state == "healthy":
+        shutil.copytree(deployment.plugin.source_root, installed)
+        client.read_plugin.return_value = _installed_detail(record, marketplace, installed)
+        assert sync() == ()
+        client.read_plugin.assert_called_once()
+    elif state == "file":
+        installed.write_text("unrelated file")
+        with pytest.raises(OSError, match="not a directory"):
+            sync()
+        assert installed.read_text() == "unrelated file"
+    else:
+        installed.symlink_to(tmp_path / "absent", target_is_directory=True)
+        with pytest.raises(PathTraversalError, match="refuses symlink"):
+            sync()
+        assert installed.is_symlink()
+    repair.assert_not_called()
+    client.write_config.assert_not_called()
+    client.upgrade.assert_not_called()
+    assert git("-C", str(snapshot.path), "rev-parse", "HEAD") == snapshot.catalog_commit
+    assert ledger.read_bytes() == original
 
 
 @pytest.mark.parametrize("fault", ["same-pin", "missing-provenance", "invalid-pin"])
