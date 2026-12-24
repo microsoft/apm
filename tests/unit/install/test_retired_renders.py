@@ -560,3 +560,60 @@ def test_swapped_parenthesised_links_are_not_claimed(tmp_path) -> None:
     assert not retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
     )
+
+
+@pytest.mark.parametrize(
+    ("live_link", "pinned_link", "kind"),
+    [
+        # The edited live cache forges the proof; the pinned copy the
+        # replay verified wrote a bare name, so the drift still shows.
+        ("../../context/manual(v2).context.md", "manual(v2).context.md", "modified"),
+        # The pinned copy wrote the old link and the live cache was
+        # edited away from it: the genuine stale render still proves.
+        ("manual(v2).context.md", "../../context/manual(v2).context.md", "stale"),
+    ],
+    ids=["edited-live-cache-shows-drift", "pinned-copy-proves-stale"],
+)
+def test_audit_proof_reads_the_pinned_replay_copy_not_the_live_cache(
+    tmp_path, live_link, pinned_link, kind
+) -> None:
+    """#7707 review: when audit replays a pinned copy in scratch because
+    the live ``apm_modules`` was rejected, the stale-render proof reads
+    the source from that pinned copy, never the unverified live file."""
+    import os
+
+    from apm_cli.install.drift import DriftFinding
+
+    live, scratch = tmp_path / "live", tmp_path / "scratch"
+    rel = ".agents/skills/p-linked/SKILL.md"
+    old = "../../context/manual(v2).context.md"
+    for root, link in ((live, live_link), (scratch, pinned_link)):
+        package = root / "apm_modules" / "org" / "p-linked"
+        manual = package / ".apm" / "context" / "manual(v2).context.md"
+        manual.parent.mkdir(parents=True)
+        manual.write_text("# Manual\n", encoding="ascii")
+        source = package / ".apm" / "skills" / "p-linked" / "SKILL.md"
+        source.parent.mkdir(parents=True)
+        source.write_text(f"Read [the manual]({link}).\n", encoding="ascii")
+    deployed = live / rel
+    deployed.parent.mkdir(parents=True)
+    deployed.write_bytes(f"Read [the manual]({old}).\n".encode("ascii"))
+    manual = (
+        live / "apm_modules" / "org" / "p-linked" / ".apm" / "context" / "manual(v2).context.md"
+    )
+    new = os.path.relpath(manual, deployed.parent).replace("\\", "/")
+    replayed = scratch / rel
+    replayed.parent.mkdir(parents=True)
+    replayed.write_text(f"Read [the manual]({new}).\n", encoding="ascii")
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
+    )
+    finding = DriftFinding(path=rel, kind="modified", inline_diff="diff")
+
+    marked = retired_renders.mark_stale(
+        [finding], scratch, live, lock=lock, pinned_modules=scratch / "apm_modules"
+    )
+
+    assert [(f.path, f.kind) for f in marked] == [(rel, kind)]

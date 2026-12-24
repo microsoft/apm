@@ -407,7 +407,12 @@ def _spellings(path: str, prefixes: list[tuple[str, str]]) -> set[str]:
 
 
 def _earlier_links(
-    rendered: str, deployed: str, live: Path, *, parenthesised_only: bool = False
+    rendered: str,
+    deployed: str,
+    live: Path,
+    *,
+    parenthesised_only: bool = False,
+    pinned_modules: Path | None = None,
 ) -> tuple[dict[str, str], bool] | None:
     """``({new: old}, parenthesised)`` for each link target *deployed* spells differently
     from *rendered*; *parenthesised* says a pre-#7705 unrewritten link proved it,
@@ -442,7 +447,7 @@ def _earlier_links(
                     written.add(os.path.relpath(source, folder).replace("\\", "/"))
         if parenthesised_only or old not in written:
             if not _unrewritten_parenthesised(
-                old, _source_texts(named, live), position, len(old_parts[1::2])
+                old, _source_texts(named, live, pinned_modules), position, len(old_parts[1::2])
             ):
                 return None
             parenthesised = True
@@ -484,7 +489,7 @@ def _source_folders(root: Path, live: Path) -> list[tuple[Path, bool]]:
     return [(root / ".apm" / "skills" / live.parent.name, False)]
 
 
-def _source_texts(named: str, live: Path) -> list[str]:
+def _source_texts(named: str, live: Path, pinned_modules: Path | None = None) -> list[str]:
     """The link targets *live*'s actual source file contains, verbatim, in order.
 
     The source folder is rebuilt from the package root inside *named* --
@@ -501,14 +506,26 @@ def _source_texts(named: str, live: Path) -> list[str]:
     """
     parts = Path(named).parts
     roots = []
-    if "apm_modules" in parts:
+    if pinned_modules is not None:
+        # Audit replayed a pinned copy in scratch because the live
+        # ``apm_modules`` was rejected unverified (#7707 review): the
+        # source is read from that pinned copy only, and a package the
+        # pinned copy does not hold claims nothing -- never the live file.
+        if "apm_modules" not in parts:
+            return []
         index = parts.index("apm_modules")
-        roots.append(Path(*parts[: index + 3]))
-    if ".apm" in parts:
-        index = len(parts) - 1 - parts[::-1].index(".apm")
-        roots.append(Path(*parts[:index]))
-    if ".agents" in live.parts:
-        roots.append(Path(*live.parts[: live.parts.index(".agents")]))
+        if index + 2 >= len(parts):
+            return []
+        roots.append(pinned_modules.joinpath(*parts[index + 1 : index + 3]))
+    else:
+        if "apm_modules" in parts:
+            index = parts.index("apm_modules")
+            roots.append(Path(*parts[: index + 3]))
+        if ".apm" in parts:
+            index = len(parts) - 1 - parts[::-1].index(".apm")
+            roots.append(Path(*parts[:index]))
+        if ".agents" in live.parts:
+            roots.append(Path(*live.parts[: live.parts.index(".agents")]))
     folders = [(root, *folder) for root in roots for folder in _source_folders(root, live)]
     # Only layouts that exist on disk are real source folders: a root-skill
     # layout needs its ``SKILL.md``, the others their folder.
@@ -578,6 +595,7 @@ def trusts_earlier_spelling(
     expected: list[str] | None = None,
     *,
     parenthesised_only: bool = False,
+    pinned_modules: Path | None = None,
 ) -> bool:
     """The one owner of "is *deployed* APM's own render, written with an earlier link
     spelling?" (#7410). Frozen install, install's baseline and audit all ask it.
@@ -590,7 +608,12 @@ def trusts_earlier_spelling(
     """
     return (
         _trusted_link_entry(
-            rendered, deployed, live, expected, parenthesised_only=parenthesised_only
+            rendered,
+            deployed,
+            live,
+            expected,
+            parenthesised_only=parenthesised_only,
+            pinned_modules=pinned_modules,
         )
         is not None
     )
@@ -603,6 +626,7 @@ def _trusted_link_entry(
     expected: list[str] | None = None,
     *,
     parenthesised_only: bool = False,
+    pinned_modules: Path | None = None,
 ) -> RetiredRender | None:
     """The retired entry proving *deployed*, or ``None``: :data:`LINK_SPELLING` for an
     earlier HOME/APM_HOME spelling, :data:`PARENTHESISED_LINK` when a parenthesised
@@ -620,7 +644,11 @@ def _trusted_link_entry(
     except UnicodeDecodeError:
         return None
     found = _earlier_links(
-        rendered.replace("\r\n", "\n"), text, live, parenthesised_only=parenthesised_only
+        rendered.replace("\r\n", "\n"),
+        text,
+        live,
+        parenthesised_only=parenthesised_only,
+        pinned_modules=pinned_modules,
     )
     if found is None:
         return None
@@ -806,12 +834,17 @@ def mark_stale(
     lock: LockFile,
     targets: Iterable[TargetProfile] = (),
     user_scope: bool = False,
+    pinned_modules: Path | None = None,
 ) -> list[DriftFinding]:
     """Re-kind each ``modified`` finding a retired renderer proves stale.
 
     A finding for a target whose root lies outside *deployment_root* (a
     *targets* profile with a managed deploy root) names the absolute live path;
     its render was replayed under the target's scratch projection (#6449).
+    *pinned_modules* is the replay's pinned ``apm_modules`` copy when audit
+    rejected the live tree unverified: the link proof then reads its source
+    from that copy only, never the live file (#7707 review). Without one,
+    the live tree was the verified replay source, as before.
     """
     from apm_cli.install.audit_target_roots import deployment_frame
 
@@ -831,7 +864,10 @@ def mark_stale(
         if (inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2])) or (
             spelled
             and _replay_proves_link_spelling(
-                claim, locked.get(claim[1], []), parenthesised_only=not user_scope
+                claim,
+                locked.get(claim[1], []),
+                parenthesised_only=not user_scope,
+                pinned_modules=pinned_modules,
             )
         ):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
@@ -840,7 +876,11 @@ def mark_stale(
 
 
 def _replay_proves_link_spelling(
-    claim: tuple[Path, str, Path], expected: list[str], *, parenthesised_only: bool = False
+    claim: tuple[Path, str, Path],
+    expected: list[str],
+    *,
+    parenthesised_only: bool = False,
+    pinned_modules: Path | None = None,
 ) -> bool:
     """A user-scope Markdown file the replay rendered with today's links (#7410)."""
     replayed, _key, live = claim
@@ -850,7 +890,12 @@ def _replay_proves_link_spelling(
         rendered = replayed.read_text(encoding="utf-8")  # sealed-source-exempt: replay output
         deployed = live.read_bytes()  # sealed-source-exempt: the deployed file, not a source
         return trusts_earlier_spelling(
-            rendered, deployed, live, expected, parenthesised_only=parenthesised_only
+            rendered,
+            deployed,
+            live,
+            expected,
+            parenthesised_only=parenthesised_only,
+            pinned_modules=pinned_modules,
         )
     except (OSError, UnicodeDecodeError):
         return False
