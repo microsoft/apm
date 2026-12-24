@@ -1278,7 +1278,8 @@ def test_a_user_written_ssh_dependency_fills_the_cache_over_ssh(cache_world: _Wo
 
     cold = w.run(("install", "--policy", str(w.policy)), project)
 
-    _ok(cold)
+    assert cold.result.returncode == 0, cold.output
+    assert [row["resolved_commit"] for row in _locked_rows(project)] == [w.commit.sha]
     assert set(cold.ssh_targets) == {"git@github.com"}, cold.output
     assert cold.remote_https_execs == 0, cold.git_calls
     assert all(not url.startswith("https://") for _, url in cold.git_calls), cold.git_calls
