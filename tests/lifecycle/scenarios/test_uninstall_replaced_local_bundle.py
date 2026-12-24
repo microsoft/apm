@@ -57,19 +57,27 @@ _REMOVED = f"Removed hooks from local bundle '{_SLOT}'"
 
 
 def _twin(
-    world, label: str, *, target: str = "copilot", inline: bool = False, at: str | None = None
+    world,
+    label: str,
+    *,
+    target: str = "copilot",
+    inline: bool = False,
+    at: str | None = None,
+    name: str = _SLOT,
+    mcp: bool = False,
 ) -> Path:
-    """Pack a hook-shipping bundle named nb-inst whose content is *label*'s own.
+    """Pack a hook-shipping bundle named *name* (nb-inst) whose content is *label*'s own.
 
     *inline* ships only hooks whose command is inline: no script, skill or other file.
     *at* repacks the bundle of that label in place: same path, *label*'s content.
+    *mcp* ships one MCP server and a skill instead, and no hooks.
     """
     source = world.root / f"src-{at or label}"
     shutil.rmtree(source, ignore_errors=True)
     hooks = source / ".apm" / "hooks"
-    hooks.mkdir(parents=True)
+    (source if mcp else hooks).mkdir(parents=True)
     manifest = {
-        "name": _SLOT,
+        "name": name,
         "version": "1.0.0",
         "description": "nb",
         "license": "MIT",
@@ -77,10 +85,21 @@ def _twin(
         "dependencies": {"apm": []},
     }
     (source / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
-    hook = {"command": f"echo {label}" if inline else "./scripts/x.sh", "type": "command"}
-    rules = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}
-    (hooks / "hooks.json").write_text(json.dumps(rules), encoding="ascii")
-    if not inline:
+    if mcp:
+        server = {"type": "stdio", "command": "npx", "args": ["y"]}
+        (source / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"nb-server": server}}), encoding="ascii"
+        )
+    else:
+        hook = {"command": f"echo {label}" if inline else "./scripts/x.sh", "type": "command"}
+        rules = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}
+        (hooks / "hooks.json").write_text(json.dumps(rules), encoding="ascii")
+    if mcp:
+        (source / ".apm" / "skills" / "s1").mkdir(parents=True)
+        (source / ".apm" / "skills" / "s1" / "SKILL.md").write_text(
+            f"---\nname: s1\ndescription: a skill\n---\nbody {label}\n", encoding="ascii"
+        )
+    elif not inline:
         (source / ".apm" / "skills" / "s1").mkdir(parents=True)
         (source / ".apm" / "skills" / "s1" / "SKILL.md").write_text(
             f"---\nname: s1\ndescription: a skill\n---\nbody {label}\n", encoding="ascii"
@@ -105,7 +124,7 @@ def _twin(
         )
         assert done.returncode == 0, done.stdout + done.stderr
     shutil.rmtree(scratch, ignore_errors=True)
-    return source / "dist" / f"{_SLOT}-1.0.0"
+    return source / "dist" / f"{name}-1.0.0"
 
 
 def _key(bundle: Path) -> str:
@@ -646,41 +665,113 @@ def _printed_step(said: str) -> str:
     return steps[0]
 
 
+@pytest.mark.parametrize("fault", ["write", "rules"])
 @pytest.mark.parametrize("scope", ["project", "user"])
-def test_a_kept_source_that_cannot_be_dropped_names_its_file_and_the_retry_finishes(
-    lifecycle_world, scope
+def test_a_kept_source_that_cannot_be_dropped_stops_the_uninstall_and_the_retry_finishes(
+    lifecycle_world, scope, fault
 ):
-    """Uninstall removes a keyless bundle's hooks but cannot update its kept source:
-    the error names that file where the user finds it (home-relative under -g), and
-    the printed retry, run as printed without the fault, drops the source and exits 0."""
+    """Uninstall of a keyless bundle cannot update its kept source: the file cannot
+    be replaced (*write*), or its folder's ignore file holds rules APM did not write
+    (*rules*). It exits 1 before removing anything and names that file where the
+    user finds it (home-relative under -g); once fixed, the same command removes
+    the hooks and drops only that bundle's source."""
     world = lifecycle_world
     a = _twin(world, "a")
-    _consumer(world, "keyless", a, scope=scope)
+    other = _twin(world, "o", inline=True, name="nb-other")
+    _consumer(world, "keyless", a, other, scope=scope)
     typed_a = _typed(world, a, scope)
     root = world.home if scope == "user" else world.project
-    installed, said = _run(world, "install", typed_a, scope=scope)
-    assert installed.returncode == 0, said
-    assert (root / _SOURCES).is_file(), said
+    for typed in (typed_a, _typed(world, other, scope)):
+        installed, said = _run(world, "install", typed, scope=scope)
+        assert installed.returncode == 0, said
     assert _slot_files(root, _SLOT), " ".join(sorted(_listing(root)))
+    ignore = root / ".apm-local" / ".gitignore"
+    faults: dict = {"preload": _SOURCES_WRITE_FAULT, "fault": True} if fault == "write" else {}
+    if fault == "rules":
+        ignore.write_text("*\n!notes.txt\n", encoding="utf-8")
+    before = _state(world)
 
-    failed, said = _run(
-        world, "uninstall", typed_a, scope=scope, preload=_SOURCES_WRITE_FAULT, fault=True
-    )
+    failed, said = _run(world, "uninstall", typed_a, scope=scope, **faults)
 
     shown = f"~/{_SOURCES.as_posix()}" if scope == "user" else _SOURCES.as_posix()
-    command = "apm uninstall -g" if scope == "user" else "apm uninstall"
     assert failed.returncode == 1, said
     assert (
-        f"Removed hooks from local bundle '{_SLOT}', but {shown} could not be updated" in said
-        and f"then run '{command} {_SLOT}' again to finish." in said
+        f"Local bundle hooks were not removed: {shown} could not be updated" in said
+        and "Fix that, then retry." in said
     ), said
-    assert not _slot_files(root, _SLOT), said
-    assert (root / _SOURCES).is_file()
-    retried, retried_said = _run(world, *shlex.split(_printed_step(said))[1:], scope=scope)
-    assert retried.returncode == 0, retried_said
-    assert not (root / _SOURCES).exists(), retried_said
+    assert _REMOVED not in said, said
+    assert _state(world) == before, said
+    if fault == "rules":
+        ignore.write_text("*\n", encoding="utf-8")
+    retried, retried_said = _run(world, "uninstall", typed_a, scope=scope)
+    assert retried.returncode == 0 and _REMOVED in retried_said, retried_said
+    assert not _slot_files(root, _SLOT), retried_said
+    kept = json.loads((root / _SOURCES).read_text(encoding="utf-8"))["bundles"]
+    assert set(kept) == {"nb-other"}, kept
     if scope == "project":
         _assert_lock_matches_disk(world)
+
+
+def test_a_keyless_bundle_with_no_hooks_keeps_its_source_and_is_refused(lifecycle_world):
+    """A keyless bundle that ships an MCP server and no hooks keeps its source, yet
+    has no hooks to remove: by name and by path the uninstall exits 1 and changes
+    nothing (as on main), and its source stays."""
+    world = lifecycle_world
+    m = _twin(world, "m", target="claude", mcp=True)
+    _consumer(world, "keyless", m, target="claude")
+    typed_m = _typed(world, m)
+    installed, said = _run(world, "install", typed_m)
+    assert installed.returncode == 0, said
+    assert _SLOT in json.loads((world.project / _SOURCES).read_text(encoding="utf-8"))["bundles"]
+    before = _state(world)
+
+    by_name, name_said = _run(world, "uninstall", _SLOT)
+    by_path, path_said = _run(world, "uninstall", typed_m)
+
+    assert by_name.returncode == 1 and _REMOVED not in name_said, name_said
+    assert (
+        f"{_SLOT} is not installed: no apm.yml dependency or local bundle has that name"
+        in name_said
+    ), name_said
+    assert by_path.returncode == 1 and _NO_HOOKS in path_said, path_said
+    assert _state(world) == before
+
+
+# The step renderer reads the platform as Windows; every other module is unchanged.
+_WINDOWS_SHELL = (
+    "import os, types\n"
+    "import apm_cli.install.manifest_journal as journal\n"
+    "class _Windows(types.ModuleType):\n"
+    "    name = 'nt'\n"
+    "    def __getattr__(self, attr):\n"
+    "        return getattr(os, attr)\n"
+    "journal.os = _Windows('os')\n"
+)
+
+
+def test_a_replacing_path_is_quoted_for_the_shell_that_runs_the_step(lifecycle_world):
+    """B was installed from a path with a space. On Windows the refusal for A quotes
+    that path in double quotes, as cmd and PowerShell read it, never in POSIX single
+    quotes; run as printed, the step removes B's hooks."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    _consumer(world, "keyed", a, b)
+    shutil.copytree(b, world.project / "b dir")
+    typed_a = _typed(world, a)
+    for args in (("install", typed_a), ("install", "b dir")):
+        installed, said = _run(world, *args)
+        assert installed.returncode == 0, said
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a, preload=_WINDOWS_SHELL)
+
+    assert refused.returncode == 1, said
+    assert "Run 'apm uninstall \"b dir\"' to uninstall that bundle instead." in said, said
+    assert _state(world) == before
+    hinted, hinted_said = _run(world, *shlex.split(_printed_step(said))[1:])
+    assert hinted.returncode == 0 and _REMOVED in hinted_said, hinted_said
+    assert not _slot_files(world.project, _SLOT), hinted_said
+    _assert_lock_matches_disk(world)
 
 
 def _hook_only(world, scope: str = "project") -> tuple[str, Path, Path]:

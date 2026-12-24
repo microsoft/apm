@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,7 @@ from apm_cli.install.local_bundle_pending import (
     drop_bundle_exec_type,
     mark_bundle_retiring,
     record_bundle_executables,
+    recorded_sources,
     retiring_bundle_slugs,
 )
 
@@ -141,3 +144,29 @@ def test_skipped_bundle_file_lines_read_the_lock_once_per_version(
     assert len(reads) == 2, reads
     assert lines[0].startswith("Skipped "), lines
     assert all("APM has no record of the bytes" in line for line in lines[1:]), lines
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX named pipes")
+def test_a_kept_sources_file_that_is_a_fifo_reads_as_empty_without_waiting(
+    tmp_path: Path,
+) -> None:
+    """A FIFO where the keyless sources file goes selects nothing and is never
+    waited on: the read returns at once, and the FIFO is left in place."""
+    fifo = tmp_path / ".apm-local" / "local-bundle-sources.json"
+    fifo.parent.mkdir()
+    os.mkfifo(fifo)
+    found: list[dict] = []
+    reader = threading.Thread(
+        target=lambda: found.append(recorded_sources(tmp_path, tmp_path)), daemon=True
+    )
+
+    reader.start()
+    reader.join(timeout=10)
+    blocked = reader.is_alive()
+    if blocked:  # release the reader so the run can end
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(timeout=10)
+
+    assert not blocked, "the read waited on the FIFO"
+    assert found == [{}]
+    assert fifo.exists() and not fifo.is_file()

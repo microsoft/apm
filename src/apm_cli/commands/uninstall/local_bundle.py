@@ -90,10 +90,9 @@ def _owned(bundle_scope: _BundleScope) -> dict[str, tuple[str, ...]]:
 
 
 def _installed_slugs(bundle_scope: _BundleScope) -> set[str]:
-    from ...install.local_bundle_pending import kept_source_slugs, recorded_bundle_slugs
+    from ...install.local_bundle_pending import recorded_bundle_slugs
 
-    recorded = recorded_bundle_slugs(bundle_scope.lock_dir)
-    return {*_owned(bundle_scope), *recorded, *kept_source_slugs(bundle_scope.root)}
+    return set(_owned(bundle_scope)) | set(recorded_bundle_slugs(bundle_scope.lock_dir))
 
 
 def _identities(bundle_scope: _BundleScope) -> dict[str, set[str | None]]:
@@ -229,8 +228,6 @@ def _refuse_replaced_slot(
     key decides, and with no key either the path is refused rather than guessed.
     A slot with no hooks deployed or parked keeps the default refusal.
     """
-    import shlex
-
     from ...core.remediation import (
         LOCAL_BUNDLE_UNINSTALL_REPLACING,
         LOCAL_BUNDLE_UNINSTALL_SLOT,
@@ -239,6 +236,7 @@ def _refuse_replaced_slot(
     from ...core.scope import is_user_scope
     from ...install.local_bundle_handler import bundle_source
     from ...install.local_bundle_pending import slot_record
+    from ...install.manifest_journal import shell_words
 
     record = slot_record(bundle_scope.lock_dir, slug, bundle_scope.root)
     if slug not in _owned(bundle_scope) and not (record and record.exec_types):
@@ -253,7 +251,7 @@ def _refuse_replaced_slot(
         )
         path = _replacing_path(record.source, slug, identities, bundle_scope)
         remedy = (
-            _slot_remedy(LOCAL_BUNDLE_UNINSTALL_REPLACING, user, path=shlex.quote(path))
+            _slot_remedy(LOCAL_BUNDLE_UNINSTALL_REPLACING, user, path=shell_words([path]))
             if path is not None
             else _slot_remedy(
                 LOCAL_BUNDLE_UNINSTALL_SLOT_FROM, user, name=slug, source=record.source.resolved
@@ -632,68 +630,27 @@ _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
 _SOURCES_RECORD = ".apm-local/local-bundle-sources.json"
 
 
-def _finish_records(
-    slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any
-) -> bool:
-    """Drop the hooks entry and the kept source of each bundle whose hooks are gone;
-    ``True`` when one failed.
+def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any) -> bool:
+    """Drop the hooks entry of each bundle whose hooks are gone; ``True`` when one failed.
 
-    A failed update keeps the retiring note, or the kept source, so the same
-    uninstall finishes it (#4987).
+    A failed update keeps the retiring note, so the same uninstall finishes it (#4987).
     """
-    from functools import partial
-
     from ...core.scope import is_user_scope
-    from ...install.local_bundle_pending import drop_bundle_exec_type, forget_bundle_source
-    from ...utils.path_security import PathTraversalError
+    from ...install.local_bundle_pending import drop_bundle_exec_type
 
-    user = is_user_scope(scope)
-    command = "apm uninstall -g" if user else "apm uninstall"
+    command = "apm uninstall -g" if is_user_scope(scope) else "apm uninstall"
     failed = False
     for slug in slugs:
-        retry = f"run '{command} {slug}' again to finish."
-        for base, record, update in (
-            (
-                bundle_scope.lock_dir,
-                _PENDING_RECORD,
-                partial(drop_bundle_exec_type, bundle_scope.lock_dir, slug, "hooks"),
-            ),
-            (
-                bundle_scope.root,
-                _SOURCES_RECORD,
-                partial(forget_bundle_source, bundle_scope.root, slug),
-            ),
-        ):
-            try:
-                update()
-            except PathTraversalError:
-                blocker = _state_blocker(base, base / record)
-                logger.error(
-                    f"Removed hooks from local bundle '{slug}', but "
-                    f"'{_shown_state_path(blocker, bundle_scope, user)}' cannot be used for "
-                    f"APM's local state. Move it aside; nothing else is needed."
-                )
-            except (OSError, ValueError) as exc:
-                logger.error(
-                    f"Removed hooks from local bundle '{slug}', but "
-                    f"{_shown_state_path(base / record, bundle_scope, user)} could not be "
-                    f"updated ({exc}). Fix access to that file, then {retry}"
-                )
-            else:
-                continue
+        try:
+            drop_bundle_exec_type(lock_dir, slug, "hooks")
+        except (OSError, ValueError) as exc:
             failed = True
-            break
+            logger.error(
+                f"Removed hooks from local bundle '{slug}', but {_PENDING_RECORD} could not "
+                f"be updated ({exc}). Fix access to that file, then run '{command} {slug}' "
+                "again to finish."
+            )
     return failed
-
-
-def _state_blocker(base: Path, path: Path) -> Path:
-    """The component of *path* below *base* that refused the write, else *path*."""
-    from ...utils.path_security import first_symlink_component
-
-    try:
-        return first_symlink_component(base, path) or path
-    except (OSError, ValueError):
-        return path
 
 
 def _shown_state_path(path: Path, bundle_scope: _BundleScope, user: bool) -> str:
@@ -1479,16 +1436,15 @@ def uninstall_local_bundles(
         retire_bundle_hooks,
     )
     from ...install.local_bundle_pending import (
-        kept_source_slugs,
+        forget_bundle_source,
         mark_bundle_retiring,
         retiring_bundle_slugs,
     )
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
     deployed = _owned(bundle_scope)
-    # An earlier uninstall removed these hooks but could not update the record (#4987),
-    # or, keyless, could not drop the kept source.
-    resuming = retiring_bundle_slugs(lock_dir, "hooks") | kept_source_slugs(root)
+    # An earlier uninstall removed these hooks but could not update the record (#4987).
+    resuming = retiring_bundle_slugs(lock_dir, "hooks")
     missing = [slug for slug in slugs if slug not in deployed and slug not in resuming]
     for slug in missing:
         logger.error(
@@ -1532,6 +1488,18 @@ def uninstall_local_bundles(
         return
     # Read first: the hook records that name a bundle's package id leave with its hooks.
     mcp_owners = _mcp_owner_tokens(slugs, bundle_scope)
+    # A keyless bundle's kept source goes before its hooks: a failed update removes
+    # nothing, and the retry is the same command.
+    try:
+        for slug in slugs:
+            forget_bundle_source(root, slug)
+    except (OSError, ValueError) as exc:
+        shown = _shown_state_path(root / _SOURCES_RECORD, bundle_scope, is_user_scope(scope))
+        logger.error(
+            f"Local bundle hooks were not removed: {shown} could not be updated ({exc}). "
+            "Fix that, then retry."
+        )
+        sys.exit(1)
     try:
         for slug in slugs:
             mark_bundle_retiring(lock_dir, slug, "hooks")
@@ -1560,7 +1528,7 @@ def uninstall_local_bundles(
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))
     # Pending state goes only for a bundle whose hooks are confirmed gone.
     record_failed = _finish_records(
-        [slug for slug in slugs if slug not in left], bundle_scope, scope=scope, logger=logger
+        [slug for slug in slugs if slug not in left], lock_dir, scope=scope, logger=logger
     )
     # Every failure is reported, each with its own recovery step, before exiting.
     failed = [slug for slug in slugs if slug in left]

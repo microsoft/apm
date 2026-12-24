@@ -171,14 +171,16 @@ def _sources_path(state_root: Path) -> Path:
 def _read_sources(state_root: Path) -> dict[str, dict]:
     """The keyless sources under *state_root*; empty when missing, unreadable or not
     in a plain folder of this root, so a path uninstall refuses rather than guesses
-    (fails closed) and another root's state never selects a slot here."""
-    from ..utils.path_security import has_symlink_component
+    (fails closed) and another root's state never selects a slot here. A file that
+    is not regular (a FIFO) reads as empty, never waited on."""
+    from ..utils.path_security import has_symlink_component, read_regular_file
 
     path = _sources_path(state_root)
     if has_symlink_component(Path(state_root), path):
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))  # sealed-source-exempt: APM state
+        raw = read_regular_file(path)  # sealed-source-exempt: APM state
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return {}
     bundles = data.get("bundles") if isinstance(data, dict) else None
@@ -193,11 +195,6 @@ def recorded_sources(scope_dir: Path, state_root: Path) -> dict[str, str]:
         for slug, entry in entries.items()
         if isinstance(entry, dict) and isinstance(entry.get("source"), str)
     }
-
-
-def kept_source_slugs(state_root: Path) -> set[str]:
-    """The slugs whose keyless source *state_root*'s local state still keeps."""
-    return set(_read_sources(state_root))
 
 
 def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None) -> bool:
@@ -242,11 +239,11 @@ def unkept_source_warning(slug: str, *, user_scope: bool) -> str:
 
 
 def forget_bundle_source(state_root: Path, slug: str) -> None:
-    """Forget *slug*'s kept source for an uninstall; raises when it cannot, so the
-    same uninstall finishes it."""
+    """Forget *slug*'s kept source for an uninstall; raises when it cannot, the
+    folder's ignore rules included, so the uninstall stops before removing anything."""
     bundles = _read_sources(state_root)
-    if bundles.pop(slug, None) is not None:
-        _write_sources(state_root, bundles)
+    if bundles.pop(slug, None) is not None and not _write_sources(state_root, bundles):
+        raise ValueError(f"{_sources_path(state_root).parent.name}/.gitignore holds other rules")
 
 
 def _write_sources(state_root: Path, bundles: dict[str, dict]) -> bool:
