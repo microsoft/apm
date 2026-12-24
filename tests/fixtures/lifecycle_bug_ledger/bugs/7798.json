@@ -1,6 +1,6 @@
 {
   "issue": 7798,
-  "pr": 7798,
+  "pr": 7815,
   "fixed_in": "Unreleased",
   "summary": "After #7753, a Git directory without commondir whose config APM cannot fully read (an [include]/[includeIf], an over-limit file or a line Git rejects) still passed as this checkout's when it also held a hand-made gitdir back-pointer to the checkout's .git file: git_checkout._linked_worktree saved the UnreadGitConfigError and checked the back-pointer first. Git writes a gitdir back-pointer only beside commondir, so for a non-linked Git directory the unread-config refusal is now raised before the back-pointer is read: only personal settings are off, with the same [!] line and printed step, and the team install and apm.lock.yaml are unchanged.",
   "failure_modes": [
