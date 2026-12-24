@@ -441,3 +441,44 @@ def test_the_notice_finds_the_registry_the_lockfile_records(
         world.install()
 
     _assert_declared_package(world, "acme/team/skills/alpha", _ALL)
+
+
+@pytest.mark.parametrize("default", [True, False], ids=["default", "registry-from-lock"])
+def test_an_install_into_another_root_prints_the_notice(
+    tmp_path: Path, apm_binary_path: Path, default: bool
+) -> None:
+    """``--root`` keeps apm.yml here and writes the lockfile and packages there."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    root = world.isolated.work_root / "deploy"
+    root.mkdir()
+
+    with world.serve():
+        world.install("--root", str(root))
+        if not default:
+            manifest = load_yaml(world.project / "apm.yml")
+            del manifest["registries"]["default"]
+            dump_yaml(manifest, world.project / "apm.yml")
+        result = world.attempt("install", "--root", str(root))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "apm.lock.yaml").is_file()
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert len(_notices(result)) == 1, result.stdout + result.stderr
+
+
+def test_a_user_scope_notice_names_the_user_scope_command(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """User scope keeps apm.yml and the lockfile in ``$APM_HOME``, not in the project."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+
+    with world.serve():
+        home = Path(world.env.get("APM_HOME") or Path(world.env["HOME"]) / ".apm")
+        home.mkdir(parents=True, exist_ok=True)
+        shutil.move(world.project / "apm.yml", home / "apm.yml")
+        result = world.attempt("install", "-g")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home / "apm.lock.yaml").is_file()
+    (notice,) = _notices(result)
+    assert "then run 'apm install -g'" in notice

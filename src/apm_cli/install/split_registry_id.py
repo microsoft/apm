@@ -36,7 +36,12 @@ def _path_entries(manifest_path: Path) -> set[str]:
 
 
 def split_id_notices(
-    package: Any, manifest_path: Path, *, user_scope: bool, policy_provider: Callable[[], Any]
+    package: Any,
+    manifest_path: Path,
+    lock_dir: Path,
+    *,
+    user_scope: bool,
+    policy_provider: Callable[[], Any],
 ) -> list[str]:
     """One line per entry of *package* whose registry also serves ``<id>/<path>``.
 
@@ -56,7 +61,7 @@ def split_id_notices(
     if policy is not None and policy.enforcement != "block":
         policy = None
     # Without a default registry, the lock row names the one that serves an entry.
-    locked = LockFile.read(get_lockfile_path(manifest_path.parent))
+    locked = LockFile.read(get_lockfile_path(lock_dir))
     resolver = RegistryPackageResolver(registries)
     notices = []
     for dep in (*package.get_apm_dependencies(), *package.get_dev_apm_dependencies()):
@@ -80,22 +85,25 @@ def split_id_notices(
 
 
 def warn_split_ids_on_install(ctx: InstallContext) -> None:
-    """Print the notices of an install; they never change its outcome."""
-    from apm_cli.core.scope import InstallScope, manifest_file
+    """Print the notices of an install; they never change its outcome.
+
+    ``--root`` moves the lockfile (``ctx.apm_dir``), not ``apm.yml``.
+    """
+    from apm_cli.core.scope import InstallScope, get_manifest_path, manifest_root
     from apm_cli.policy.install_preflight import prefetch_identity_policy
 
     if ctx.logger is None or ctx.apm_dir is None:
         return
-    manifest_path = manifest_file(ctx.apm_dir)
+    manifest_path = get_manifest_path(ctx.scope or InstallScope.PROJECT)
     if manifest_path.is_file():
         user_scope = ctx.scope is InstallScope.USER
+        policy_root = manifest_root(ctx.project_root, user_scope=user_scope)
         for notice in split_id_notices(
             ctx.apm_package,
             manifest_path,
+            ctx.apm_dir,
             user_scope=user_scope,
-            policy_provider=lambda: prefetch_identity_policy(
-                manifest_path.parent, no_policy=ctx.no_policy
-            ),
+            policy_provider=lambda: prefetch_identity_policy(policy_root, no_policy=ctx.no_policy),
         ):
             ctx.logger.warning(notice)
 
@@ -126,6 +134,7 @@ def warn_split_ids_on_audit(
         notices = split_id_notices(
             package,
             manifest_path,
+            project_root,
             user_scope=is_user_workspace(project_root),
             policy_provider=policy_provider
             or (lambda: prefetch_identity_policy(project_root, no_policy=no_policy)),
