@@ -388,3 +388,49 @@ def test_only_apm_s_own_script_path_takes_the_earlier_spelling(
     )
 
     assert (verdict(entry, "PreToolUse") is Leaf.PROVEN) is proven
+
+
+_OWN_LITERAL = "'\"$HOME\"/.claude/hooks/pkg/notes'"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("written", "verdict_is"),
+    [
+        (f"$HOME/.claude/hooks/pkg/scripts/x.sh {_OWN_LITERAL}", "PROVEN"),
+        ("$HOME/.claude/hooks/pkg/scripts/x.sh '$HOME/.claude/hooks/pkg/notes'", "KEEP_AND_NAME"),
+        (f'"$HOME"/.claude/hooks/pkg/scripts/x.sh {_OWN_LITERAL}', "PROVEN"),
+    ],
+    ids=["earlier-apm-entry", "quote-dropping-edit", "current-entry"],
+)
+def test_an_author_literal_under_apm_s_own_path_keeps_its_bytes_in_the_earlier_form(
+    tmp_path, monkeypatch, written: str, verdict_is: str
+) -> None:
+    """The package's own ``'"$HOME"/.claude/hooks/pkg/notes'`` argument was never respelled
+    by APM, so an entry the user edited to drop those quotes is kept and named, not proven."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "John Doe"
+    home.mkdir()
+    for key, value in {"HOME": home, "USERPROFILE": home, "APM_HOME": home / ".apm"}.items():
+        monkeypatch.setenv(key, str(value))
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    hook = {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": f"./scripts/x.sh {_OWN_LITERAL}"}],
+    }
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": written}]}
+
+    verdict = leaf_entry_verdict(
+        _profile("claude"), home / ".claude" / "settings.json", {"org/pkg", _LEAF}
+    )
+
+    assert verdict(entry, "PreToolUse") is Leaf[verdict_is]

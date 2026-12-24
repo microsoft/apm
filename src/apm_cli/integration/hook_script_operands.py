@@ -23,7 +23,8 @@ import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from apm_cli.utils.path_security import is_anchored_path
 
@@ -578,16 +579,22 @@ def home_form(key: str, homes: list[str], own: str, new: str) -> str:
     return key
 
 
-def earlier_form(key: str, pairs: tuple[tuple[str, str], ...], own: str) -> str:
-    """*key* as an APM before #7711 spelled its paths into *own* (one shell word since).
-
-    Only a prefix right before a tail of *own* (``.claude/hooks/<leaf>/``, ``hooks/<leaf>/``)
-    is respelled: a package's own ``"$HOME"/notes`` literal stays byte-sensitive.
+@dataclass(frozen=True)
+class EarlierHomeSpelling:
+    """*home*'s hook path spelling as an APM before #7711 wrote it: no shell-word escapes,
+    home unquoted. A render of the package source through it respells only the paths
+    APM rewrites; an author's literal keeps its bytes, even under APM's own path.
     """
-    parts = own.split("/")
-    tails = ["/".join(parts[index:]) for index in range(len(parts) - 2)]
-    for written, earlier in pairs:
-        for tail in tails:
-            found, put = json.dumps(f"{written}/{tail}"), json.dumps(f"{earlier}/{tail}")
-            key = key.replace(found[1:-1], put[1:-1])
-    return key
+
+    home: Any
+
+    def for_handler(self, handler: Any) -> EarlierHomeSpelling | None:
+        return self if self.home.for_handler(handler) else None
+
+    def anchor(self, path: Path, selector: str | None, *, quote: str) -> str:
+        reference = self.home.reference_for(selector or "command", quote=quote)
+        try:
+            relative = path.relative_to(Path.home().resolve()).as_posix()
+        except ValueError:
+            relative = None
+        return str(path) if reference is None or relative is None else f"{reference}/{relative}"

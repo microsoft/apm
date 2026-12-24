@@ -9,6 +9,7 @@ import os
 from collections import Counter
 from collections.abc import Callable
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,7 @@ from apm_cli.integration.hook_event_validation import canonical_hook_order as ca
 from apm_cli.integration.hook_event_validation import (
     require_hook_event_lists as require_hook_event_lists,
 )
-from apm_cli.integration.hook_script_operands import earlier_form, home_form
+from apm_cli.integration.hook_script_operands import EarlierHomeSpelling, home_form
 from apm_cli.integration.user_config_reader import reject_duplicate_keys, reject_non_json_constant
 from apm_cli.utils.path_security import (
     NotRegularFileError,
@@ -1153,15 +1154,19 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
     deploy_root = json_path.parent
     for _ in Path(target.root_dir).parts:
         deploy_root = deploy_root.parent
+    home = HookIntegrator._home_reference_for_hook_rewrite(target, True)
+    earlier = home.earlier_spellings(json_path.parent) if home else ()
+    render = partial(
+        _rendered_keys, HookIntegrator(), SimpleNamespace(install_path=install_path), leaf,
+        target, config, deploy_root, True, target.name != "gemini",
+    )  # fmt: skip  # an untranslated Gemini matcher is not today's render
     try:
-        exact = _rendered_keys(
-            HookIntegrator(), SimpleNamespace(install_path=install_path), leaf,
-            target, config, deploy_root, True, target.name != "gemini",
-        )  # fmt: skip  # an untranslated Gemini matcher is not today's render
+        exact = render()
+        # The earlier APM's own bytes, re-rendered from source: an author literal is unchanged.
+        prior = render(home_reference=EarlierHomeSpelling(home)) if earlier else exact
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return package, None, None
     own = f"{target.root_dir}/hooks/{leaf}/"
-    home = HookIntegrator._home_reference_for_hook_rewrite(target, True)
     # Only the prefix the render itself writes before APM's own path under home,
     # removed (0.12.0, 0.13.0) or as the absolute home folder (0.24.1).
     absolute = {str(deploy_root), str(deploy_root.resolve())}
@@ -1169,17 +1174,16 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
         absolute = set()
     reference = {home.reference} if home and home.reference else set()
     homes = sorted(absolute | reference, key=len, reverse=True)
-    earlier = home.earlier_spellings(json_path.parent) if home else ()
     # The home forms are rewritten from the unquoted spelling an earlier APM wrote.
     homed = {
-        event: {earlier_form(key, earlier, own) for key in keys}
+        event: keys
         | {
-            home_form(earlier_form(key, earlier, own), homes, own, new)
+            home_form(key, homes, own, new)
             for key in keys
             for new in ["", *absolute]
             if target.name in ("claude", "codex", "gemini")
         }
-        for event, keys in exact.items()
+        for event, keys in prior.items()
     }
     return package, _keys_by(exact), _keys_by(homed)
 
