@@ -409,20 +409,20 @@ def _spellings(path: str, prefixes: list[tuple[str, str]]) -> set[str]:
     return found
 
 
-def _referenced_file_exists(named: str, pinned_modules: Path | None) -> bool:
+def _referenced_file_exists(named: str, pinned_modules: tuple[Path, Path] | None) -> bool:
     """The file *named* (live coordinates) exists where the proof may look.
 
-    With a pinned replay copy, a package file is checked there, not in the
-    live tree: on a cold CI checkout there is no live ``apm_modules`` at
-    all, and an unverified live cache must not prove the claim either
-    (#7707 review). A file outside ``apm_modules`` has no pinned copy and
-    is checked live, as before.
+    *pinned_modules* is ``(live apm_modules, its pinned replay copy)``: a package file
+    under that live folder is checked in the copy, not the live tree, since on a cold CI
+    checkout there is no live ``apm_modules`` and an unverified live cache must not prove
+    the claim (#7707 review). Any other file, a project file included even when an
+    ancestor folder is named ``apm_modules``, is checked live (#7906).
     """
     if pinned_modules is not None:
-        parts = Path(named).parts
-        if "apm_modules" in parts:
-            index = parts.index("apm_modules")
-            return pinned_modules.joinpath(*parts[index + 1 :]).is_file()
+        live_modules, copy = pinned_modules
+        for root in {os.path.abspath(live_modules), os.path.realpath(live_modules)}:
+            with contextlib.suppress(ValueError):
+                return copy.joinpath(Path(named).relative_to(root)).is_file()
     return os.path.isfile(named)
 
 
@@ -432,7 +432,7 @@ def _earlier_links(
     live: Path,
     *,
     parenthesised_only: bool = False,
-    pinned_modules: Path | None = None,
+    pinned_modules: tuple[Path, Path] | None = None,
 ) -> tuple[list[str], bool] | None:
     """``(old targets by position, parenthesised)`` when *deployed* differs from
     *rendered* only in link targets an earlier rule wrote; *parenthesised* says a
@@ -512,7 +512,7 @@ def trusts_earlier_spelling(
     expected: list[str] | None = None,
     *,
     parenthesised_only: bool = False,
-    pinned_modules: Path | None = None,
+    pinned_modules: tuple[Path, Path] | None = None,
 ) -> bool:
     """The one owner of "is *deployed* APM's own render, written with an earlier link
     spelling?" (#7410). Frozen install, install's baseline and audit all ask it.
@@ -543,7 +543,7 @@ def _trusted_link_entry(
     expected: list[str] | None = None,
     *,
     parenthesised_only: bool = False,
-    pinned_modules: Path | None = None,
+    pinned_modules: tuple[Path, Path] | None = None,
 ) -> RetiredRender | None:
     """The retired entry proving *deployed*, or ``None``: :data:`LINK_SPELLING` for an
     earlier HOME/APM_HOME spelling, :data:`PARENTHESISED_LINK` when a parenthesised
@@ -767,6 +767,12 @@ def mark_stale(
 
     scratch = scratch_root.resolve()
     captured = _CAPTURES.get(str(scratch), {})
+    pinned = None
+    if pinned_modules is not None:
+        from apm_cli.core.scope import InstallScope, get_modules_dir
+
+        live = get_modules_dir(InstallScope.USER) if user_scope else deployment_root / "apm_modules"
+        pinned = (live, pinned_modules)
     external = [target for target in targets if target.managed_deploy_root is not None]
     frame = deployment_frame(scratch, deployment_root, external)
     locked: dict[str, list[str]] | None = None
@@ -784,7 +790,7 @@ def mark_stale(
                 claim,
                 locked.get(claim[1], []),
                 parenthesised_only=not user_scope,
-                pinned_modules=pinned_modules,
+                pinned_modules=pinned,
             )
         ):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
@@ -797,7 +803,7 @@ def _replay_proves_link_spelling(
     expected: list[str],
     *,
     parenthesised_only: bool = False,
-    pinned_modules: Path | None = None,
+    pinned_modules: tuple[Path, Path] | None = None,
 ) -> bool:
     """A user-scope Markdown file the replay rendered with today's links (#7410)."""
     replayed, _key, live = claim

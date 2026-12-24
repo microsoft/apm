@@ -13,7 +13,6 @@ from dataclasses import replace
 
 import pytest
 
-from apm_cli.deps.lockfile import LockFile
 from apm_cli.install import retired_renders
 from apm_cli.install.retired_renders import RETIRED_RENDERS, RenderInputs, RetiredRender
 
@@ -139,48 +138,6 @@ def test_a_passing_run_names_advisory_stale_and_policy_warnings_on_separate_line
         "warn:3 check(s) passed; 1 reports violations under 'enforcement: warn' and fail "
         "once the policy switches to block.",
     ]
-
-
-# One package deploying one Copilot hook file with one locked hash.
-_LOCK = """\
-lockfile_version: '4'
-dependencies:
-- repo_url: _local/kit
-  name: kit
-  source: local
-  local_path: ../kit
-  deployed_files:
-  - {rel}
-  deployed_file_hashes:
-    {rel}: sha256:{digest}
-deployments:
-- kind: project-relative
-  target: copilot
-  value: {rel}
-  scope: project
-  owners:
-  - ../kit
-  active_owner: ../kit
-  content_hash: sha256:{digest}
-""".replace("{digest}", "0" * 64)
-
-
-def _unreadable(monkeypatch, target) -> None:
-    """Every read of *target* fails as an unreadable file does."""
-    from pathlib import Path
-
-    real = Path.read_bytes
-
-    def read_bytes(self):
-        if self == target:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self)
-
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    monkeypatch.setattr(
-        "apm_cli.utils.content_hash.compute_file_hash",
-        lambda path, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied", str(path))),
-    )
 
 
 _FOLDER = "/p/.agents/skills/p-linked"

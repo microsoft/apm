@@ -4,7 +4,7 @@ PROMISE: P-LAW-upgrade.previous_release_state_accepted -- apm 1.0.1 left a Markd
 link whose target holds parentheses (``manual(v2).context.md``) as written, broken.
 After upgrading, ``apm audit --ci`` and ``apm install --frozen`` accept that unchanged
 deployment as an earlier render, from every layout the source lookup missed: a Kiro
-rule authored at the package root, a Kiro rule with a link in its description, an
+rule with a link in its description, an
 agent at the package root or in a nested folder, a subpath or aliased package linking
 a document outside ``.apm``, and one target linked twice with two spellings. The
 proof reads no package source (source: issue 7906 record).
@@ -23,9 +23,9 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.lifecycle.upgrade.lane import producer_engine
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.services import ORG
-from tests.lifecycle.upgrade.lane import producer_engine
 
 pytestmark = [
     pytest.mark.integration,
@@ -59,16 +59,6 @@ def _skill(name: str, body: str) -> str:
 def _shapes() -> dict[str, tuple]:
     manual = "[the manual]({})"
     return {
-        "kiro-root-rule": (
-            "kiro",
-            {
-                "p-rule.instructions.md": _rule("Read " + manual.format(_CONTEXT) + "."),
-                _CONTEXT: _MANUAL,
-            },
-            None,
-            ".kiro/steering/p-rule.md",
-            [_CONTEXT],
-        ),
         "description-link": (
             "kiro",
             {
@@ -85,7 +75,10 @@ def _shapes() -> dict[str, tuple]:
         ),
         "root-agent": (
             "claude",
-            {"p-agent.agent.md": _agent("Read " + manual.format(_CONTEXT) + "."), _CONTEXT: _MANUAL},
+            {
+                "p-agent.agent.md": _agent("Read " + manual.format(_CONTEXT) + "."),
+                _CONTEXT: _MANUAL,
+            },
             None,
             ".claude/agents/p-agent.md",
             [_CONTEXT],

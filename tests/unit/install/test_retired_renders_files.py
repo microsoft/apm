@@ -7,14 +7,58 @@ logic: these cases write packages and deployed files under ``tmp_path``.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.install import retired_renders
 from apm_cli.install.retired_renders import RETIRED_RENDERS, RenderInputs
+from tests.unit.install.test_retired_renders import _SAMPLES
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-retired-render-stale")]
+
+
+# One package deploying one Copilot hook file with one locked hash.
+_LOCK = """\
+lockfile_version: '4'
+dependencies:
+- repo_url: _local/kit
+  name: kit
+  source: local
+  local_path: ../kit
+  deployed_files:
+  - {rel}
+  deployed_file_hashes:
+    {rel}: sha256:{digest}
+deployments:
+- kind: project-relative
+  target: copilot
+  value: {rel}
+  scope: project
+  owners:
+  - ../kit
+  active_owner: ../kit
+  content_hash: sha256:{digest}
+""".replace("{digest}", "0" * 64)
+
+
+def _unreadable(monkeypatch, target) -> None:
+    """Every read of *target* fails as an unreadable file does."""
+    from pathlib import Path
+
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if self == target:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(
+        "apm_cli.utils.content_hash.compute_file_hash",
+        lambda path, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied", str(path))),
+    )
 
 
 def test_captured_inputs_survive_the_live_render_mutating_them(tmp_path) -> None:
@@ -510,3 +554,51 @@ def test_a_primitive_named_ancestor_folder_does_not_pick_the_layout(tmp_path) ->
     assert retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
     )
+
+
+@pytest.mark.parametrize("source", ["project-local", "package"])
+def test_a_project_under_an_ancestor_apm_modules_folder_proves_its_earlier_render(
+    tmp_path, source
+) -> None:
+    """#7906 (Copilot on O7): the checkout sits under a folder named ``apm_modules``.
+    A project file is checked live and a package file in the pinned copy, by the live
+    ``apm_modules`` of this deployment, never by the first such folder in the path, so
+    an unchanged earlier render with a parenthesised link is stale, not drift."""
+    import os
+
+    from apm_cli.install.drift import DriftFinding
+
+    live, scratch = tmp_path / "apm_modules" / "proj", tmp_path / "scratch"
+    rel = ".agents/skills/p-linked/SKILL.md"
+    old = "../../context/manual(v2).context.md"
+    if source == "project-local":
+        manual = live / ".apm" / "context" / "manual(v2).context.md"
+        (scratch / "apm_modules").mkdir(parents=True)
+    else:
+        for root in (live, scratch):
+            copy = root / "apm_modules" / "org" / "p-linked" / ".apm" / "context"
+            copy.mkdir(parents=True)
+            (copy / "manual(v2).context.md").write_text("# Manual\n", encoding="ascii")
+        manual = live / "apm_modules" / "org" / "p-linked" / ".apm" / "context"
+        manual = manual / "manual(v2).context.md"
+    manual.parent.mkdir(parents=True, exist_ok=True)
+    manual.write_text("# Manual\n", encoding="ascii")
+    deployed = live / rel
+    deployed.parent.mkdir(parents=True)
+    deployed.write_bytes(f"Read [the manual]({old}).\n".encode("ascii"))
+    new = os.path.relpath(manual, deployed.parent).replace("\\", "/")
+    replayed = scratch / rel
+    replayed.parent.mkdir(parents=True)
+    replayed.write_text(f"Read [the manual]({new}).\n", encoding="ascii")
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
+    )
+    finding = DriftFinding(path=rel, kind="modified", inline_diff="diff")
+
+    marked = retired_renders.mark_stale(
+        [finding], scratch, live, lock=lock, pinned_modules=scratch / "apm_modules"
+    )
+
+    assert [(f.path, f.kind) for f in marked] == [(rel, "stale")]
