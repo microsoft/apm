@@ -431,7 +431,7 @@ def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
 
     others = [drift for drift in drifted if drift.owner != LOCAL_BUNDLE_OWNER]
     advice = []
-    if others:
+    if others or not drifted:  # unresolved paths alone keep the general steps (#7522 review)
         exportable = any(is_upstream_package(drift.owner, lockfile) for drift in others)
         choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
         advice.append(either_sentence(*choices))

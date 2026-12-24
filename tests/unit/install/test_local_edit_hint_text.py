@@ -139,3 +139,16 @@ def test_a_retired_windsurf_hook_config_is_not_a_merged_config(tmp_path, monkeyp
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     assert not is_merged_hook_config(".codeium/windsurf/hooks.json")
     assert not is_merged_hook_config(".windsurf/hooks.json")
+
+
+def test_a_frozen_refusal_with_only_unresolved_paths_still_names_a_recovery_step() -> None:
+    """#7522 review: a frozen refusal whose only findings are unresolved deployed paths
+    (a deployed file replaced by a symlink) has no hash drift; it still names the
+    recovery steps main printed, never a bare 'nothing was deployed'."""
+    from apm_cli.core.remediation import either_sentence
+    from apm_cli.install.local_edits import edited_file_remediations, frozen_file_advice
+
+    advice = frozen_file_advice([], None, False)
+
+    assert advice, "no recovery step"
+    assert advice == either_sentence(*edited_file_remediations(user_scope=False, exportable=False))
