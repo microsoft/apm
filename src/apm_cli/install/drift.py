@@ -133,6 +133,8 @@ class ReplayConfig:
     records: bool = True
     # Cleanup evidence (#3701) also renders targets the lock recorded.
     include_recorded_targets: bool = False
+    # Cleanup evidence renders the executables the lock records as deployed.
+    recorded_exec_authority: bool = False
     # Gets (package key, deployed paths, scratch root) right after each render (#5048).
     on_package: Callable[[str, list[str], Path], None] | None = None
 
@@ -340,18 +342,15 @@ def _materialize_install_path(
         from apm_cli.deps.registry.auth import (
             dependency_ref_with_registry_name_from_lockfile,
         )
+        from apm_cli.install.registry_wiring import replay_locked_package
 
         download_ref = dependency_ref_with_registry_name_from_lockfile(
             dep_ref,
             registries or {},
             locked_dep=lock_dep,
         )
-        package_info = registry_resolver.download_from_lockfile(
-            download_ref,
-            candidate,
-            resolved_url=lock_dep.resolved_url,
-            resolved_hash=lock_dep.resolved_hash,
-            version=lock_dep.version,
+        package_info = replay_locked_package(
+            registry_resolver, download_ref, candidate, lock_dep, lockfile
         )
     else:
         if downloader is None:
@@ -633,14 +632,14 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
 
     logger.replay_start()
     replayed_count = 0
-    from apm_cli.install.exec_gate import ReplayExecAllowMap
+    from apm_cli.install.drift_replay_support import replay_exec_allow_map_type
 
     served = ReplayRecords.for_replay(
         config, project_root, lock, targets, integrators, scratch_root, enabled=config.records
     )
     # The records' discovery and the executables gate share one policy fetch.
     config = served.config
-    gated_allow_map = ReplayExecAllowMap(
+    gated_allow_map = replay_exec_allow_map_type(config)(
         project_root, config.policy_provider, user_scope=config.user_scope, targets=targets
     )
     local_parent_index = build_local_parent_index(lock)

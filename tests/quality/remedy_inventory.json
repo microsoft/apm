@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 869,
+  "unmapped_ceiling": 868,
   "ceiling_history": [
     {
       "from": 848,
@@ -112,7 +112,6 @@
       "placeholders": [],
       "catalog": [
         "pack-dependency-unattested",
-        "pack-lockfile-missing",
         "pack-skill-subset-missing"
       ]
     },
@@ -125,6 +124,26 @@
       ]
     },
     {
+      "id": "src/apm_cli/bundle/pack_lock.py::read_pack_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:6",
+      "outcome": "apm.lock.yaml records lifecycle/p-skill and the next pack lists its skill"
+    },
+    {
+      "id": "src/apm_cli/bundle/pack_lock.py::unlocked_dependency_warnings | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "pack-lockfile-missing"
+      ],
+      "step": "P02:8",
+      "outcome": "apm.lock.yaml records lifecycle/p-lsp and the next pack lists .lsp.json, naming nothing unrecorded"
+    },
+    {
       "id": "src/apm_cli/bundle/packer.py::pack_bundle | apm audit",
       "command": "apm audit",
       "placeholders": []
@@ -134,8 +153,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "pack-installed-files-missing",
-        "pack-lockfile-missing"
+        "pack-installed-files-missing"
       ]
     },
     {
@@ -4597,6 +4615,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/scope_guards.py::refuse_project_install_in_apm_home.guarded | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved-global"
+      ],
+      "step": "J07:11",
+      "outcome": "the printed user-scope install records the user packages in ~/.apm/apm.lock.yaml and a second run changes nothing"
+    },
+    {
       "id": "src/apm_cli/install/service.py::InstallService._enforce_frozen_no_rewrite | apm install --no-frozen",
       "command": "apm install --no-frozen",
       "placeholders": [],
@@ -4791,8 +4819,15 @@
       "placeholders": [],
       "catalog": [
         "withheld-hook-entry-unrecorded",
-        "withheld-hook-file-unrecorded",
         "withheld-hook-paths-unchecked"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/_hook_dropped_targets.py::_name_kept_unreadable | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "hook-config-unreadable"
       ]
     },
     {
@@ -4801,14 +4836,6 @@
       "placeholders": [],
       "catalog": [
         "hook-sidecar-unreadable"
-      ]
-    },
-    {
-      "id": "src/apm_cli/integration/_hook_dropped_targets.py::reconcile_dropped_targets | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "hook-config-unreadable"
       ]
     },
     {
@@ -4936,11 +4963,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm install -g",
-      "command": "apm install -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall",
       "command": "apm uninstall",
       "placeholders": [],
@@ -4949,15 +4971,20 @@
       ]
     },
     {
-      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
-    },
-    {
       "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall -g {packages} --trust-lockfile",
       "command": "apm uninstall -g {packages} --trust-lockfile",
       "placeholders": [
         "{packages}"
+      ]
+    },
+    {
+      "id": "src/apm_cli/integration/cleanup_support.py::uninstall_evidence_remedies | apm uninstall {packages}",
+      "command": "apm uninstall {packages}",
+      "placeholders": [
+        "{packages}"
+      ],
+      "catalog": [
+        "uninstall-evidence-denied-hook"
       ]
     },
     {

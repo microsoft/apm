@@ -54,16 +54,13 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
     """
     from apm_cli.cache.deploy_store import (
         package_record_key,
-        replayable_file_modes,
+        recordable_file_mode,
         stage_record,
         staged_file,
     )
     from apm_cli.policy.outcome_routing import effective_policy_fingerprint
     from apm_cli.version import get_version
 
-    # Under umask 0002, copy2 preserves the checkout's 0644 while newly
-    # created files get 0664. Neither requires an executable replay.
-    replay_modes = replayable_file_modes()
     fetch = getattr(ctx, "policy_fetch", None)
     policy = effective_policy_fingerprint(
         fetch, disabled=fetch is None and bool(getattr(ctx, "no_policy", False))
@@ -72,6 +69,7 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
     previous = getattr(ctx, "existing_lockfile", None)
     version = get_version()
     root = ctx.project_root
+    stores: dict = {}  # the deploy store, opened on the first lookup this run only
     for dep_key, dep in lockfile.dependencies.items():
         verified = ctx.package_hashes.get(dep_key)
         lock_hashes = dict(getattr(dep, "deployed_file_hashes", None) or {})
@@ -79,13 +77,19 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
         if not verified or dep.content_hash != verified or not lock_hashes:
             continue
         files: dict[str, list[str]] = {}
+        modes: dict[str, int] = {}
         ascii_only = True
         for rel, value in lock_hashes.items():
             staged = staged_file(root / rel) if rel in produced else None
             if staged is None or f"sha256:{staged[0]}" != value or staged[1] is None:
                 break
-            if _file_mode(root / rel) not in replay_modes:
+            mode = _file_mode(root / rel)
+            kind = recordable_file_mode(mode)
+            if kind is None:
+                # A mode a replay cannot reproduce: the package takes the full run.
                 break
+            if kind == "exec":
+                modes[rel] = mode
             files[rel] = [staged[0], staged[1]]
             ascii_only = ascii_only and staged[2]
         else:
@@ -100,11 +104,28 @@ def stage_package_records(ctx: InstallContext, lockfile: LockFile) -> None:
                 version,
                 ctx.scope,
             )
-            if body is None:
+            # Read when a converged re-run needs its body, or when a run without this lock
+            # row kept a deployed file it did not write (it adopts the files and renders a
+            # body, keeping a user's mode as well); never on a run that wrote every file.
+            earlier = (
+                _earlier_record(dep, ctx, version, stores)
+                if body is None or _kept_a_file(ctx, root, files)
+                else None
+            )
+            if earlier is not None and (set(earlier.get("modes") or ()) & set(files)) - set(modes):
+                # A kept mode change: an earlier full run copied a file this run deploys
+                # executable from its source, and it is plain now. Keep that record, never one
+                # restoring the file plain (the source's mode is the one a full run gives it).
+                # A file this run does not deploy (another skills: selection) never counts.
+                continue
+            if body is None and earlier is not None and earlier.get("files") == files:
                 # A converged re-run prints no render body; keep the one the
                 # first render of these exact files recorded under this key.
-                body = _recorded_body(dep, ctx, version, files)
-            record = {"v": 1, "files": files, "ascii_only": ascii_only, "body": body}
+                body = earlier.get("body")
+            record = {"v": 2 if modes else 1, "files": files, "ascii_only": ascii_only}
+            record["body"] = body
+            if modes:  # only a package with an executable file needs the v2 record (#7352)
+                record["modes"] = modes
             if policy is not None:
                 # The effective policy this install gated with (#4940 drift replay binding).
                 record["policy"] = policy
@@ -118,12 +139,25 @@ def _file_mode(path: Path) -> int | None:
         return None
 
 
-def _recorded_body(dep: Any, ctx: Any, version: str, files: dict) -> list[str] | None:
-    """The body an earlier record of this exact package, setup and files carries."""
+def _kept_a_file(ctx: Any, root: Path, files: dict) -> bool:
+    """Whether this run left a deployed file of the package as it found it (a write
+    journal lookup, no file system call); True when there is no journal to ask."""
+    transaction = getattr(ctx, "transaction", None)
+    wrote = getattr(transaction, "wrote", None)
+    if wrote is None:
+        return True
+    return any(wrote(root / rel) is not True for rel in files)
+
+
+def _earlier_record(dep: Any, ctx: Any, version: str, stores: dict) -> dict | None:
+    """The record an earlier run of this exact package and setup staged, if any; the
+    store is opened (its root resolved) once per run, on the first lookup only."""
     from apm_cli.cache.deploy_store import DeployStore
 
     try:
-        store = DeployStore.open_default()
+        if "store" not in stores:
+            stores["store"] = DeployStore.open_default()
+        store = stores["store"]
         record = (
             store.package_record(
                 dep.repo_url,
@@ -138,9 +172,7 @@ def _recorded_body(dep: Any, ctx: Any, version: str, files: dict) -> list[str] |
         )
     except Exception:
         return None
-    if not record or record.get("files") != files:
-        return None
-    return record.get("body")
+    return record or None
 
 
 def stage_instruction_records(ctx: InstallContext, lockfile: LockFile) -> None:

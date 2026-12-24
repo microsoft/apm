@@ -1,0 +1,26 @@
+{
+  "issue": 7418,
+  "pr": 7425,
+  "fixed_in": "Unreleased",
+  "summary": "apm deps list printed 'unknown' in the Targets column, with the generic legend 'unknown/ambiguous: none can be attributed', for dependencies whose targets apm.lock.yaml records: a dependency install routed whole as a native plugin (an apm pack bundle; native_plugin and native_declared, no deployments rows) and an MCP-only dependency whose server rows are recorded for the whole scope with mcp_config_provenance naming the package. The inventory owner (commands/deps/_inventory.package_targets) now credits the harnesses registrar NativeOwnership.enabled names (shared with lens/plugin_roots) and, through scope_mcp_targets, the runtimes of the scope-level MCP rows whose provenance names exactly one dependency. A row that stays unknown or ambiguous prints its own line saying why (for example 'apm.lock.yaml records no deployment for it'), in text, and in -f json notes, at project and user scope.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_deps_list_shows_the_targets_a_native_plugin_is_enabled_in[project-explicit]",
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_deps_list_shows_the_targets_a_native_plugin_is_enabled_in[project-detected]",
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_deps_list_shows_the_targets_a_native_plugin_is_enabled_in[user-explicit]",
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_deps_list_shows_the_targets_a_native_plugin_is_enabled_in[user-detected]",
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_deps_list_names_the_targets_an_mcp_only_package_was_written_for[project]",
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_deps_list_names_the_targets_an_mcp_only_package_was_written_for[user]",
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_a_row_whose_targets_cannot_be_resolved_says_why",
+    "tests/unit/test_deps_list_targets_mcps.py::test_scope_mcp_rows_follow_the_provenance_owner_token",
+    "tests/unit/test_deps_list_targets_mcps.py::test_an_mcp_only_destination_names_the_package_targets",
+    "tests/integration/test_deps_list_native_plugin_targets_lifecycle.py::test_deps_list_names_an_mcp_only_destination"
+  ],
+  "why_missed": "The deps list Targets cells (#2976, #6349) were built and tested from deployments rows owned by the package; no installed-CLI cell listed a dependency whose targets live elsewhere in the lock (a native_plugin record, scope-level MCP rows with provenance), and the unknown legend was asserted as a generic string, never as a per-row reason (law: diagnostics truthfully describe the durable outcome).",
+  "negative_control": "On main 6f0a7b47 src with this PR's test module all 7 cells fail: the native plugin and MCP-only rows read 'unknown' (row-cell compare), and the older-lockfile row prints 'Targets: unknown/ambiguous: none can be attributed.' instead of its reason. Mutation 1 (run on the explicit project and user cells): package_targets ignores native_targets -> they fail with 'unknown'. Mutation 2 (same cells): the plugin MCP is not attributed -> they fail with 'claude*'. Mutation 3: the scope_mcp targets are not credited -> both MCP-only cells and [user-detected] fail. Review folds: on 7b45894e the provenance index used raw names (a package named bundle:x stayed unattributed and a local bundle's bundle:x provenance was credited to it) and scope MCP destinations were filtered by KNOWN_TARGETS (an intellij-only server read '-'); the two owner-token cases, the intellij unit case and test_deps_list_names_an_mcp_only_destination fail there and pass on head."
+}
