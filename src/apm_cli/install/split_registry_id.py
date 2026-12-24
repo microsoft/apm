@@ -43,6 +43,8 @@ def split_id_notices(
     An entry that the blocking policy of *policy_provider* refuses is never looked up.
     """
     from apm_cli.core.remediation import scoped_command
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.registry.auth import dependency_ref_with_registry_name_from_lockfile
     from apm_cli.deps.registry.resolver import RegistryPackageResolver
     from apm_cli.policy.install_preflight import identity_policy_denial
 
@@ -53,6 +55,8 @@ def split_id_notices(
     policy = policy_provider()
     if policy is not None and policy.enforcement != "block":
         policy = None
+    # Without a default registry, the lock row names the one that serves an entry.
+    locked = LockFile.read(get_lockfile_path(manifest_path.parent))
     resolver = RegistryPackageResolver(registries)
     notices = []
     for dep in (*package.get_apm_dependencies(), *package.get_dev_apm_dependencies()):
@@ -60,6 +64,9 @@ def split_id_notices(
             continue
         if identity_policy_denial(dep, policy) is not None:
             continue
+        dep = dependency_ref_with_registry_name_from_lockfile(
+            dep, registries, existing_lockfile=locked
+        )
         longer = f"{dep.repo_url}/{dep.virtual_path}"
         if resolver.serves_package(dep.registry_name, longer):
             notices.append(

@@ -417,3 +417,27 @@ def test_an_entry_of_a_newer_manifest_is_read_under_its_own_rules(
             result = world.attempt(*command)
             assert result.returncode == 0, result.stdout + result.stderr
             assert len(_notices(result)) == 1, result.stdout + result.stderr
+
+
+def test_the_notice_finds_the_registry_the_lockfile_records(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Without a default registry, the lock row alone says which one serves the entry."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+
+    with world.serve():
+        world.install()
+        manifest = load_yaml(world.project / "apm.yml")
+        del manifest["registries"]["default"]
+        dump_yaml(manifest, world.project / "apm.yml")
+        for command in _COMMANDS:
+            shutil.rmtree(world.project / "apm_modules", ignore_errors=True)
+            result = world.attempt(*command)
+            output = result.stdout + result.stderr
+            assert result.returncode == 0, output
+            assert len(_notices(result)) == 1, output
+
+        _write(world, "dependencies", {"id": "acme/team/skills/alpha", "version": "1.0.0"})
+        world.install()
+
+    _assert_declared_package(world, "acme/team/skills/alpha", _ALL)
