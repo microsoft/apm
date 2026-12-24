@@ -134,12 +134,13 @@ class TestNullCommandLogger:
             NullCommandLogger().success("test success")
         mock_success.assert_called_once_with("test success", symbol="sparkles")
 
-    def test_verbose_detail_discards(self):
+    def test_verbose_detail_discards(self, capsys):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        with patch("apm_cli.core.null_logger._rich_info") as mock_info:
-            NullCommandLogger().verbose_detail("this should be discarded")
-        mock_info.assert_not_called()
+        NullCommandLogger().verbose_detail("this should be discarded")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
 
     def test_start_does_not_crash(self):
         from apm_cli.core.null_logger import NullCommandLogger
@@ -155,12 +156,13 @@ class TestNullCommandLogger:
             NullCommandLogger().tree_item("  item")
         mock_echo.assert_called_once_with("  item", color="green")
 
-    def test_package_inline_warning_discards(self):
+    def test_package_inline_warning_discards(self, capsys):
         from apm_cli.core.null_logger import NullCommandLogger
 
-        with patch("apm_cli.core.null_logger._rich_warning") as mock_warning:
-            NullCommandLogger().package_inline_warning("inline warning")
-        mock_warning.assert_not_called()
+        NullCommandLogger().package_inline_warning("inline warning")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
 
 
 class TestLoggerForkPaths:
