@@ -1047,7 +1047,7 @@ def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_lo
     if (
         initial_transport_scheme(dep_ref, protocol_pref) != "https"
         or auth_resolver.uses_public_github_anonymous_first(
-            host, port=dep_ref.port, host_type=dep_ref.host_type
+            host, port=dep_ref.https_port, host_type=dep_ref.host_type
         )
         is not True
     ):
@@ -1067,7 +1067,7 @@ def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_lo
             host,
             _ls_remote,
             org=dependency_repository_owner(dep_ref),
-            port=dep_ref.port,
+            port=dep_ref.https_port,
             path=dep_ref.repo_url,
             host_type=dep_ref.host_type,
             unauth_first=True,
