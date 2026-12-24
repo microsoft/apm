@@ -756,9 +756,7 @@ class InstallService:
         from apm_cli.install.errors import FrozenInstallError
         from apm_cli.install.local_content_verdict import local_content_reasons
 
-        reasons = local_content_reasons(
-            request.apm_package, lockfile, manifest_deps, modules_dir, target=request.target
-        )
+        reasons = local_content_reasons(request.apm_package, lockfile, manifest_deps, modules_dir)
         if reasons:
             raise FrozenInstallError(
                 "--frozen: local dependency content does not match apm.lock.yaml.",

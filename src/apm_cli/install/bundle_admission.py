@@ -541,20 +541,29 @@ def record_unpacked_files(output_dir: Path, files: Sequence[str], logger: Any) -
     lockfile.write(lockfile_path)
 
 
-def _changed_bundle_step(
-    bundle_info: Any, bundle_arg: str | None, target: str | Sequence[str] | None
-) -> str:
+# Printed for a bundle path that ASCII output cannot show: the user types their own.
+UNPRINTED_BUNDLE_PATH = "<your-bundle-path>"
+
+
+def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     """The step that clears a changed bundle for whoever is installing it (#7593).
 
     Only the bundle's author can rebuild it, so 'apm pack' is named only when the
     bundle is installed by path from the project it was packed from. Anyone else needs
-    a fresh copy, then the same install: of *bundle_arg*, or of the manifest that
-    declares the bundle when it is ``None``, under the same ``--target`` and ``--policy``.
+    a fresh copy, then the same install with the same options: of *bundle_arg*, or of
+    the manifest that declares the bundle when it is ``None``.
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
-    from ..policy.explicit_source import printable_explicit_policy_source
+    from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
+    from .typed_options import typed_install_options
 
+    def exact(text: str) -> bool:
+        return printable_ascii_text(text) == text
+
+    options = typed_install_options()
+    if options is None:
+        options = _RUN_OPTIONS
     words: list[str] = []
     if bundle_arg is not None:
         if _is_bundle_source(Path.cwd(), bundle_info):
@@ -563,10 +572,14 @@ def _changed_bundle_step(
         path = bundle_arg.replace(os.sep, "/")
         # A leading dash would read as an option in the printed command.
         words.append(f"./{path}" if path.startswith("-") else path)
-    if target:
-        words += ["--target", target if isinstance(target, str) else ",".join(target)]
-    if policy := printable_explicit_policy_source():
-        words += ["--policy", policy]
+        # Output is ASCII: a word it cannot show would name something else. The path is
+        # then a placeholder, which installs nothing if the command is run as printed.
+        if not all(exact(text) for text in (path, *(value or "" for _, value in options))):
+            words = [UNPRINTED_BUNDLE_PATH]
+    for option, value in options:
+        words.append(option)
+        if value is not None:
+            words.append(value if exact(value) else f"<your {option} value>")
     if not words:
         return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
     return BUNDLE_COPY_CHANGED.bind(bundle=shell_words(words)).sentence()
@@ -576,8 +589,9 @@ def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
     """Whether packing *directory* gives the identity the bundle states.
 
     A consumer's project can share the bundle's name, so the version and description
-    count too, each read where 'apm pack' reads it: the version from ``apm.yml``, the
-    rest from an authored ``plugin.json`` when the pack would use one it can parse.
+    count too, and a missing one only matches a missing one. Each is read where
+    'apm pack' reads it: the version from ``apm.yml``, the rest from an authored
+    ``plugin.json`` when the pack would use one it can parse.
     """
     from ..bundle.formats import BundleFormat
     from ..core.plugin_manifest import find_or_synthesize_plugin_json, pack_written_manifests
@@ -588,8 +602,9 @@ def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
     apm_yml = manifest_file(directory)
     try:
         packed = synthesize_plugin_json_from_apm_yml(apm_yml)
-        version = packed.get("version") or "0.0.0"
+        version = packed.get("version")
         if bundle_info.agent_plugin is None:
+            version = version or "0.0.0"
             written = pack_written_manifests(directory, apm_yml, BundleFormat.CLAUDE_PLUGIN)
             packed = find_or_synthesize_plugin_json(
                 directory, apm_yml, written=written, logger=_SilentLogger()
@@ -597,13 +612,12 @@ def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
     except (OSError, ValueError, yaml.YAMLError):
         return False
     stated = bundle_info.plugin_json
-    if not isinstance(packed, dict) or not stated.get("name"):
+    if not isinstance(packed, dict):
         return False
     packed = {**packed, "version": version}
     return all(
-        str(packed.get(field)) == str(stated[field])
+        str(packed.get(field) or "") == str(stated.get(field) or "")
         for field in ("name", "version", "description")
-        if stated.get(field)
     )
 
 
@@ -612,11 +626,10 @@ def bundle_integrity_outcome(
     require_hashes: bool,
     *,
     bundle_arg: str | None = None,
-    target: str | Sequence[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """``(refusal, warning)`` of a plugin bundle's integrity check: one decision for
     every route a bundle is installed by (path argument or manifest). *bundle_arg* (the
-    path route's) and *target* only pick the command the refusal names."""
+    path route's) only picks the command the refusal names."""
     if bundle_info.lockfile is None and require_hashes:
         return (
             "Bundle has no apm.lock.yaml, but org policy requires integrity hashes. "
@@ -633,7 +646,7 @@ def bundle_integrity_outcome(
     errors = verify_bundle_integrity(bundle_info.source_dir, bundle_info.lockfile)
     if not errors:
         return None, None
-    step = _changed_bundle_step(bundle_info, bundle_arg, target)
+    step = _changed_bundle_step(bundle_info, bundle_arg)
     refusal = "\n".join(
         (
             "Bundle integrity check failed:",
@@ -646,8 +659,8 @@ def bundle_integrity_outcome(
 
 # The install run's org policy reader, published when resolve starts; none elsewhere.
 _RUN_POLICY: list = []
-# The install run's own ``--target``, for the command a declared bundle's refusal names.
-_RUN_TARGET: list[str | Sequence[str] | None] = [None]
+# The install run's typed options, for a refusal raised in one of its worker threads.
+_RUN_OPTIONS: list[tuple[str, str | None]] = []
 # One integrity outcome per local bundle directory per run, whichever route judged it.
 _OUTCOMES: dict[str, tuple[str | None, str | None]] = {}
 _WARNED: set[str] = set()
@@ -660,10 +673,12 @@ def mute_bundle_warnings() -> None:
     _MUTED[:] = [True]
 
 
-def use_run_policy(read: Callable[[], Any], *, target: str | Sequence[str] | None = None) -> None:
+def use_run_policy(read: Callable[[], Any]) -> None:
     """Start an install run: publish its org policy reader (read once, lazily) and its
-    ``--target`` to the manifest route, and forget every earlier run's bundle outcome
+    typed options to the manifest route, and forget every earlier run's bundle outcome
     and warning."""
+    from .typed_options import typed_install_options
+
     _OUTCOMES.clear()
     _WARNED.clear()
     _MUTED.clear()
@@ -675,7 +690,7 @@ def use_run_policy(read: Callable[[], Any], *, target: str | Sequence[str] | Non
         return cache[0]
 
     _RUN_POLICY[:] = [once]
-    _RUN_TARGET[:] = [target]
+    _RUN_OPTIONS[:] = typed_install_options() or []
 
 
 def _run_requires_hashes() -> bool:
@@ -689,15 +704,12 @@ def _bundle_key(source: Path) -> str:
     return os.path.abspath(source)
 
 
-def declared_bundle_refusal(
-    source: Path, *, warn: bool = True, target: str | Sequence[str] | None = None
-) -> str | None:
+def declared_bundle_refusal(source: Path, *, warn: bool = True) -> str | None:
     """The refusal of a local bundle a manifest declares, as the path argument gets it.
 
     The directory is classified by :func:`detect_local_bundle`, the path route's
     rule, and judged by :func:`bundle_integrity_outcome` under the run's policy,
     once per directory per run. A warning is printed once per bundle when *warn*.
-    *target* is the ``--target`` of a check that runs before the install run starts.
     """
     key = _bundle_key(source)
     if key not in _OUTCOMES:
@@ -705,9 +717,7 @@ def declared_bundle_refusal(
         _OUTCOMES[key] = (
             (refusal, None)
             if info is None
-            else bundle_integrity_outcome(
-                info, _run_requires_hashes(), target=target or _RUN_TARGET[0]
-            )
+            else bundle_integrity_outcome(info, _run_requires_hashes())
         )
     refusal, warning = _OUTCOMES[key]
     if warning and warn and not _MUTED and key not in _WARNED:
@@ -800,20 +810,14 @@ def _classify_bundle(source: Path) -> tuple[Any, str | None]:
         return None, f"Cannot read local bundle {source}: {exc}\n{step}"
 
 
-def plugin_bundle_integrity(
-    bundle_info: Any,
-    logger: Any,
-    *,
-    bundle_arg: str,
-    target: str | Sequence[str] | None = None,
-) -> IntegrityCheck:
+def plugin_bundle_integrity(bundle_info: Any, logger: Any, *, bundle_arg: str) -> IntegrityCheck:
     """Integrity check for a plugin bundle: its ``pack.bundle_files`` manifest."""
 
     def check(require_hashes: bool) -> None:
         from .errors import InstallFailureAlreadyRendered
 
         refusal, warning = bundle_integrity_outcome(
-            bundle_info, require_hashes, bundle_arg=bundle_arg, target=target
+            bundle_info, require_hashes, bundle_arg=bundle_arg
         )
         if not bundle_info.is_archive:
             key = _bundle_key(bundle_info.source_dir)

@@ -11,14 +11,17 @@ from unittest.mock import MagicMock
 import pytest
 
 from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.commands.install import install
 from apm_cli.core.remediation import bind_remedy_scope
 from apm_cli.install.bundle_admission import (
+    UNPRINTED_BUNDLE_PATH,
     declared_bundle_refusal,
     plugin_bundle_integrity,
     use_run_policy,
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import shell_words
+from apm_cli.install.typed_options import NOT_REPEATED, REPEATED
 from apm_cli.policy.explicit_source import UNPRINTED_POLICY_SOURCE, explicit_policy_scope
 from apm_cli.utils.yaml_io import dump_yaml
 
@@ -45,7 +48,7 @@ def _no_ci(monkeypatch: pytest.MonkeyPatch) -> None:
 def _changed_bundle(root: Path) -> Path:
     bundle = root / "demo"
     (bundle / "skills" / "hello").mkdir(parents=True)
-    (bundle / "plugin.json").write_text('{"name": "demo"}', encoding="ascii")
+    (bundle / "plugin.json").write_text('{"name": "demo", "version": "1.0.0"}', encoding="ascii")
     (bundle / "skills" / "hello" / "SKILL.md").write_text("edited\n", encoding="ascii")
     digest = hashlib.sha256(b"packed\n").hexdigest()
     lock = {"lockfile_version": "1", "pack": {"bundle_files": {"skills/hello/SKILL.md": digest}}}
@@ -53,12 +56,12 @@ def _changed_bundle(root: Path) -> Path:
     return bundle
 
 
-def _path_refusal(bundle: Path, argument: str, target: str | None = None) -> str:
+def _path_refusal(bundle: Path, argument: str, *typed: str) -> str:
+    """The refusal of ``apm install <argument>`` with the *typed* options."""
     logger = MagicMock()
-    check = plugin_bundle_integrity(
-        detect_local_bundle(bundle), logger, bundle_arg=argument, target=target
-    )
-    with pytest.raises(InstallFailureAlreadyRendered):
+    check = plugin_bundle_integrity(detect_local_bundle(bundle), logger, bundle_arg=argument)
+    command = install.make_context("install", [*typed, "--", argument])
+    with command, pytest.raises(InstallFailureAlreadyRendered):
         check(False)
     (message,), _ = logger.refusal.call_args
     assert message.isascii()
@@ -72,27 +75,63 @@ def _project(root: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("argument", "target", "command"),
+    ("argument", "command"),
     [
-        ("./demo", None, "'apm install ./demo'"),
-        ("./demo", "claude", "'apm install ./demo --target claude'"),
-        ("./my demo", None, _quoted("./my demo")),
-        ("./{demo}", None, _quoted("./{demo}")),
-        ("-demo.zip", None, "'apm install ./-demo.zip'"),
+        ("./demo", "'apm install ./demo'"),
+        ("./my demo", _quoted("./my demo")),
+        ("./{demo}", _quoted("./{demo}")),
+        ("-demo.zip", "'apm install ./-demo.zip'"),
+        ("./caf\u00e9", _quoted(UNPRINTED_BUNDLE_PATH)),
     ],
-    ids=["path", "target", "space", "brace", "dash"],
+    ids=["path", "space", "brace", "dash", "non-ascii"],
 )
 def test_a_consumer_is_told_to_get_a_fresh_copy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     argument: str,
-    target: str | None,
     command: str,
 ) -> None:
     _project(tmp_path / "consumer", "consumer", monkeypatch)
-    message = _path_refusal(_changed_bundle(tmp_path), argument, target)
+    message = _path_refusal(_changed_bundle(tmp_path), argument)
     assert f"{_FRESH_COPY}, then run {command}" in message
     assert "apm pack" not in message
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        ("--target", "claude"),
+        ("--as", "team-hooks", "--legacy-skill-paths"),
+        ("--no-policy", "--force", "--no-trust-bin"),
+        ("--audit", "block"),
+    ],
+    ids=["target", "alias-and-layout", "flags", "audit"],
+)
+def test_the_step_repeats_the_typed_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: tuple[str, ...]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    bundle = _changed_bundle(tmp_path)
+    assert f"run 'apm install ./demo {' '.join(typed)}' to" in _path_refusal(
+        bundle, "./demo", "--verbose", *typed
+    )
+
+
+def test_every_install_option_is_repeated_or_left_out_for_a_reason() -> None:
+    """A new option must be classified, so a retry cannot drop it unnoticed."""
+    options = {param.name for param in install.params} - {"packages"}
+    assert not set(REPEATED) & set(NOT_REPEATED)
+    assert options == set(REPEATED) | set(NOT_REPEATED)
+
+
+def test_an_option_that_cannot_be_printed_leaves_nothing_to_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    message = _path_refusal(_changed_bundle(tmp_path), "./demo", "--as", "caf\u00e9")
+    words = shell_words([UNPRINTED_BUNDLE_PATH, "--as", "<your --as value>"])
+    assert f"apm install {words}" in message
+    assert "caf" not in message
 
 
 def test_a_consumer_without_a_manifest_is_not_told_to_pack(
@@ -111,7 +150,8 @@ def test_user_scope_names_the_user_scope_install(
     bundle = _changed_bundle(tmp_path)
     with click.Context(click.Command("install")):
         bind_remedy_scope(user_scope=True)
-        assert "'apm install -g ./demo'" in _path_refusal(bundle, "./demo")
+        message = _path_refusal(bundle, "./demo", "--as", "team")
+    assert "'apm install -g ./demo --as team'" in message
 
 
 def test_the_author_is_still_told_to_repack(
@@ -135,6 +175,17 @@ def test_a_consumer_sharing_the_bundle_name_is_not_told_to_pack(
     dump_yaml(stated, Path("apm.yml"))
     assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
     dump_yaml({**stated, field: "2.0.0"}, Path("apm.yml"))
+    assert "apm pack" not in _path_refusal(bundle, "../demo")
+
+
+def test_a_description_the_bundle_does_not_have_is_a_difference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _changed_bundle(tmp_path)
+    _project(tmp_path / "project", "demo", monkeypatch)
+    assert "run 'apm pack'" in _path_refusal(bundle, "../demo")
+    described = {"name": "demo", "version": "1.0.0", "description": "My project"}
+    dump_yaml(described, Path("apm.yml"))
     assert "apm pack" not in _path_refusal(bundle, "../demo")
 
 
@@ -176,22 +227,33 @@ def test_a_declared_bundle_reruns_the_manifest_install(
 
 
 @pytest.mark.parametrize(
-    ("target", "flag"),
-    [("claude", "claude"), (["claude", "copilot"], shell_words(["claude,copilot"]))],
+    "typed",
+    [
+        ("--target", "claude"),
+        ("--exclude", "codex", "--only", "apm"),
+        ("--allow-insecure-host", "a.example", "--allow-insecure-host", "b.example"),
+        ("--audit", "warn"),
+    ],
+    ids=["target", "selection", "repeated", "audit"],
 )
-def test_a_declared_bundle_keeps_the_requested_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str | list[str], flag: str
+@pytest.mark.parametrize("in_worker", [False, True], ids=["command", "worker"])
+def test_a_declared_bundle_step_repeats_the_typed_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: tuple[str, ...], in_worker: bool
 ) -> None:
+    """Also under a frozen CI, and for a check that runs outside the command's thread."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CI", "true")
     bundle = _changed_bundle(tmp_path)
-    use_run_policy(lambda: None, target=target)
-    refusal = declared_bundle_refusal(bundle, warn=False)
+    with install.make_context("install", list(typed)):
+        use_run_policy(lambda: None)
+        refusal = None if in_worker else declared_bundle_refusal(bundle, warn=False)
+    refusal = refusal or declared_bundle_refusal(bundle, warn=False)
     assert refusal is not None
-    assert f"then run 'apm install --target {flag}' to install" in refusal
+    assert f"then run 'apm install {' '.join(typed)} --no-frozen' to install" in refusal
     use_run_policy(lambda: None)
     later_run = declared_bundle_refusal(bundle, warn=False)
     assert later_run is not None
-    assert "--target" not in later_run
+    assert typed[0] not in later_run
 
 
 @pytest.mark.parametrize(
@@ -211,8 +273,8 @@ def test_the_requested_policy_is_repeated_or_asked_for_again(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CI", "true")
     bundle = _changed_bundle(tmp_path)
-    use_run_policy(lambda: None)
-    with explicit_policy_scope(source):
+    with explicit_policy_scope(source), install.make_context("install", []):
+        use_run_policy(lambda: None)
         declared = declared_bundle_refusal(bundle, warn=False)
         by_path = _path_refusal(bundle, "./demo")
     assert declared is not None

@@ -658,6 +658,38 @@ def test_a_tampered_bundle_step_keeps_the_requested_policy(
     assert (consumer / ".claude" / skill).is_file()
 
 
+def test_a_tampered_bundle_step_keeps_the_name_and_the_layout(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: the printed step installs what the refused command would have installed."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _skill_bundle(world, tmp_path)
+    skill = next(bundle.glob("skills/*/SKILL.md")).relative_to(bundle)
+    typed = ("--target", "copilot", "--as", "team-kit", "--legacy-skill-paths")
+
+    def deployed_skills(name: str, *, tampered: bool) -> list[str]:
+        consumer = world.consumer(name, targets=("copilot",))
+        received = consumer / "received"
+        shutil.copytree(bundle, received)
+        arguments = ["install", "./received", *typed]
+        if tampered:
+            (received / skill).write_text("# altered\n", encoding="utf-8")
+            refused = world.apm(consumer, *arguments, expect=1)
+            assert _printed_install(" ".join(refused.stderr.split())) == arguments
+            (received / skill).write_bytes((bundle / skill).read_bytes())
+        world.apm(consumer, *arguments)
+        return sorted(
+            path.relative_to(consumer).as_posix()
+            for path in consumer.rglob("SKILL.md")
+            if received not in path.parents
+        )
+
+    direct = deployed_skills("direct-consumer", tampered=False)
+    assert direct
+    assert not any(path.startswith(".agents/") for path in direct)
+    assert deployed_skills("retry-consumer", tampered=True) == direct
+
+
 # -- the bundle's hook sidecar is in the config file records (#5039) -------------------
 
 _SIDECAR = ".github/apm-hooks.json"
