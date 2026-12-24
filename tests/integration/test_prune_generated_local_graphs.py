@@ -429,10 +429,11 @@ def _blocked_promotions(
 
     The promoted survivor declares a child through an alias, prune left the
     survivor's transitive row and that child's row, every field, as they were,
-    and a fresh install of the pruned project records the survivor direct and
-    draws that child under it through the alias: no other surviving parent
-    wins the child. Any other promotion prune leaves alone is compared like
-    every row.
+    the child was recorded under another parent (one already under the
+    survivor never blocks it), and a fresh install of the pruned project
+    records the survivor direct and draws that child under it through the
+    alias: no other surviving parent wins the child. Any other promotion
+    prune leaves alone is compared like every row.
     """
     candidates = {
         name: [
@@ -441,6 +442,7 @@ def _blocked_promotions(
             if spelled == f"../{child}-link"
             and pruned.get(child) is not None
             and pruned.get(child) == pre_prune.get(child)
+            and pruned[child].get("resolved_by") != row.get("repo_url")
         ]
         for name in promoted
         if (row := pruned.get(name)) is not None
@@ -1385,12 +1387,16 @@ def _respell_after_prune(before: dict, after: dict) -> None:
     _row(after, "p4").update(local_path="../p4-link")
 
 
-def _keep_promoted_transitive(before: dict, after: dict) -> None:
-    """Seed 654: p3 declares p5 through ../p5-link, but p1 wins p5 on a fresh install,
-    so the promotion is not blocked; prune silently leaves p3's transitive row."""
-    after["dependencies"] = [
-        _row(before, "p3") if row.get("name") == "p3" else row for row in after["dependencies"]
-    ]
+def _keep_rows(*names: str):
+    """Prune silently leaves *names* as the lock recorded them before it ran."""
+
+    def mutate(before: dict, after: dict) -> None:
+        after["dependencies"] = [
+            _row(before, row["name"]) if row.get("name") in names else row
+            for row in after["dependencies"]
+        ]
+
+    return mutate
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
@@ -1404,9 +1410,10 @@ def _keep_promoted_transitive(before: dict, after: dict) -> None:
         pytest.param(
             651496803, _respell_after_prune, id="control-silent-respell-of-the-alias-child"
         ),
-        pytest.param(
-            654, _keep_promoted_transitive, id="control-another-parent-wins-the-alias-child"
-        ),
+        # Seed 654: p3 declares p5 through ../p5-link, but p1 wins p5 on a fresh install.
+        pytest.param(654, _keep_rows("p3"), id="control-another-parent-wins-the-alias-child"),
+        # Seed 93: p6 is already recorded under p3, so prune promotes p3 and redraws p6.
+        pytest.param(93, _keep_rows("p3", "p6"), id="control-the-alias-child-is-already-owned"),
     ],
 )
 def test_prune_fails_closed_where_a_promotion_draws_a_child_through_an_alias(
@@ -1418,7 +1425,8 @@ def test_prune_fails_closed_where_a_promotion_draws_a_child_through_an_alias(
     exactly ./vendor/p3, with the lock byte-same, and its printed remedy writes
     the lock a fresh install writes. A prune that silently rewrote p4's row
     instead, or left a promoted row transitive where another surviving parent
-    wins its alias child, is not a blocked promotion, and the oracle fails it.
+    wins its alias child or that child was already recorded under it, is not a
+    blocked promotion, and the oracle fails it.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
