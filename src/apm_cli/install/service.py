@@ -358,7 +358,14 @@ class InstallService:
         # replace the real cause with a confusing lockfile complaint.
         if withheld is not None and install_worked:
             self._enforce_frozen_no_rewrite(request, withheld, result.active_package_keys)
-            withheld.accept()  # personal retire and publish wait for the verdict (I7)
+            from apm_cli.install.outcome import service_verdict_pending
+
+            # Personal retire and publish wait for the verdict (I7): the caller's when
+            # its services stage still settles it (#7570).
+            if request.post_install_after_services and service_verdict_pending(result):
+                result.verdict_accepted = withheld.accept
+            else:
+                withheld.accept()
 
         if install_worked:
             request.hold_deploy_evidence()  # before a post-install script resets the memos

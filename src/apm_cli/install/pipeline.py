@@ -944,6 +944,11 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
             _run_phase("audit", _audit_phase, ctx)
         commit_point_seam_for_tests()
+        # A pending #2796 verdict may still refuse in the services stage: its rollback
+        # needs the journal unsettled, which a release with nothing staged is not (#7570).
+        services_settle_verdict = not lockfile_only and services.verdict_pending(ctx)
+        if services_settle_verdict:
+            _run_phase("services", services, ctx)
         transaction.release_deploy_targets()
 
         # ------------------------------------------------------------------
@@ -953,7 +958,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # rolled-back reconciliation skips (#4594); its lockfile flush is the commit (#4329).
         # ------------------------------------------------------------------
         if not lockfile_only:
-            _run_phase("services", services, ctx)
+            if not services_settle_verdict:
+                _run_phase("services", services, ctx)
             if services.native_registration_allowed(ctx):
                 _run_phase("codex_plugins", codex_plugins, ctx)
                 _run_phase("claude_plugins", claude_plugins, ctx)

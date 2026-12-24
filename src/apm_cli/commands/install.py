@@ -2021,14 +2021,15 @@ def _install_apm_packages(ctx, outcome):
     command_result.installed_count = apm_count
     command_result.diagnostics = apm_diagnostics
     ctx.install_result = finalize_install_result(command_result, force=ctx.force)
-    # Services settle a --frozen verdict here (#7570): scripts run only once it holds.
-    if (
-        install_result is not None
-        and install_result.post_install is not None
-        and ctx.install_result.disposition
-        in {InstallDisposition.SUCCESS, InstallDisposition.PARTIAL_SUCCESS}
-    ):
-        install_result.post_install()
+    # Services settle a --frozen verdict here (#7570): personal actions and scripts
+    # run only once it holds.
+    if install_result is not None and ctx.install_result.disposition in {
+        InstallDisposition.SUCCESS,
+        InstallDisposition.PARTIAL_SUCCESS,
+    }:
+        for settled in (install_result.verdict_accepted, install_result.post_install):
+            if settled is not None:
+                settled()
     return apm_count, mcp_count, lsp_count, apm_diagnostics
 
 

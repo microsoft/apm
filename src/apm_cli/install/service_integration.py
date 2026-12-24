@@ -44,22 +44,26 @@ class ServiceIntegrationResult:
     target_decision: EffectiveTargetDecision | None
 
     def reconciled_runtimes(
-        self, *, user_scope: bool, runtime: str | None = None
+        self, *, user_scope: bool, runtime: str | None = None, exclude: str | None = None
     ) -> frozenset[str]:
         """The MCP and LSP runtimes this reconciliation wrote or verified (#7635).
 
-        A narrowed ``--target`` (or ``--runtime``) leaves an earlier run's rows for
-        the runtimes it did not select in the lockfile; only these runtimes' rows are
-        this run's. A run whose target decision names no runtime vouches for none, so
-        no row counts and the #2796 verdict is judged as on v1.0.0.
+        A narrowed ``--target`` (or ``--runtime``), or an ``--exclude``, leaves an
+        earlier run's rows for the runtimes it did not reconcile in the lockfile; only
+        these runtimes' rows are this run's. A run whose target decision names no
+        runtime vouches for none, so no row counts and the #2796 verdict is judged as
+        on v1.0.0.
         """
+        from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
+
         if runtime:
-            return frozenset({runtime})
+            return frozenset(filter_excluded_mcp_runtimes([runtime], exclude))
         decision = self.target_decision
         if decision is None:
             return frozenset()
         mcp = decision.runtime_targets_for_scope(user_scope=user_scope)
-        return frozenset((*(mcp or ()), *(decision.lsp_targets or ())))
+        runtimes = [*(mcp or ()), *(decision.lsp_targets or ())]
+        return frozenset(filter_excluded_mcp_runtimes(runtimes, exclude))
 
 
 def run_service_integrations(  # noqa: PLR0913
@@ -447,29 +451,40 @@ class ServiceReconciliation:
         return self.result or self(install_result)
 
     def __call__(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
+        # A failure while settling is the install's too: ``settle`` raises it again.
         try:
-            self.result = self._reconcile(install_result)
+            result = self._reconcile(install_result)
+            self._settle_deployments(install_result, result)
         except Exception as error:
             self.failure = error
             raise
+        self.result = result
+        return result
+
+    def _settle_deployments(
+        self, install_result: InstallResult | None, result: ServiceIntegrationResult
+    ) -> None:
+        """Count, for the #2796 verdict, the servers *result* left on a target (#7559)."""
         from apm_cli.install.outcome import service_verdict_pending, settle_service_deployments
 
         if not service_verdict_pending(install_result):
             self.deploying_owners = frozenset()
-            return self.result
+            return
         from apm_cli.core.scope import InstallScope
 
-        mode = self._ctx.install_mode
+        ctx = self._ctx
+        mode = ctx.install_mode
         self.deploying_owners = service_deploying_owners(
             self._options["lock_path"],
             mcp=mode is not InstallMode.APM,
             lsp=mode is InstallMode.ALL,
-            runtimes=self.result.reconciled_runtimes(
-                user_scope=self._ctx.scope is InstallScope.USER, runtime=self._ctx.runtime
+            runtimes=result.reconciled_runtimes(
+                user_scope=ctx.scope is InstallScope.USER,
+                runtime=ctx.runtime,
+                exclude=ctx.exclude,
             ),
         )
         settle_service_deployments(install_result, self.deploying_owners)
-        return self.result
 
     def _reconcile(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
         from apm_cli.install.commit_gate import refuse_blocked_mcp

@@ -50,6 +50,15 @@ def run(ctx: InstallContext) -> None:
         _refuse_without_deployment(ctx)
 
 
+def verdict_pending(ctx: InstallContext) -> bool:
+    """Whether this stage settles a #2796 verdict that can still refuse the install (#7570)."""
+    if ctx.reconcile_services is None:
+        return False
+    from apm_cli.install.outcome import result_from_install_context, service_verdict_pending
+
+    return service_verdict_pending(result_from_install_context(ctx))
+
+
 class NothingDeployedError(RuntimeError):
     """No selected target received a package once services were reconciled (#7559)."""
 

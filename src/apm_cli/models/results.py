@@ -50,6 +50,8 @@ class InstallResult:
     preview: object = None
     # post-install firing deferred to the caller (InstallRequest.post_install_after_services).
     post_install: Callable[[], object] | None = field(default=None, repr=False, compare=False)
+    # A frozen install's held personal actions, run by the caller once its verdict holds.
+    verdict_accepted: Callable[[], object] | None = field(default=None, repr=False, compare=False)
     # Packages a selected target receives, files changed or not (#2796, #7512).
     deploy_eligible_count: int = 0
     # Packages declaring MCP/LSP servers the services stage has not yet reported (#7559).
