@@ -39,12 +39,14 @@ def run_check(logger, project_root: Path) -> int:
     """Print ``apm audit --ci``'s ``agents-md-current`` verdict; 1 when stale. Writes nothing."""
     from ...compilation.agents_md_check import agents_md_check
     from ...integration.targets import resolve_audit_targets
+    from ...primitives.discovery import UnreadNotices
 
     _warn_unparsed(logger, project_root)
     check = agents_md_check(project_root, resolve_audit_targets(project_root))
     if check is None:
         logger.success("No team target reads AGENTS.md; nothing to check", symbol="check")
         return 0
+    UnreadNotices(logger).name_all(project_root)  # the check compiled them (#7574)
     if check.passed:
         logger.success(check.message, symbol="check")
         return 0
