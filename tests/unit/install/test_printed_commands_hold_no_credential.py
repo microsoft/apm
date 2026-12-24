@@ -8,7 +8,6 @@ placeholder, which ``apm install`` refuses before any write.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import stat
@@ -126,24 +125,6 @@ def test_a_read_redacts_an_old_record_in_memory_and_writes_nothing(workspace: Pa
     assert journal.path.read_bytes() == before
 
 
-def test_the_locked_replay_cleans_an_old_record_it_keeps(workspace: Path) -> None:
-    """REWRITE, not remove: a record the replay leaves loses the credential, still names
-    its packages as <your-package>, and a later replay still restores apm.yml."""
-    from apm_cli.install.manifest_restore import clean_record
-
-    journal = _old_record(workspace, [_WORDS[0], "./x"])
-
-    clean_record(workspace)
-
-    kept = journal.path.read_bytes()
-    assert _SECRET.encode() not in kept
-    assert json.loads(kept)["packages"] == ["<your-package>", "./x"]
-    logger = MagicMock()
-    replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
-    assert _SECRET not in _said(logger)
-    assert (workspace / "apm.yml").read_bytes() == _PRIOR
-
-
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 def test_only_its_owner_can_read_the_record(workspace: Path) -> None:
     journal = _killed_add(workspace, [_WORDS[0]])
@@ -229,44 +210,21 @@ def _old_record(workspace: Path, packages: list[str] | None = None) -> ManifestJ
     return journal
 
 
-def test_an_old_record_it_cannot_rewrite_is_removed(
-    workspace: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import tempfile
-
-    from apm_cli.install.manifest_restore import clean_record
+def test_a_record_the_replay_refuses_is_kept_byte_for_byte(workspace: Path) -> None:
+    """QL on 5049167851: the clean runs only after a replay that returns; a record it
+    refuses (one naming another workspace) stays on disk as it was, for the user to
+    resolve, credential and all."""
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
 
     journal = _old_record(workspace)
+    record = json.loads(journal.path.read_text(encoding="utf-8"))
+    record["workspace"] = str(workspace.parent / "elsewhere")
+    journal.path.write_text(json.dumps(record), encoding="utf-8")
+    before = journal.path.read_bytes()
+    logger = MagicMock()
 
-    def refused(*_args: object, **_kwargs: object) -> None:
-        raise PermissionError(13, "read-only", str(journal.path.parent))
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
 
-    with monkeypatch.context() as patched:
-        patched.setattr(tempfile, "mkstemp", refused)  # the rewrite cannot write
-        clean_record(workspace)
-
-    assert not journal.path.exists()
-    assert _SECRET.encode() not in _home_bytes()
-
-
-@pytest.mark.skipif(
-    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes a non-root user obeys"
-)
-def test_an_old_record_it_can_neither_rewrite_nor_remove_is_named_once(
-    workspace: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Through the replay only: two installs meet a read-only record store; one [!] line."""
-    journal = _old_record(workspace)
-    store = journal.path.parent
-    store.chmod(0o500)  # read-only: no rewrite, no removal
-    try:
-        for _ in range(2):
-            with contextlib.suppress(Exception):  # the replay itself may refuse here
-                replay_abandoned_manifest(workspace, MagicMock(), workspace / "apm.yml")
-    finally:
-        store.chmod(0o700)
-
-    said = " ".join(capsys.readouterr().out.split())
-    assert said.count(f"Could not rewrite or remove {journal.path}") == 1, said
-    assert "Delete it." in said, said
-    assert _SECRET not in said, said
+    assert journal.path.read_bytes() == before
+    assert _SECRET not in _said(logger)

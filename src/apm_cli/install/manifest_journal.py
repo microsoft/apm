@@ -35,11 +35,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.manifest_restore import cleans_record_after
 from apm_cli.utils.credential_rendering import (  # shell_words: callers import it here
-    UNPRINTED_PACKAGE,
     recorded_package,
     shell_words,
+    unrecorded_package_step,
 )
 from apm_cli.utils.path_security import (
     NotRegularFileError,
@@ -645,16 +644,6 @@ def _retry(record: dict[str, Any]) -> str:
     return shell_words([*record["options"], *bootstrap, *record["packages"]])
 
 
-def _unrecorded_package_step(record: dict[str, Any]) -> str:
-    """What a retry needs when the record kept a package as :data:`UNPRINTED_PACKAGE`."""
-    if UNPRINTED_PACKAGE not in record["packages"]:
-        return ""
-    return (
-        f" Type the package you gave in place of {UNPRINTED_PACKAGE}: "
-        "the record never keeps a credential."
-    )
-
-
 def _interrupted(record: dict[str, Any]) -> str:
     """The exact command the record interrupted: ``apm install <args>`` or ``apm update``."""
     return " ".join(word for word in ("apm", record["command"], _retry(record)) if word)
@@ -711,7 +700,6 @@ def _settle_other_source(record: dict[str, Any], target: Path, path: Path, logge
     raise InstallFailureAlreadyRendered(f"pending manifest record {path}")
 
 
-@cleans_record_after  # then, still locked, the record loses any credential (#7891)
 def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> None:
     """Restore the ``apm.yml`` an install killed before its lock commit left (#5454).
 
@@ -790,7 +778,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
         if update
         else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
-    ) + _unrecorded_package_step(record)
+    ) + unrecorded_package_step(record["packages"])
     if current == prior:
         # The add staged apm.yml until its commit point (#6383): nothing to put back.
         _retire(path, record)

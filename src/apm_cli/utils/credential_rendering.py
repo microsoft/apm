@@ -1473,6 +1473,16 @@ def recorded_package(word: str) -> str:
     return UNPRINTED_PACKAGE if holds_credential(word) else word
 
 
+def unrecorded_package_step(packages: Iterable[str]) -> str:
+    """What a retry needs when a record kept a package as :data:`UNPRINTED_PACKAGE`."""
+    if UNPRINTED_PACKAGE not in packages:
+        return ""
+    return (
+        f" Type the package you gave in place of {UNPRINTED_PACKAGE}: "
+        "the record never keeps a credential."
+    )
+
+
 def printable_package(word: str) -> str:
     """*word* as a printed command repeats it: :data:`UNPRINTED_PACKAGE` for one holding a
     credential or one ASCII output cannot show, which the reader types themselves."""

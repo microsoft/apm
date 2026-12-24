@@ -1,5 +1,5 @@
-"""#7891 (5049167851): while another live process owns an install record, neither a read
-nor the locked replay's clean rewrites or removes it. Spawns that owner, so it sits here."""
+"""#7891 (5049167851): while another live process owns an install record, a read never
+rewrites or removes it. Spawns that owner, so it sits here."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import pytest
 
 from apm_cli.install.locking import release_record_owner
 from apm_cli.install.manifest_journal import ManifestJournal, _load
-from apm_cli.install.manifest_restore import clean_record
 
 pytestmark = [
     pytest.mark.component,
@@ -46,8 +45,8 @@ def _old_record(workspace: Path) -> ManifestJournal:
 
 @pytest.mark.skipif(os.name == "nt", reason="the owner lock is a POSIX flock here")
 def test_a_record_a_live_install_owns_is_never_rewritten_or_removed(workspace: Path) -> None:
-    """5049167851: while another live process holds the record's owner lock, neither a
-    read nor the replay's clean changes it."""
+    """5049167851: while another live process holds the record's owner lock, a read
+    leaves it byte for byte."""
     journal = _old_record(workspace)
     before = journal.path.read_bytes()
     owner = subprocess.Popen(
@@ -58,7 +57,6 @@ def test_a_record_a_live_install_owns_is_never_rewritten_or_removed(workspace: P
     try:
         assert owner.stdout is not None and owner.stdout.readline().strip() == "held"
         _load(journal.path, workspace)
-        clean_record(workspace)
         assert journal.path.read_bytes() == before
     finally:
         owner.kill()
