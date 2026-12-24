@@ -133,7 +133,10 @@ What gets removed, in order:
    `.gemini/settings.json`, and `.kiro/hooks/` that the removed packages
    contributed. Unless uninstall refuses first (see below), an unedited hook APM
    finds but cannot prove it wrote stays and still runs: uninstall names it and
-   gives the step to remove it. Remaining packages -- including transitive dependencies still
+   gives the step to remove it. A hook entry you edited, including one an
+   earlier install kept after you denied the package's hooks, makes uninstall
+   exit 1: it names the entry, changes nothing, and prints the step to restore
+   or delete it before running the same uninstall again. Remaining packages -- including transitive dependencies still
    required by another package -- have their hook entries rebuilt from the
    post-removal lockfile. Remaining packages are rebuilt only into targets
    `apm.lock.yaml` records: when `apm.yml` now declares a target the project

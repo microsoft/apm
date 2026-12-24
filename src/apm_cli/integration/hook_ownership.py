@@ -1694,7 +1694,9 @@ def edited_entries_left_by_removal(
             if kept:
                 from apm_cli.integration.hook_edited_notice import _edited_notice
 
-                notices += _edited_notice(kept, owner, shown, refusing=refusing)
+                notices += _edited_notice(  # a moved entry: named once, never refused
+                    kept, owner, shown, refusing=refusing, owners={owner}, kept_lines=users
+                )
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
             scripts = _script_prefixes(config.target_key, parent, name)
@@ -1716,7 +1718,7 @@ def edited_entries_left_by_removal(
 
 
 def edited_entry_notice(
-    project_root: Path, target, markers: set[str], owner: str, *, refusing: bool = False
+    project_root: Path, target, markers: set[str], owner: str, *, refusing=False, kept_lines=None
 ) -> list[str]:
     """The notices for *owner*'s unproven candidates left in *target*'s merged config (R94, R100).
 
@@ -1731,7 +1733,9 @@ def edited_entry_notice(
     kept = [(e, entry) for e, entry in kept if not named_once(project_root / shown, e, entry)]
     from apm_cli.integration.hook_edited_notice import _edited_notice
 
-    return _edited_notice(kept, owner, shown, refusing=refusing)
+    return _edited_notice(
+        kept, owner, shown, refusing=refusing, owners=markers, kept_lines=kept_lines
+    )
 
 
 def named_once(json_path: Path, event: Any, entry: dict, by: str = "notice") -> bool:
@@ -1863,7 +1867,7 @@ def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
         reason = "APM has no record of writing this entry (it may be yours), and it can still run"
         lines.append(
-            hook_moved_entry.moved_line(event, entry, shown)
+            hook_moved_entry.moved_line(event, entry, shown, {owner})
             or kept_note(subject, reason, "If you do not want it to run, remove it from that file.")
         )
     return list(dict.fromkeys(lines))

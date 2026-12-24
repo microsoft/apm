@@ -100,28 +100,37 @@ def moved_records(hooks: dict, sidecar: dict, markers: set, kept: list) -> set[i
     }
 
 
-def is_moved(entry: dict) -> bool:
-    """Whether the identity rule matched *entry* as a moved entry this command."""
+def _found(entry: dict, owners) -> tuple | None:
+    """The memo row of *entry*, when its matched record belongs to *owners* (any if None)."""
     from apm_cli.core.invocation_memo import invocation_memo
 
     found = (invocation_memo(_MEMO) or {}).get(id(entry))
-    return found is not None and found[0] is entry
+    if found is None or found[0] is not entry:
+        return None
+    return found if owners is None or found[2] in owners else None
+
+
+def is_moved(entry: dict, owners=None) -> bool:
+    """Whether the identity rule matched *entry* as a moved entry of *owners* this command.
+
+    Scoped to *owners*: an earlier query for another owner never makes it this one's.
+    """
+    return _found(entry, owners) is not None
 
 
 def _recorded_event(records: list, record: dict) -> str:
     return next(event for event, item in records if item is record)
 
 
-def moved_line(event: str, entry: dict, shown: str) -> str | None:
-    """The one kept line for *entry* when it is a moved entry, else ``None`` (exit 0)."""
-    from apm_cli.core.invocation_memo import invocation_memo
+def moved_line(event: str, entry: dict, shown: str, owners=None) -> str | None:
+    """The one kept line for *entry* when it is a moved entry of *owners*, else ``None``."""
     from apm_cli.core.remediation import kept_note
     from apm_cli.core.scope import invocation_user_scope
     from apm_cli.integration.hook_ownership import _commands_suffix
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    found = (invocation_memo(_MEMO) or {}).get(id(entry))
-    if found is None or found[0] is not entry:
+    found = _found(entry, owners)
+    if found is None:
         return None
     if invocation_user_scope() and not shown.startswith(("~", "/")):
         shown = f"~/{shown}"  # as shown_config_path names a -g config
@@ -162,7 +171,7 @@ def kept_lines_before_retire(package_info, project_root, targets) -> list[str]:
             markers = {marker, *legacy}
             kept = kept_unproven_entries(hooks, sidecar, markers)
             pairs = _unnamed(project_root / shown, kept, hooks, sidecar, markers)
-            lines += _edited_notice(pairs, name, shown)
+            lines += _edited_notice(pairs, name, shown, owners=markers)
     except (OSError, ValueError):
         return []
     return list(dict.fromkeys(lines))
@@ -172,11 +181,11 @@ def _unnamed(json_path, kept: list, hooks: dict, sidecar: dict, markers: set) ->
     """The moved entries of *kept*, and the edited ones, that no line named yet this command."""
     from apm_cli.integration.hook_ownership import _same_slot, edited_records, named_once
 
-    edited = [pair for pair in kept if not is_moved(pair[1])]
+    edited = [pair for pair in kept if not is_moved(pair[1], markers)]
     retained = edited_records(hooks, sidecar, markers, edited) if edited else {}
     pairs = []
     for event, entry in kept:
-        if is_moved(entry):
+        if is_moved(entry, markers):
             if not named_once(json_path, event, entry, by="leaf"):
                 pairs.append((event, entry))
         elif any(_same_slot(r, entry, event) for r in retained.get(event, ())):

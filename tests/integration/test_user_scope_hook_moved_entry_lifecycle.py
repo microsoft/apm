@@ -16,9 +16,15 @@ name nothing, and the next real run names it. A user's
 own identical copy under another event, next to the package entry still in
 place, is not called a moved entry. When one package deploys the same entry
 under two events and the user edits one copy, that copy is named as edited
-whichever event it sits under. An entry edited in place, not moved, is named
-on every later command once a retire leaves it; an uninstall of it refuses
-and changes nothing, as for any edited entry.
+whichever event it sits under, and again on the next install. An entry edited
+in place, not moved, is named on every later command once a retire leaves it;
+an uninstall of it refuses and changes nothing, as for any edited entry, and
+its printed remedy, followed as printed, finishes the uninstall. Once the
+user removes a kept entry, later commands name nothing. Another package's
+hook merged into the same file keeps the moved entry's record, so later
+commands still name it, once and only under its own package. A local bundle
+whose entry the user moved uninstalls at user scope: the entry is named and
+kept, not refused.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -28,13 +34,17 @@ from __future__ import annotations
 import copy
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
 
+from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, write
+from tests.integration._marketplace_pack_kit import MarketplacePackWorld, skill_md
 
 pytestmark = [
     pytest.mark.integration,
@@ -115,6 +125,18 @@ class MovedWorld:
     def deny(self) -> None:
         rc, out = self.run("deny", "-g", self.dep)
         assert rc == 0, out
+
+    def edit_in_place(self) -> dict:
+        """Edit the package entry's command where it is, as a user would."""
+        settings = json.loads(self.config.read_text(encoding="utf-8"))
+        (edited,) = settings["hooks"][_FROM]
+        edited["hooks"][0]["command"] = "echo moved-hook --edited"
+        write(self.config, json.dumps(settings, indent=2) + "\n")
+        return edited
+
+    def declared(self) -> list:
+        manifest = load_yaml(self.world.isolated.config_root / "apm.yml") or {}
+        return (manifest.get("dependencies") or {}).get("apm") or []
 
 
 def test_uninstall_names_the_entry_the_user_moved_to_another_event(
@@ -199,10 +221,7 @@ def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it
     """
     world = MovedWorld(tmp_path, apm_binary_path)
     world.install()
-    settings = json.loads(world.config.read_text(encoding="utf-8"))
-    (edited,) = settings["hooks"][_FROM]
-    edited["hooks"][0]["command"] = "echo moved-hook --edited"
-    write(world.config, json.dumps(settings, indent=2) + "\n")
+    edited = world.edit_in_place()
     world.deny()
     before = world.config.read_bytes()
     manifest = (world.world.isolated.config_root / "apm.yml").read_bytes()
@@ -219,7 +238,110 @@ def test_an_edited_entry_is_named_on_a_denied_install_and_the_uninstall_after_it
     assert json.loads(world.config.read_text(encoding="utf-8"))["hooks"] == {_FROM: [edited]}
     assert (world.world.isolated.config_root / "apm.yml").read_bytes() == manifest
     assert out.count("PreToolUse/Bash entry") == 1, out
-    assert "APM cannot prove it wrote it" in out, out
+    assert _REFUSED in out, out
+    assert _STOPPED in out, out
+    assert _REMEDY.search(out), out
+
+
+_REFUSED = (
+    "Cannot remove a hook entry in .claude/settings.json that matches test/hookpkg's "
+    "former PreToolUse/Bash entry (command: echo [REDACTED]): APM cannot prove "
+    "it wrote it."
+)
+_STOPPED = (
+    "Uninstall stopped: managed hook cleanup is incomplete; apm.yml, apm.lock.yaml and "
+    "deployed files were not changed."
+)
+_REMEDY = re.compile(
+    r"Restore or delete each hook entry or file named above, then run "
+    r"(['\"])(apm uninstall -g test/hookpkg)\1 to remove the packages\."
+)
+_NAMED = ("Kept a hook entry", "Cannot remove", "matches test/hookpkg")
+
+
+@pytest.mark.parametrize("step", ["delete", "restore"])
+def test_the_printed_remedy_followed_as_printed_finishes_the_refused_uninstall(
+    tmp_path: Path, apm_binary_path: Path, step: str
+) -> None:
+    """Delete the named entry, or restore the deployed one, then run the printed command."""
+    world = MovedWorld(tmp_path, apm_binary_path)
+    deployed = world.install()
+    world.edit_in_place()
+    world.deny()
+    rc, out = world.run("install", "-g")
+    assert rc == 0, out
+    rc, out = world.run("uninstall", "-g", world.dep)
+    assert rc == 1, out
+    printed = _REMEDY.search(out)
+    assert printed, out
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    if step == "restore":
+        settings["hooks"][_FROM] = [deployed]
+    else:
+        del settings["hooks"][_FROM]
+    settings["theme"] = "dark"
+    write(world.config, json.dumps(settings, indent=2) + "\n")
+    argv = shlex.split(printed.group(2))
+    assert argv[0] == "apm", argv
+
+    rc, out = world.run(*argv[1:])
+
+    assert rc == 0, out
+    assert not [text for text in _NAMED if text in out], out
+    assert world.dep not in world.declared()
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    assert "moved-hook" not in json.dumps(settings), settings  # the entry is gone
+    assert settings["theme"] == "dark"
+    assert not world.sidecar.exists() or "hookpkg" not in world.sidecar.read_text(encoding="utf-8")
+
+
+def test_an_unedited_entry_a_denied_install_retires_leaves_a_clean_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: the retire removes the unedited entry and its record; uninstall exits 0."""
+    world = MovedWorld(tmp_path, apm_binary_path)
+    world.install()
+    world.deny()
+    rc, out = world.run("install", "-g")
+    assert rc == 0, out
+    # Retired: the file APM created goes once it holds nothing else.
+    assert not world.config.exists()
+    assert not [text for text in _NAMED if text in out], out
+
+    rc, out = world.run("uninstall", "-g", world.dep)
+
+    assert rc == 0, out
+    assert not [text for text in _NAMED if text in out], out
+    assert not world.config.exists()
+    assert world.dep not in world.declared()
+    assert not world.sidecar.exists() or "hookpkg" not in world.sidecar.read_text(encoding="utf-8")
+
+
+def test_once_the_user_removes_a_kept_entry_later_commands_name_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    moved.move()
+    moved.deny()
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert out.count(_MOVED) == 1, out
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    del settings["hooks"][_TO]  # the user follows the step and removes it
+    write(moved.config, json.dumps(settings, indent=2) + "\n")
+    before = moved.config.read_bytes()
+
+    rc, out = moved.run("install", "-g")
+
+    assert rc == 0, out
+    assert not [text for text in _NAMED if text in out], out
+    assert moved.config.read_bytes() == before
+    rc, out = moved.run("uninstall", "-g", moved.dep)
+    assert rc == 0, out
+    assert not [text for text in _NAMED if text in out], out
+    assert json.loads(moved.config.read_text(encoding="utf-8"))["theme"] == "dark"
+    assert moved.dep not in moved.declared()
 
 
 def _two_event_package(root: Path, name: str) -> None:
@@ -230,13 +352,14 @@ def _two_event_package(root: Path, name: str) -> None:
     write(root / ".apm" / "hooks" / f"{name}.json", json.dumps(hooks))
 
 
+@pytest.mark.parametrize("copy_index", [0, 1], ids=["first-recorded", "other"])
 def test_an_edited_copy_is_named_under_either_event_of_a_two_event_package(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, copy_index: int
 ) -> None:
-    """The copy whose record the sidecar lists first is edited: it is named, not dropped."""
+    """Either event's copy, once edited, is named, not dropped, and again on the next install."""
     world = MovedWorld(tmp_path, apm_binary_path, package=_two_event_package)
     world.install()
-    first = next(iter(json.loads(world.sidecar.read_text(encoding="utf-8"))))
+    first = list(json.loads(world.sidecar.read_text(encoding="utf-8")))[copy_index]
     settings = json.loads(world.config.read_text(encoding="utf-8"))
     (edited,) = settings["hooks"][first]
     edited["hooks"][0]["command"] = "echo moved-hook --edited"
@@ -250,6 +373,11 @@ def test_an_edited_copy_is_named_under_either_event_of_a_two_event_package(
     named = re.findall(r"an edited hook entry in \S+ that matches \S+'s (\w+)/Bash entry", out)
     assert named == [first], out
     assert "it differs from what APM deployed" in out, out
+    rc, out = world.run("install", "-g")
+    assert rc == 0, out
+    assert edited in json.loads(world.config.read_text(encoding="utf-8"))["hooks"][first]
+    again = re.findall(r"an edited hook entry in \S+ that matches \S+'s (\w+)/Bash entry", out)
+    assert again == [first], out
 
 
 def test_merge_and_uninstall_name_the_moved_entry_by_the_same_owner(
@@ -417,6 +545,108 @@ def test_dropping_the_package_from_the_manifest_names_the_moved_entry_once(
     assert rc == 0, out
     assert moved.config.read_bytes() == before
     assert out.count(_MOVED) == 1, out
+
+
+def _other_package(event: str):
+    def author(root: Path, name: str) -> None:
+        write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo other-hook"}]}
+        write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": {event: [entry]}}))
+
+    return author
+
+
+@pytest.mark.parametrize("event", ["Stop", _TO], ids=["other-event", "same-event"])
+def test_another_packages_merge_keeps_the_moved_entrys_record(
+    tmp_path: Path, apm_binary_path: Path, event: str
+) -> None:
+    """A second package's hooks merge into the file: the moved entry stays named, by its owner."""
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    moved.deny()
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    assert out.count(_MOVED) == 1, out
+    other = moved.world.publish("otherpkg", _other_package(event))
+    manifest = load_yaml(moved.world.isolated.config_root / "apm.yml")
+    manifest["dependencies"]["apm"].append(other)
+    manifest.setdefault("executables", {}).setdefault("allow", {})[other] = {"hooks": True}
+    dump_yaml(manifest, moved.world.isolated.config_root / "apm.yml")
+
+    rc, merged = moved.run("install", "-g")
+    assert rc == 0, merged
+    rc, again = moved.run("install", "-g")
+    assert rc == 0, again
+    rc, removed = moved.run("uninstall", "-g", moved.dep)
+
+    assert rc == 0, removed
+    assert _FROM in json.loads(moved.sidecar.read_text(encoding="utf-8"))  # the record stays
+    hooks = moved.hooks()
+    assert entry in hooks[_TO]  # kept where the user put it
+    assert "echo other-hook" in json.dumps(hooks[event])  # the other package is deployed
+    for out in (merged, again, removed):
+        assert out.count(_MOVED) == 1, out
+        assert "matches test/otherpkg" not in out, out
+
+
+def _inline_bundle(world: MarketplacePackWorld, tmp_path: Path) -> tuple[Path, str]:
+    producer = world.isolated.work_root / "hookpkg"
+    write(
+        producer / "apm.yml",
+        "name: hookpkg\nversion: 1.0.0\ndescription: h\nlicense: MIT\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+    )
+    write(producer / ".apm" / "skills" / "hs" / "SKILL.md", skill_md("hs"))
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo bundle-hook"}]}
+    write(producer / ".apm" / "hooks" / "hooks.json", json.dumps({"hooks": {_FROM: [entry]}}))
+    (producer / ".claude").mkdir()
+    world.apm(producer, "install", "--no-policy")
+    world.apm(producer, "pack", "-o", str(tmp_path / "out"))
+    bundle = tmp_path / "out" / "hookpkg-1.0.0"
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    return bundle, key
+
+
+def test_a_local_bundle_uninstall_names_the_moved_entry_and_does_not_refuse(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A moved entry is never refused: the bundle uninstall names it once, keeps it, exit 0."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _inline_bundle(world, tmp_path)
+    home = world.isolated.home
+    (home / ".claude").mkdir(exist_ok=True)
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "0.1.0",
+            "targets": ["claude"],
+            "executables": {"allow": {key: {"hooks": True}}},
+        },
+        home / ".apm" / "apm.yml",
+    )
+    world.apm(world.isolated.work_root, "install", "-g", str(bundle))
+    config = home / ".claude" / "settings.json"
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    (entry,) = settings["hooks"].pop(_FROM)  # positive control: the bundle entry is deployed
+    settings["hooks"][_TO] = [entry]
+    write(config, json.dumps(settings, indent=2) + "\n")
+    named = re.compile(
+        r"Kept a hook entry in ~/\.claude/settings\.json under PostToolUse/Bash "
+        r"\(command: echo bundle-hook\): it matches \S+'s PreToolUse/Bash entry"
+    )
+
+    result = world.apm(world.isolated.work_root, "uninstall", "-g", "hookpkg", expect=None)
+
+    out = _flat(result.stdout + "\n" + result.stderr)
+    assert result.returncode == 0, out
+    assert len(named.findall(out)) == 1, out
+    assert "Cannot remove" not in out, out
+    assert "Uninstall stopped" not in out, out
+    assert json.loads(config.read_text(encoding="utf-8"))["hooks"] == {_TO: [entry]}
 
 
 def _codex_plugin(root: Path, name: str) -> None:
