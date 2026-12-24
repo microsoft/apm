@@ -503,22 +503,21 @@ def _source_texts(named: str, live: Path, prefixes: list[tuple[str, str]]) -> se
         roots.append(Path(*live.parts[: live.parts.index(".agents")]))
     folders = [(root, *folder) for root in roots for folder in _source_folders(root, live)]
     # Only layouts that exist on disk are real source folders: a root-skill
-    # layout needs its ``SKILL.md``, the others their folder. When no source
-    # tree remains (it was removed after the proof), keep every candidate
-    # rather than refusing a genuine earlier render.
+    # layout needs its ``SKILL.md``, the others their folder.
     real = [
         folder
         for root, folder, root_skill in folders
         if ((root / "SKILL.md").is_file() if root_skill else folder.is_dir())
     ]
-    # More than one candidate folder on disk (e.g. a root SKILL.md beside
-    # .apm/skills/<name>) means the proof is no longer "only the exact
-    # earlier render": claim nothing. A rare false drift is fine; a false
-    # claim is not.
-    if len(set(real)) > 1:
+    # Exactly one candidate folder must exist. More than one (e.g. a root
+    # SKILL.md beside .apm/skills/<name>) means the proof is no longer
+    # "only the exact earlier render"; none means an unknown layout, since
+    # the proof only runs when today's render exists. Either way claim
+    # nothing: a rare false drift is fine; a false claim is not.
+    if len(set(real)) != 1:
         return set()
     texts = set()
-    for folder in real or [folder for _root, folder, _root_skill in folders]:
+    for folder in real:
         sources = _spellings(named, prefixes) | _spellings(os.path.realpath(named), prefixes)
         for source in sources:
             for spelled in _spellings(str(folder), prefixes):

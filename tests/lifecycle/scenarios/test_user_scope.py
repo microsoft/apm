@@ -890,6 +890,12 @@ def test_a_parenthesised_link_from_every_layout_still_verifies(lifecycle_world, 
         spec, target = _publish_linked(world, parenthesised=True), "copilot"
         deployed_rel = f".agents/skills/{_LINKED}/docs/guide.md"
         old = "../../../context/manual(v2).context.md"
+    # Pin the target in the manifest: detection in CI resolves copilot for
+    # the agent row, whose lock records only the claude deploy, so the
+    # frozen install would refuse on the lock instead of testing the proof.
+    (world.project / "apm.yml").write_text(
+        f"name: proj\nversion: 1.0.0\ntargets: [{target}]\n", encoding="ascii"
+    )
     earlier = driver.run(
         world,
         ("install", spec, "--target", target),

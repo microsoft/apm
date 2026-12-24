@@ -446,3 +446,18 @@ def test_a_resembling_parenthesised_link_is_not_claimed(tmp_path, deployed, mixe
     assert not retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
     )
+
+
+def test_a_parenthesised_link_with_no_candidate_layout_is_not_claimed(tmp_path) -> None:
+    """#7707 review: no candidate source folder on disk means an unknown
+    layout, not a missing source -- claim nothing, as for a mixed layout."""
+    import shutil
+
+    live, rendered, old = _parenthesised_world(tmp_path, "skill")
+    package = tmp_path / "apm_modules" / "org" / "p-linked"
+    shutil.rmtree(package / ".apm" / "skills")
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
+
+    assert not retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, parenthesised_only=True
+    )
