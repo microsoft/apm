@@ -2058,6 +2058,38 @@ journeys:
     files: []
     oracles:
     - O7
+  - n: 6
+    cmd: apm install <bundle> --target claude --skill <name> (refused, names the command without --skill)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+      - --target
+      - claude
+      - --skill
+      - <name>
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 7
+    cmd: apm install <bundle> --target claude (step 6's printed command, run as printed)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J12
   persona: consumer
   title: Local edit, drift and recovery

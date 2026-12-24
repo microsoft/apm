@@ -101,16 +101,7 @@ def install_local_bundle(  # noqa: PLR0913
     )
     from ..integration.targets import resolve_targets
 
-    # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
-    bad = [name for name, value in rejected_flags.items() if value]
-    if bad:
-        raise click.UsageError(
-            "The following flag(s) are not valid with a local bundle install "
-            f"({bundle_arg}): {', '.join(bad)}.\n"
-            "Local-bundle install is an imperative deploy and does not "
-            "interact with the dependency resolver or registry machinery; "
-            "bundle .mcp.json metadata is handled separately."
-        )
+    _refuse_rejected_flags(rejected_flags, bundle_arg)
 
     # ``verbose`` reaches the InstallLogger at construction; the handler never checks it.
     del verbose
@@ -955,3 +946,62 @@ def _wire_bundle_lsp_servers(
             f"Bundle lsp.json declared {len(deps)} server(s); no new LSP config changes for target(s): {', '.join(lsp_target_names)}"
         )
     return None
+
+
+def _refuse_rejected_flags(rejected_flags: dict[str, Any], bundle_arg: str) -> None:
+    """Refuse the flags a local bundle install does not take, naming what to run (#7538).
+
+    One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
+    """
+    from .errors import LocalBundleFlagRefusal
+
+    bad = [name for name, value in rejected_flags.items() if value]
+    if bad:
+        raise LocalBundleFlagRefusal(
+            "The following flag(s) are not valid with a local bundle install "
+            f"({bundle_arg}): {', '.join(bad)}.\n"
+            "Local-bundle install is an imperative deploy and does not "
+            "interact with the dependency resolver or registry machinery; "
+            "bundle .mcp.json metadata is handled separately.\n" + _without_flags_remedy(bad)
+        )
+
+
+def _without_flags_remedy(bad: list[str]) -> str:
+    """The refusal's next step: this command line without the *bad* flags (#7538).
+
+    Built from the install arguments the root group parsed, so ``-g`` and
+    ``--target`` stay as typed; each rejected option is dropped with its value.
+    """
+    import shlex
+
+    from ..core import remediation
+    from ..utils.credential_rendering import redact_url_userinfo
+    from .noop_diff import invocation_argv
+
+    hint = "\nTo pick skills, declare the package in apm.yml with a skills: selection."
+    hint = hint if "--skill" in bad else ""
+    argv = invocation_argv()
+    ctx = click.get_current_context(silent=True)
+    if not argv or "install" not in argv or ctx is None:
+        return f"Run the same command without {', '.join(bad)}.{hint}"
+    options = {
+        name: param
+        for param in ctx.command.params
+        if isinstance(param, click.Option) and any(flag in param.opts for flag in bad)
+        for name in (*param.opts, *param.secondary_opts)
+    }
+    kept: list[str] = []
+    words = iter(argv[argv.index("install") + 1 :])
+    for word in words:
+        if word == "--":
+            kept += [word, *words]
+            break
+        param = options.get(word.split("=", 1)[0])
+        if param is None:
+            kept.append(word)
+        elif "=" not in word and not (param.is_flag or param.count):
+            for _ in range(param.nargs):
+                next(words, None)
+    shown = shlex.join(redact_url_userinfo(word, drop_query=True) for word in kept)
+    remedy = remediation.LOCAL_BUNDLE_WITHOUT_FLAGS.bind(args=shown, flags=", ".join(bad))
+    return f"{remedy.sentence()}{hint}"

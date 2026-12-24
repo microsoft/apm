@@ -605,5 +605,9 @@ NATIVE_PLUGIN_UPDATE_HELD = _entry(
 PACKAGE_FILE_NOT_REGULAR = _entry(
     "package-file-not-regular", "apm install", "finish the install", before="remove it"
 )
+# A local bundle install refused for flags it does not take: the same line without them (#7538).
+LOCAL_BUNDLE_WITHOUT_FLAGS = _entry(
+    "local-bundle-without-flags", "apm install {args}", "install the bundle without {flags}"
+)
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------
