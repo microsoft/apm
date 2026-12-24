@@ -1,5 +1,6 @@
 {
   "issue": 7726,
+  "pr": 7872,
   "fixed_in": "Unreleased",
   "summary": "Installing a local hook bundle changed apm-hooks.json without naming it in the install summary. Bundle installs now report changed hook paths like package installs and stay quiet on identical reinstalls.",
   "failure_modes": [
