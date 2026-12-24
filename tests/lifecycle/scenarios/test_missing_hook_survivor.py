@@ -6,7 +6,12 @@ import pytest
 
 from tests.lifecycle import driver
 
-pytestmark = [pytest.mark.e2e, pytest.mark.promise("P-INV-I7")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-INV-I7"),
+]
 
 
 @pytest.mark.parametrize(
@@ -31,10 +36,18 @@ def test_missing_hook_survivor(lifecycle_world, command, scope, missing):
     (hooks / "guard.json").write_text(
         '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo guard"}]}]}}'
     )
+    shared_marker = missing == "plain" and scope == "project"
+    if shared_marker:
+        project_hooks = root / ".apm" / "hooks"
+        project_hooks.mkdir(parents=True)
+        (project_hooks / "project.json").write_text(
+            (hooks / "guard.json").read_text().replace("echo guard", "echo project")
+        )
     manifest = root / "apm.yml"
     prefix = root.as_posix() if scope == "user" else "."
+    project_name = "plain" if shared_marker else "app"
     manifest.write_text(
-        "name: app\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        f"name: {project_name}\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
         f"  apm: [{prefix}/keep, {prefix}/plain, {prefix}/drop]\n"
     )
 
@@ -46,6 +59,9 @@ def test_missing_hook_survivor(lifecycle_world, command, scope, missing):
     settings = claude / "settings.json"
     original = settings.read_bytes()
     assert b"echo guard" in original
+    if shared_marker:
+        assert b"echo project" in original
+        assert b"_local/plain" in (claude / "apm-hooks.json").read_bytes()
     if command == "prune":
         manifest.write_text(manifest.read_text().replace(", ./drop", ""))
     modules = root / "apm_modules"

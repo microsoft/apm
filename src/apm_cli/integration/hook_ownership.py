@@ -260,7 +260,7 @@ def merged_hook_sources(project_root: Path, targets: Any):
     """Yield the owners of merged entries cleanup can remove in this scope."""
     from apm_cli.integration.hook_config_ownership import _marked_entries
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_shared_scope import other_scope_owner
+    from apm_cli.integration.hook_shared_scope import wipe_owner
 
     for target, path, sidecar, root in _merged_hook_configs(project_root, targets):
         user_scope = target_user_scope(target)
@@ -272,7 +272,7 @@ def merged_hook_sources(project_root: Path, targets: Any):
         if not isinstance(hooks, dict):
             continue
         reinject_apm_source_from_sidecar(hooks, records)
-        shared = other_scope_owner(target, path, user_scope=user_scope)
+        shared = wipe_owner(target, path, project_root, targets)
         for event, entry in _marked_entries(hooks):
             if _owned_entry(entry) and not shared.keeps(entry, event):
                 yield entry["_apm_source"]

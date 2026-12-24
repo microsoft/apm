@@ -1,5 +1,6 @@
 {
   "issue": 7628,
+  "pr": 7794,
   "fixed_in": "Unreleased",
   "summary": "Uninstall and prune cleared merged hooks even when a remaining package was missing from apm_modules and could not restore its entries.",
   "failure_modes": ["transaction", "ownership"],
