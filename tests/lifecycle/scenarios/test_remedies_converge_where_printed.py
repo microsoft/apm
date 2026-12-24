@@ -11,6 +11,7 @@ download) names the ``-g`` command, and run as printed from HOME it converges.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -26,7 +27,8 @@ from tests.lifecycle.scenarios._kit import identity, serve_repository
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
 from tests.lifecycle.world.packages import MCP_SERVER
-from tests.lifecycle.world.services import ORG
+from tests.lifecycle.world.scopes import use_ado_pat
+from tests.lifecycle.world.services import ADO_HOST, ORG
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
@@ -182,8 +184,16 @@ def test_approve_without_the_lockfile_prints_steps_that_reach_approval(
         ("acme/hooky", {"SKILL.md": _HOOKY}),
         ("acme/.apm/skills/hooky", {"skills/hooky/SKILL.md": _HOOKY}),
         ("acme/.claude-plugin", _AGENT_PLUGIN),
+        ("acme/tools/skills/hooky", {"skills/hooky/SKILL.md": _HOOKY}),
+        (f"{ADO_HOST}/acme/{ORG}/hooky", {"SKILL.md": _HOOKY}),
     ],
-    ids=["repo", "nested-in-repo-named-dot-apm", "repo-named-claude-plugin"],
+    ids=[
+        "repo",
+        "nested-in-repo-named-dot-apm",
+        "repo-named-claude-plugin",
+        "nested-in-plain-repo",
+        "ado-org-project-repo",
+    ],
 )
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_approve_all_without_the_lockfile_never_grants_the_owner_folder(
@@ -201,7 +211,14 @@ def test_approve_all_without_the_lockfile_never_grants_the_owner_folder(
     repos = LocalGitRepositoryFactory(world.root / "hooky-repos", env=world.env)
     repository = repos.create("hooky", source_tree=tree)
     repos.commit(repository, message="hooky")
-    serve_repository(world, "/".join(package.split("/")[:2]), repository.origin)
+    parts = package.split("/")
+    ado = parts[0] == ADO_HOST  # dev.azure.com/<org>/<project>/<repo>, served as org/repo
+    serve_repository(
+        world, f"{parts[1]}/{parts[3]}" if ado else "/".join(parts[:2]), repository.origin
+    )
+    if ado:
+        use_ado_pat(world)
+    installed_path = "/".join(parts[1:]) if ado else package
     _declare(world, scope, "p-exec:git")
     manifest = _root(world, scope) / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
@@ -211,7 +228,7 @@ def test_approve_all_without_the_lockfile_never_grants_the_owner_folder(
     install, approve_all = f"apm install{flag}", f"apm approve --all{flag}"
     installed = _run_verbatim(world, install, scope)
     assert installed.returncode == 0, _output(installed)
-    assert (_root(world, scope) / "apm_modules" / package).is_dir(), _output(installed)
+    assert (_root(world, scope) / "apm_modules" / installed_path).is_dir(), _output(installed)
     before = manifest.read_bytes()
     (_root(world, scope) / "apm.lock.yaml").unlink()
 
@@ -226,6 +243,133 @@ def test_approve_all_without_the_lockfile_never_grants_the_owner_folder(
     assert approved.returncode == 0, _output(approved)
     allowed = yaml.safe_load(manifest.read_text(encoding="utf-8"))["executables"]["allow"]
     assert [key.split("#", 1)[0] for key in allowed] == [package], allowed
+
+
+def _serve_authored(world: World, slug: str, files: dict[str, str]) -> None:
+    """Serve a repository holding *files* as ``https://github.com/<slug>``."""
+    tree = world.root / f"authored-{slug.replace('/', '-')}"
+    for name, text in files.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text, encoding="ascii")
+    repos = LocalGitRepositoryFactory(world.root / "authored-repos", env=world.env)
+    repository = repos.create(slug.replace("/", "-"), source_tree=tree)
+    repos.commit(repository, message=slug)
+    serve_repository(world, slug, repository.origin)
+
+
+def _declare_entries(world: World, *entries: object) -> Path:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.setdefault("dependencies", {})["apm"] = list(entries)
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return manifest
+
+
+def test_approve_without_the_lockfile_names_a_package_installed_under_a_dot_alias(
+    lifecycle_world: World,
+) -> None:
+    """A valid ``alias: .hooky`` installs into ``apm_modules/.hooky``. With apm.lock.yaml
+    deleted, ``--pending`` lists it as unread and ``--all`` refuses with the install
+    step, writing nothing; never "all approved" (review thread 5045124458). Red on
+    7086a06f: the dot folder is skipped, so both views report everything approved."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _serve_authored(world, "acme/hooky", {"SKILL.md": _HOOKY})
+    manifest = _declare_entries(world, {"git": "acme/hooky", "alias": ".hooky"})
+    installed = _run_verbatim(world, "apm install", "project")
+    assert installed.returncode == 0, _output(installed)
+    assert (world.project / "apm_modules" / ".hooky").is_dir(), _output(installed)
+    before = manifest.read_bytes()
+    (world.project / "apm.lock.yaml").unlink()
+
+    pending = _run_verbatim(world, "apm approve --pending", "project")
+    refused = _run_verbatim(world, "apm approve --all", "project")
+
+    assert pending.returncode == 0, _output(pending)
+    assert refused.returncode == 1, _output(refused)
+    for result in (pending, refused):
+        shown = _output(result)
+        assert ".hooky" in shown and "approved." not in shown, shown
+        assert _QUOTED.findall(shown) == ["apm install"], shown
+    assert manifest.read_bytes() == before, _output(refused)
+
+
+def test_approve_without_the_lockfile_ignores_a_dot_folder_without_executables(
+    lifecycle_world: World,
+) -> None:
+    """Control for 5045124458: a dot folder under apm_modules that holds no executables
+    (a cache) is not listed, and ``--all`` exits 0 writing nothing (green before and
+    after the fix)."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _serve_authored(
+        world, "acme/plain", {"SKILL.md": "---\nname: plain\ndescription: d\n---\nbody\n"}
+    )
+    manifest = _declare_entries(world, "acme/plain")
+    installed = _run_verbatim(world, "apm install", "project")
+    assert installed.returncode == 0, _output(installed)
+    cache = world.project / "apm_modules" / ".cache"
+    cache.mkdir()
+    (cache / "state.json").write_text("{}\n", encoding="ascii")
+    before = manifest.read_bytes()
+    (world.project / "apm.lock.yaml").unlink()
+
+    pending = _run_verbatim(world, "apm approve --pending", "project")
+    approved = _run_verbatim(world, "apm approve --all", "project")
+
+    for result in (pending, approved):
+        assert result.returncode == 0, _output(result)
+        assert ".cache" not in _output(result), _output(result)
+    assert manifest.read_bytes() == before, _output(approved)
+
+
+_LEGACY_GRANT = "acme/old:\n  hooks: true\n"
+
+
+def _user_store(world: World) -> tuple[Path, Path]:
+    """The personal store's legacy ``approvals.yml`` and its ``config.json``."""
+    return world.apm_home / "approvals.yml", world.apm_home / "config.json"
+
+
+def test_a_refused_deny_user_leaves_the_personal_store_byte_same(lifecycle_world: World) -> None:
+    """With apm.lock.yaml deleted, ``apm deny --user`` refuses with the install step and
+    leaves the legacy approvals.yml and config.json byte-same: nothing is migrated on a
+    refusal (review thread 5045124544). Red on 7086a06f: deny loads the store with
+    migration on, so approvals.yml is folded into config.json and deleted first."""
+    world = lifecycle_world
+    _parked(world, "project", ci=False)
+    legacy, config = _user_store(world)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(_LEGACY_GRANT, encoding="ascii")
+    before = {path: path.read_bytes() for path in (legacy, config) if path.exists()}
+    (world.project / "apm.lock.yaml").unlink()
+
+    refused = _run_verbatim(world, f"apm deny --user {identity(world, 'p-exec:git')}", "project")
+
+    assert refused.returncode == 1, _output(refused)
+    assert _QUOTED.findall(_output(refused)) == ["apm install"], _output(refused)
+    after = {path: path.read_bytes() for path in (legacy, config) if path.exists()}
+    assert after == before, _output(refused)
+
+
+def test_a_successful_deny_user_still_retires_the_legacy_store(lifecycle_world: World) -> None:
+    """Control for 5045124544: with the lockfile in place ``apm deny --user`` succeeds,
+    folds the legacy approvals.yml into config.json beside the new deny, and retires
+    the legacy file (green before and after the fix)."""
+    world = lifecycle_world
+    _parked(world, "project", ci=False)
+    legacy, config = _user_store(world)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(_LEGACY_GRANT, encoding="ascii")
+    package = identity(world, "p-exec:git")
+
+    denied = _run_verbatim(world, f"apm deny --user {package}", "project")
+
+    assert denied.returncode == 0, _output(denied)
+    assert not legacy.exists(), _output(denied)
+    store = json.loads(config.read_text(encoding="utf-8"))["executables"]
+    assert store["allow"].get("acme/old") == {"hooks": True}, store
+    assert any(key.split("#", 1)[0] == package for key in store["deny"]), store
 
 
 @pytest.mark.parametrize("ci", [True, False], ids=["ci", "no-ci"])
