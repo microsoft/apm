@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -192,10 +194,24 @@ def test_an_unreadable_record_refuses_and_the_printed_step_converges(
     world.run("audit", "--ci")
 
 
+_NOT_REGULAR = "Refusing to merge hooks into a config that is not a regular file: {record}."
+_STEP = re.compile(r"Replace it with a regular file or remove it, then run '(apm install[^']*)'")
+
+
+def _printed_step(refused: str) -> list[str]:
+    """The owner's step for a record that is not a regular file, as argv after 'apm'."""
+    step = _STEP.search(refused)
+    assert step, refused
+    return shlex.split(step.group(1))[1:]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are unavailable")
 def test_a_record_that_is_no_regular_file_is_refused_without_blocking(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
+    """#7843 regression: a FIFO ownership record refuses through the one hook-config
+    owner (never blocking on the pipe) with its step; removing the record and running
+    that step exactly as printed converges, and audit --ci passes."""
     world = _world(tmp_path, apm_binary_path, "claude")
     world.run("install")
     before = (world.root / world.config).read_bytes()
@@ -204,9 +220,62 @@ def test_a_record_that_is_no_regular_file_is_refused_without_blocking(
 
     refused = " ".join(world.run("install", code=1).split())
 
-    assert f"{world.record}: it is not a readable file (open: not a regular file)" in refused
-    assert f"Fix or remove {world.record}, then re-run." in refused
+    assert _NOT_REGULAR.format(record=world.record) in refused, refused
     assert (world.root / world.config).read_bytes() == before
+    (world.root / world.record).unlink()  # the step's first half: remove it
+    world.run(*_printed_step(refused))
+    assert (world.root / world.config).read_bytes() == before
+    world.run("audit", "--ci")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are unavailable")
+def test_a_user_record_that_is_no_regular_file_names_the_g_step_that_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The same refusal under -g: the step keeps -g, so run as printed it repairs the
+    user installation, not a project."""
+    world = _world(tmp_path, apm_binary_path, "claude")
+    home = Path(world.env["HOME"])
+    package = str(world.root.parent / "hookpkg")
+    user = replace(world, root=home)
+    user.run("install", "-g", package, "--target", "claude")
+    record = home / ".claude" / _APM_HOOKS_SIDECAR
+    config = home / ".claude" / _MERGE_HOOK_TARGETS["claude"].config_filename
+    before = config.read_bytes()
+    record.unlink()
+    os.mkfifo(record)
+
+    refused = " ".join(user.run("install", "-g", code=1).split())
+
+    assert _NOT_REGULAR.format(record=f"~/.claude/{_APM_HOOKS_SIDECAR}") in refused, refused
+    step = _printed_step(refused)
+    assert "-g" in step, refused
+    record.unlink()
+    user.run(*step)
+    assert config.read_bytes() == before
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are unavailable")
+def test_a_first_install_meeting_a_record_that_is_no_regular_file_is_refused_by_its_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A FIFO .claude/apm-hooks.json met by the FIRST `apm install ../hookpkg`: the one
+    owner refuses it and names its step; nothing is installed. (Converging a first
+    install by its step is the follow-up to #7536's same-command wording.)"""
+    world = _world(tmp_path, apm_binary_path, "claude")
+    (world.root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    manifest = (world.root / "apm.yml").read_bytes()
+    (world.root / world.record).parent.mkdir(parents=True)
+    os.mkfifo(world.root / world.record)
+
+    refused = " ".join(world.run("install", "../hookpkg", "--target", "claude", code=1).split())
+
+    assert _NOT_REGULAR.format(record=world.record) in refused, refused
+    assert _STEP.search(refused), refused
+    assert (world.root / "apm.yml").read_bytes() == manifest
+    assert not (world.root / world.config).exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symbolic links need a privilege on Windows")
