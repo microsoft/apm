@@ -1,0 +1,21 @@
+{
+  "issue": 7911,
+  "pr": 7918,
+  "fixed_in": "Unreleased",
+  "summary": "On the personal-harness path, editing one file of a skill (guide.md) kept the folder as the developer's, and the next apm install removed the skill's unedited, still-shipped SKILL.md ('Removed 1 personal file APM no longer deploys'). The members the run kept on disk (ctx.kept_deployed_values) were ignored by the personal retirement (harness_overlay publish -> retire_personal) and by the receipt-orphan cleanup; both now read them. Present in v1.0.1.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_skill_folder_kept_for_an_edit_keeps_its_unedited_shipped_file",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_file_the_package_stopped_shipping_still_leaves_a_personal_skill_kept_for_an_edit",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J39]"
+  ],
+  "why_missed": "#7697's rows and the overlay journeys (J35, J36, J38) used single-file skills, so no cell edited one file of a personal skill while a sibling stayed unedited; the kept-member path was only exercised on the team side.",
+  "negative_control": "PROOF v1.0.1 9e2e36cb and main e843f17f: the repro cell fails (SKILL.md removed on the first reinstall). J39 on main e843f17f fails at step 2 (FORBID 'Removed', O9 unexpected change .agents/skills/review/SKILL.md). Mutations, each killed: harness_overlay publish ignores kept members; the receipt-orphan cleanup ignores kept members."
+}
