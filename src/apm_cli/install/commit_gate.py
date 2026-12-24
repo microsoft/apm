@@ -704,7 +704,7 @@ def _refuse_native_mcp_collisions(
         return
     from apm_cli.native_plugins.scopes import planned_native_routes
 
-    native_keys = planned_native_routes(write_plan)
+    native_keys = planned_native_routes(write_plan, ctx.targets)
     dependencies = (
         _prepare_merged_mcp(ctx, prospective, native_keys).dependencies
         if set(native_keys) - set(ctx.claude_native_keys)

@@ -519,6 +519,34 @@ def test_a_native_plugin_declared_for_claude_keeps_its_server_out_of_copilot(
     _assert_frozen_and_audit_agree(world, expected)
 
 
+def test_the_commit_gate_projects_a_declared_native_plugin_server_as_install_routes_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7465 (L1): the commit gate's projected MCP merge reads the one withheld rule. At
+    targets [claude, copilot], a native plugin declared for claude deploys nothing loose
+    to Copilot, so a server of the user's own in ~/.copilot/mcp-config.json under the same
+    name is no collision: install succeeds and leaves that file byte-equal. Red when the
+    gate projects with the routed harnesses alone (it would place the server in Copilot
+    and refuse the collision)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    (world.home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+        + _edge(world.bundle.as_posix(), "claude"),
+        encoding="utf-8",
+    )
+    config = world.home / ".copilot" / "mcp-config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps({"mcpServers": {_SERVER: {"command": "my-own-echo"}}}), encoding="utf-8"
+    )
+    before = config.read_bytes()
+
+    ran = world.run("install", "-g")
+
+    assert config.read_bytes() == before, _evidence(ran)
+    assert _claude_servers(world.home) == set(), _evidence(ran)
+
+
 @pytest.mark.parametrize(
     ("targets", "expected"),
     [("[claude]", (set(), set())), ("[copilot]", (set(), {_SERVER}))],
