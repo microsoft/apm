@@ -1284,3 +1284,26 @@ def test_a_user_written_ssh_dependency_fills_the_cache_over_ssh(cache_world: _Wo
     assert cold.remote_https_execs == 0, cold.git_calls
     assert all(not url.startswith("https://") for _, url in cold.git_calls), cold.git_calls
     assert any(sub == "clone" for sub, _ in cold.git_calls), cold.git_calls
+
+
+def test_ssh_install_fills_the_cache_over_ssh_for_a_gitlab_subdirectory(
+    cache_world: _World,
+) -> None:
+    """With the persistent cache on, ``install --ssh`` of a GitLab subdirectory package
+    (declared with its repository and path, so no boundary probe runs) fills the cold
+    cache over SSH and sends no HTTPS Git request (#7483; the cache-on proof #7902's
+    APM_NO_CACHE cells leave to this one)."""
+    w = cache_world
+    entry = {"git": f"gitlab.com/{_SLUG}", "path": f"skills/{_SKILL}"}
+    project = w.project("gitlab-subdir-cache", [entry])  # type: ignore[list-item]
+
+    cold = w.run(("install", "--ssh", "--policy", str(w.policy)), project)
+
+    assert cold.result.returncode == 0, cold.output
+    assert [row["resolved_commit"] for row in _locked_rows(project)] == [w.commit.sha]
+    assert (project / ".agents" / "skills" / _SKILL / "SKILL.md").is_file(), cold.output
+    assert set(cold.ssh_targets) == {"git@gitlab.com"}, cold.output
+    assert cold.remote_https_execs == 0, cold.git_calls
+    assert not cold.connects_to("gitlab.com"), cold.https
+    assert all(not url.startswith("https://") for _, url in cold.git_calls), cold.git_calls
+    assert any(sub == "clone" for sub, _ in cold.git_calls), cold.git_calls
