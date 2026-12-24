@@ -181,3 +181,21 @@ class TestCustomAdoServerHostClassification:
             assert resolver.classify_host(dep.host, port=dep.port).api_base == (
                 "https://ado.corp.example.com:8443"
             )
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "entry"),
+    [
+        ("gitlab.com", None, "gitlab.com"),
+        ("gitlab.com", 22, "gitlab.com"),
+        ("gitlab.com", 2222, "[gitlab.com]:2222"),
+        ("::1", 22, "::1"),
+        ("[::1]", 2222, "[::1]:2222"),
+    ],
+)
+def test_known_hosts_entry_is_the_name_openssh_keys_an_endpoint_by(
+    host: str, port: int | None, entry: str
+) -> None:
+    from apm_cli.core.host_providers import known_hosts_entry
+
+    assert known_hosts_entry(host, port) == entry

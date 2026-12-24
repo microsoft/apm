@@ -165,3 +165,40 @@ class TestTryResolveGitlabDirectShorthand:
             _try_resolve_gitlab_direct_shorthand("gitlab.com/owner/repo", MagicMock(), verbose=True)
         call_kwargs = mock_validate.call_args[1]
         assert call_kwargs.get("verbose") is True
+
+    def test_strict_ssh_connection_failure_names_its_cause_once(self) -> None:
+        """When every candidate's SSH probe fails to connect, each one is still probed
+        (an insteadOf may route them apart) and the first cause is one per-package
+        ValueError (#7448)."""
+        from apm_cli.install.errors import SshProbeConnectionError
+        from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
+
+        cause = "SSH connection for gitlab.com failed: connection refused"
+        with (
+            patch(
+                "apm_cli.install.gitlab_resolver.DependencyReference"
+                ".split_gitlab_direct_shorthand_parts",
+                return_value=("gitlab.com", ["group", "repo", "skill"], None),
+            ),
+            patch(
+                "apm_cli.install.gitlab_resolver.DependencyReference"
+                ".iter_gitlab_direct_shorthand_boundary_candidates",
+                return_value=[("group/repo/skill", ""), ("group/repo", "skill")],
+            ),
+            patch(
+                "apm_cli.install.gitlab_resolver.DependencyReference.from_gitlab_shorthand_probe",
+                side_effect=[MagicMock(name="a"), MagicMock(name="b")],
+            ),
+            patch("apm_cli.install.gitlab_resolver.identity_policy_refuses", return_value=False),
+            patch(
+                "apm_cli.install.gitlab_resolver._validate_package_exists",
+                side_effect=[
+                    SshProbeConnectionError(cause),
+                    SshProbeConnectionError("SSH connection for gitlab.com failed: timed out"),
+                ],
+            ) as mock_validate,
+            pytest.raises(ValueError, match="connection refused") as raised,
+        ):
+            _try_resolve_gitlab_direct_shorthand("gitlab.com/group/repo/skill", MagicMock())
+        assert str(raised.value) == cause
+        assert mock_validate.call_count == 2
