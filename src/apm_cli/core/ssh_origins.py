@@ -154,7 +154,9 @@ def noted_ssh_user(host: str | None, port: int | None, repo_url: str | None) -> 
     if key is None:
         return None
     with _LOCK:
-        return _SSH_SOURCES.get(key)
+        user = _SSH_SOURCES.get(key)
+    # An invocation that began while this one waited for the lock may have noted it.
+    return None if invocation_overlapped() else user
 
 
 # Git config keys whose values are paths a child resolves against HOME.
