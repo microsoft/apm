@@ -1283,6 +1283,7 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
     install restores apm.yml and prints the retry; neither it nor the record holds the
     credential the package argument carried, and the retry run as printed refuses before
     any write, naming what to type."""
+    from apm_cli.install.locking import release_record_owner
     from apm_cli.install.manifest_journal import ManifestJournal
 
     world = lifecycle_world
@@ -1292,6 +1293,7 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
     journal = ManifestJournal(manifest, world.project, before, [word])
     journal.expect(before.decode() + "# added\n")
     manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    release_record_owner(journal.path)  # its install died (5055498303)
 
     resumed = _run_verbatim(world, "apm install", "project")
 
