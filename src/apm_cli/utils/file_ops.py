@@ -251,9 +251,18 @@ def _debug_file_op(message: str) -> None:
 
 
 def is_link(path: str) -> bool:
-    """Whether *path* is a symlink or a Windows junction (never its target)."""
-    isjunction = getattr(os.path, "isjunction", None)
-    return os.path.islink(path) or bool(isjunction and isjunction(path))
+    """Whether *path* is a symlink or a Windows junction (never its target).
+
+    One ``lstat``, classified by :func:`apm_cli.utils.path_security.is_link_stat`:
+    a junction is a name-surrogate reparse point on every Python version, where
+    ``os.path.isjunction`` exists only from 3.12. A path that cannot be read is no link.
+    """
+    from .path_security import is_link_stat  # path_security imports this module
+
+    try:
+        return is_link_stat(os.lstat(path))
+    except OSError:
+        return False
 
 
 def _without_trailing_separators(path: str) -> str:

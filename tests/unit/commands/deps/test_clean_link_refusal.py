@@ -1,8 +1,9 @@
 """``apm deps clean`` refuses a Windows junction at ``apm_modules`` like a symlink (#7889).
 
 ``Path.is_symlink()`` is False for a junction, so clean called rmtree on it and failed
-with "Cannot call rmtree on a symbolic link", printing no remedy. Junction detection is
-patched at the ``os.path`` boundary, so the cell runs on every OS.
+with "Cannot call rmtree on a symbolic link", printing no remedy. ``os.lstat`` reports
+junction metadata for ``apm_modules`` (a name-surrogate reparse point, as Windows does)
+with ``os.path.isjunction`` absent, as on Python 3.11, so the cell runs on every OS.
 """
 
 from __future__ import annotations
@@ -18,6 +19,23 @@ from apm_cli.constants import APM_MODULES_DIR
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-outcome.printed_remedy_converges")]
 
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+_MOUNT_POINT = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT: a junction, a name surrogate
+
+
+class _JunctionStat:
+    """The ``lstat`` of a directory junction: the folder's own result, plus the reparse
+    attribute and tag Windows reports for it."""
+
+    st_file_attributes = _REPARSE_POINT
+    st_reparse_tag = _MOUNT_POINT
+
+    def __init__(self, real: os.stat_result) -> None:
+        self._real = real
+
+    def __getattr__(self, name: str):
+        return getattr(self._real, name)
+
 
 def _modules(root: Path) -> Path:
     modules = root / APM_MODULES_DIR
@@ -29,17 +47,18 @@ def _modules(root: Path) -> Path:
 def test_a_junction_is_refused_with_the_remedy_and_left_in_place(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red on cb897d63: the junction is not refused, so clean removes the folder (on
-    Windows, rmtree fails on the junction) and prints no remedy."""
+    """Red on 59146e0f (is_link asked os.path.isjunction, absent before 3.12): the
+    junction is not refused, so clean removes the folder and prints no remedy."""
     modules = _modules(tmp_path)
     monkeypatch.chdir(tmp_path)
-    real = getattr(os.path, "isjunction", lambda _path: False)
-    monkeypatch.setattr(
-        os.path,
-        "isjunction",
-        lambda path: Path(path).absolute() == modules or real(path),
-        raising=False,
-    )
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        return _JunctionStat(info) if Path(os.fspath(path)).absolute() == modules else info
+
+    monkeypatch.setattr(os, "lstat", lstat)
 
     result = CliRunner().invoke(clean, ["--yes"])
 
