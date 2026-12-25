@@ -1,1 +1,0 @@
-- A package URL on a dotless or ported host, such as `https://gitserver:8443/owner/repo@main`, is recorded and printed as typed. (#PR)
