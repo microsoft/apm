@@ -1,5 +1,6 @@
 {
   "issue": 7881,
+  "pr": 8048,
   "fixed_in": "Unreleased",
   "summary": "When apm.yml and apm.lock.yaml held the same version of a registry package but split its id differently (id acme/team/skills against id acme/team plus path skills), apm audit --ci printed \"manifest ref '1.0.0' != lockfile ref '1.0.0'\" and apm install --frozen printed only the general \"declared source, ref, host provider, or transport differs\" reason. Both now print one line from drift.registry_id_split_mismatch that names the two spellings. Exit codes and remedies are unchanged, and a changed version keeps its line.",
   "failure_modes": [
