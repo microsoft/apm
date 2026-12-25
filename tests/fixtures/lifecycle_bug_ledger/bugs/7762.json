@@ -1,0 +1,17 @@
+{
+  "issue": 7762,
+  "pr": 7813,
+  "fixed_in": "Unreleased",
+  "summary": "apm install A B exited 0 when A could not be installed and B could: the mixed batch ended as PARTIAL_SUCCESS, which the outcome owner mapped to exit 0. It now exits 1, and the packages that installed stay installed.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_requested_packages_exit_code_lifecycle.py::test_exit_code_message_and_files_agree"
+  ],
+  "why_missed": "The existing mixed-batch tests asserted exit 0 as the intended warning policy, and no lifecycle cell compared the exit code of a partly failed command-line batch with the documented exit-code table.",
+  "negative_control": "On main 007144d src the six command-line failure cells (connection refused, authentication, not found; project and user scope) fail with 'expected exit 1, got 0'. The apm.yml cells, the all-install cells and the plugin-skip cells pass on both. The four nothing-deployed cells are strict known failures for #7677."
+}

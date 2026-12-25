@@ -30,7 +30,6 @@ _UNQUOTED_ARG = re.compile(r"[\w@%+=:,./#^~-]+")
 _SUCCESS_SUMMARY_DISPOSITIONS = frozenset(
     {
         InstallDisposition.SUCCESS,
-        InstallDisposition.PARTIAL_SUCCESS,
         InstallDisposition.DRY_RUN,
     }
 )
@@ -102,7 +101,11 @@ def agent_plugin_target_excluded_count(diagnostics: object | None) -> int:
 
 
 def install_command_outcome(result: InstallResult) -> InstallCommandOutcome:
-    """Return the command outcome owned by ``InstallResult.disposition``."""
+    """Return the command outcome owned by ``InstallResult.disposition``.
+
+    ``PARTIAL_SUCCESS`` keeps what it installed but exits 1: a requested
+    package is missing (#7762).
+    """
     if result.disposition in _SUCCESS_SUMMARY_DISPOSITIONS:
         return InstallCommandOutcome(exit_code=0, success_summary_allowed=True)
     if result.disposition is InstallDisposition.CANCELLED:
