@@ -44,11 +44,19 @@ def _said(result) -> str:
     return f"rc={result.returncode}\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
 
 
+def _named(lines: list[str]) -> list[str]:
+    """The folder each unread line names, for the two folders whose names hold a control
+    character: each must be one line, its name escaped as printable ASCII."""
+    return sorted(line.split(": ", 1)[0] for line in lines if "name/skills/s" in line)
+
+
 def _unread_world(world: World) -> None:
-    """No lockfile; ``flat`` is a known package, ``bad<newline>name`` holds an unread skill."""
+    """No lockfile; ``flat`` is a known package; ``bad<newline>name`` and ``tab<tab>name``
+    each hold an unread skill."""
     modules = world.project / "apm_modules"
     _write(modules / "flat", {"SKILL.md": _HOOKY})
     _write(modules / "bad\nname", {"skills/s/SKILL.md": _HOOKY})
+    _write(modules / "tab\tname", {"skills/s/SKILL.md": _HOOKY})
     (world.project / "apm.lock.yaml").unlink(missing_ok=True)
 
 
@@ -59,8 +67,9 @@ def test_the_unread_refusal_names_each_folder_on_stderr_on_one_line(
     lifecycle_world: World, argv: tuple[str, ...]
 ) -> None:
     """#7899 and #7898: the refusal, its remedy and every folder it names are on stderr,
-    none on stdout; a folder name holding a newline is one escaped line. Red on beed596d:
-    the folder lines are on stdout, the name split in two."""
+    none on stdout; a folder name holding a newline or a tab is one escaped line. Red on
+    beed596d: the folder lines are on stdout, the name split in two. Red on 1133712b: the
+    tab is printed raw."""
     _unread_world(lifecycle_world)
     manifest = lifecycle_world.project / "apm.yml"
     before = manifest.read_bytes()
@@ -72,8 +81,8 @@ def test_the_unread_refusal_names_each_folder_on_stderr_on_one_line(
     lines = refused.stderr.splitlines()
     assert refused.stderr.isascii(), _said(refused)
     assert any(_REMEDY in line for line in lines), _said(refused)
-    named = [line for line in lines if "name/skills/s" in line]
-    assert len(named) == 1 and named[0].startswith("  bad\\x0aname/skills/s: "), _said(refused)
+    assert _named(lines) == ["  bad\\x0aname/skills/s", "  tab\\x09name/skills/s"], _said(refused)
+    assert "\t" not in refused.stderr, _said(refused)
     assert manifest.read_bytes() == before
 
 
@@ -88,8 +97,8 @@ def test_pending_keeps_its_warning_and_folders_on_stdout(lifecycle_world: World)
     assert pending.stdout.isascii() and _REMEDY not in pending.stderr, _said(pending)
     lines = pending.stdout.splitlines()
     assert any(_REMEDY in line for line in lines), _said(pending)
-    named = [line for line in lines if "name/skills/s" in line]
-    assert len(named) == 1 and named[0].startswith("  bad\\x0aname/"), _said(pending)
+    assert _named(lines) == ["  bad\\x0aname/skills/s", "  tab\\x09name/skills/s"], _said(pending)
+    assert "\t" not in pending.stdout, _said(pending)
 
 
 @pytest.mark.skipif(

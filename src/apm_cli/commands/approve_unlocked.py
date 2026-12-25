@@ -63,9 +63,9 @@ def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
 
 
 def _shown(name: str) -> str:
-    """A folder name as printable ASCII on one line: a control character in it prints as
-    a ``\\xNN`` escape (#7898)."""
-    return ascii_safe(terminal_safe_text(name))
+    """A folder name as printable ASCII on one line: a control character in it, a tab
+    included, prints as a ``\\xNN`` escape (#7898)."""
+    return ascii_safe(terminal_safe_text(name).replace("\t", "\\x09"))
 
 
 def expands_local(folder: Path) -> bool:

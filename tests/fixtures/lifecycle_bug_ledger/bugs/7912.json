@@ -14,10 +14,11 @@
     "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_an_unreadable_local_folder_is_named_with_the_lockfile_remedy[pending-search-only]",
     "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_an_unreadable_local_folder_is_named_with_the_lockfile_remedy[all-no-access]",
     "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_an_unreadable_local_folder_is_named_with_the_lockfile_remedy[all-search-only]",
-    "tests/unit/commands/test_approve_unlocked_local.py::test_an_unreadable_local_folder_does_not_expand[no-access]",
-    "tests/unit/commands/test_approve_unlocked_local.py::test_an_unreadable_local_folder_does_not_expand[search-only]",
-    "tests/unit/commands/test_approve_unlocked_local.py::test_an_unreadable_local_folder_does_not_expand[read-only]"
+    "tests/unit/commands/test_approve_unlocked_local.py::test_pending_names_an_unreadable_local_folder_with_the_lockfile_remedy[no-access]",
+    "tests/unit/commands/test_approve_unlocked_local.py::test_pending_names_an_unreadable_local_folder_with_the_lockfile_remedy[search-only]",
+    "tests/unit/commands/test_approve_unlocked_local.py::test_pending_names_an_unreadable_local_folder_with_the_lockfile_remedy[read-only]",
+    "tests/unit/commands/test_approve_unlocked_local.py::test_pending_still_lists_a_readable_local_package"
   ],
   "why_missed": "The _local cells made _local a symlink or a package root, never a folder the user cannot read, and they ran as root, which reads every folder.",
-  "negative_control": "Run as a non-root user (uid 65534) on Python 3.12.3 with main beed596d src: the four lifecycle rows fail (assert 1 == 0 for --pending; the remedy is missing from 'Error: [Errno 13] Permission denied ...' for --all) and the unit rows raise PermissionError (no-access, read-only) or assert True is False (search-only). Mutant: expands_local without its OSError handling and listing probe -> the same rows fail."
+  "negative_control": "Run as a non-root user (uid 65534) on Python 3.12.3 with main beed596d src: the four lifecycle rows fail (assert 1 == 0 for --pending; the remedy is missing from 'Error: [Errno 13] Permission denied ...' for --all), and the three in-process --pending rows of test_approve_unlocked_local.py fail with assert 1 == 0. Mutants: expands_local without its OSError handling and listing probe -> the same rows fail; expands_local never expanding -> the readable control fails (assert '  hooky: 1 hook(s)' in ...)."
 }
