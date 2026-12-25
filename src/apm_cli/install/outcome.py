@@ -315,6 +315,20 @@ def service_verdict_pending(result: InstallResult | None) -> bool:
     )
 
 
+def verdict_awaits_services(ctx: Any) -> bool:
+    """Whether only this install's services stage can still settle its #2796 verdict (#7559).
+
+    The run skipped a target-excluded plugin, deploys no other package and holds a
+    server declaration: a refusal then rolls the whole install back, so its deploy
+    journal stays open until the verdict holds. Any other run never waits (#7570).
+    """
+    if ctx.lockfile_only or ctx.reconcile_services is None:
+        return False
+    result = result_from_install_context(ctx)
+    awaited = result.installed_count or result.deploy_eligible_count
+    return service_verdict_pending(result) and not awaited
+
+
 def settle_service_deployments(result: InstallResult, owners: frozenset[str]) -> None:
     """Replace the pending server declarations with what the services stage configured.
 

@@ -722,18 +722,14 @@ class InstallTransaction:
         """Every gate that scans deployed bytes passed: keep the journal until the lock commits.
 
         With nothing staged that settlement would run at once, before the install's
-        services verdict can refuse and roll back: the journal then waits for the
-        services phase, which releases it once its verdict is settled (#7570 review).
+        services verdict can refuse and roll back: when only that verdict decides the
+        run, the journal waits for the services phase, which releases it (#7570).
         """
         from apm_cli.deps import lockfile_write_authority as authority
+        from apm_cli.install.outcome import verdict_awaits_services
 
         ctx, self._install_ctx = self._install_ctx, None
-        if (
-            ctx is not None
-            and not ctx.lockfile_only
-            and ctx.reconcile_services is not None
-            and authority.nothing_staged()
-        ):
+        if ctx is not None and authority.nothing_staged() and verdict_awaits_services(ctx):
             ctx.journal_awaits_services = self
             return
         with self._lock:
