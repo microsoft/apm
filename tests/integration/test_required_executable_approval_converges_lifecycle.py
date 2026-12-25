@@ -111,3 +111,32 @@ def test_install_after_the_printed_approve_deploys_the_required_hook(
     converged = (root / "apm.lock.yaml").read_bytes(), settings.read_bytes()
     assert world.apm(cwd, "install", *flags).returncode == 0
     assert ((root / "apm.lock.yaml").read_bytes(), settings.read_bytes()) == converged
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_deny_after_the_required_hook_deployed_retires_it(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """Copilot 5055367148 (I4): the required hook is approved and deployed, then denied.
+    The next install retires it, as the release before #7576's fix did, and records the
+    deny; the install after that refuses the untrusted required package and changes
+    nothing. Red on 6d1cbd47: the install refused first, leaving the denied hook
+    registered."""
+    world, cwd, root, flags = _world(tmp_path, apm_binary_path, scope)
+    world.apm(cwd, "install", *flags, expect=None)
+    world.apm(cwd, "approve", *flags, "git.example.invalid/acme/gitpkg")
+    world.apm(cwd, "install", *flags)
+    home = root if scope == "project" else world.isolated.home
+    settings = home / ".claude" / "settings.json"
+    assert "PreToolUse" in settings.read_text(encoding="utf-8")
+
+    world.apm(cwd, "deny", *flags, "git.example.invalid/acme/gitpkg")
+    retired = world.apm(cwd, "install", *flags, expect=None)
+
+    assert retired.returncode == 0, output(retired)
+    assert not settings.exists() or "PreToolUse" not in settings.read_text(encoding="utf-8")
+    assert _row(root).get("exec_status") == "denied", _row(root)
+    before = (root / "apm.lock.yaml").read_bytes()
+    refused = world.apm(cwd, "install", *flags, expect=1)
+    assert "required executable present but untrusted" in output(refused), output(refused)
+    assert (root / "apm.lock.yaml").read_bytes() == before  # I7

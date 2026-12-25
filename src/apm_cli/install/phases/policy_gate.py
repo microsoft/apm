@@ -74,7 +74,10 @@ def _lockfile_as_gated_now(ctx: InstallContext, policy):
     since the last install (``apm approve``) is in effect for this install,
     which records it: the old row's parked status must not refuse it. The
     current decision comes from the staleness owner ``--frozen`` and
-    ``audit --ci`` ask. Indeterminate answers keep the recorded rows.
+    ``audit --ci`` ask. Indeterminate answers keep the recorded rows, and so does a
+    row the gate now denies or parks: integration retires its executables first, then
+    the lock records the change (5055367148). A target selection audit cannot resolve
+    keeps them too (5055367175).
     """
     lock = ctx.existing_lockfile
     if lock is None or not policy.executables.require:
@@ -85,22 +88,29 @@ def _lockfile_as_gated_now(ctx: InstallContext, policy):
     from apm_cli.constants import APM_MODULES_DIR
     from apm_cli.core.scope import get_source_root, is_user_scope, scope_manifest_path
     from apm_cli.install.exec_gate import stale_exec_decisions
+    from apm_cli.integration.targets import AuditTargetDisabledError
     from apm_cli.policy.ci_checks import resolve_audit_scope
+    from apm_cli.security.executables import TRUST_DEPLOYED
 
-    lockfile_dir = ctx.lockfile_path.parent if ctx.lockfile_path else ctx.project_root
+    # The fast path's gate context carries neither field (5055367187).
+    lockfile_path = getattr(ctx, "lockfile_path", None)
+    lockfile_dir = lockfile_path.parent if lockfile_path else ctx.project_root
     source_root = lockfile_dir if ctx.scope is None else get_source_root(ctx.scope)
-    # The targets --frozen and audit --ci judge with, so the owner answers alike (L1).
-    _root, _user, targets = resolve_audit_scope(lockfile_dir, lock)
+    try:
+        # The targets --frozen and audit --ci judge with, so the owner answers alike (L1).
+        _root, _user, targets = resolve_audit_scope(lockfile_dir, lock)
+    except AuditTargetDisabledError:
+        return lock
     stale, indeterminate = stale_exec_decisions(
         lock,
-        ctx.apm_modules_dir or lockfile_dir / APM_MODULES_DIR,
+        getattr(ctx, "apm_modules_dir", None) or lockfile_dir / APM_MODULES_DIR,
         scope_manifest_path(source_root, user_scope=is_user_scope(ctx.scope)),
         policy_provider=lambda: policy,
         targets=list(targets),
     )
-    if indeterminate or not stale:
+    now = {row.package: row for row in stale if row.current == TRUST_DEPLOYED}
+    if indeterminate or not now:
         return lock
-    now = {row.package: row for row in stale}
     view = copy.copy(lock)
     view.dependencies = {
         key: replace(dep, exec_status=row.current, exec_allowed_types=row.current_allowed)

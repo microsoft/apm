@@ -10,8 +10,12 @@
     "outcome.printed_remedy_converges"
   ],
   "regression_tests": [
-    "tests/integration/test_required_executable_approval_converges_lifecycle.py::test_install_after_the_printed_approve_deploys_the_required_hook"
+    "tests/integration/test_required_executable_approval_converges_lifecycle.py::test_install_after_the_printed_approve_deploys_the_required_hook",
+    "tests/integration/test_required_executable_approval_converges_lifecycle.py::test_a_deny_after_the_required_hook_deployed_retires_it[project]",
+    "tests/integration/test_required_executable_approval_converges_lifecycle.py::test_a_deny_after_the_required_hook_deployed_retires_it[user]",
+    "tests/unit/install/test_policy_gate_phase.py::test_the_fast_path_gate_context_judges_the_recorded_rows",
+    "tests/unit/install/test_policy_gate_phase.py::test_a_target_audit_cannot_resolve_keeps_the_recorded_rows"
   ],
   "why_missed": "The required-executable cells (#1873, #7541) stopped at the printed approve: none ran the next install after it, so the preflight reading the old lock row's parked status, which only a successful install rewrites, was never exercised.",
-  "negative_control": "With src/apm_cli/install/phases/policy_gate.py from the stack base (lockfile=ctx.existing_lockfile) both scope cells fail: the install after the verbatim approve exits 1 with 'required executable present but untrusted'."
+  "negative_control": "With src/apm_cli/install/phases/policy_gate.py from the stack base (lockfile=ctx.existing_lockfile) both scope cells fail: the install after the verbatim approve exits 1 with 'required executable present but untrusted'. Copilot round on 6d1cbd47, each red there: a deny after the required hook deployed (install refused, the denied hook stayed registered; 1.0.1's recorded-row gate retired it), a gate context without lockfile_path (the fast path's), and a manifest target audit cannot resolve. Mutations: every refreshed row applied (deny cell red, both scopes); no AuditTargetDisabledError fallback (its unit cell red)."
 }
