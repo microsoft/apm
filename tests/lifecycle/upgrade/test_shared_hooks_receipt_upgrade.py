@@ -86,6 +86,8 @@ def test_a_home_upgraded_from_1_0_1_names_its_stale_hook_entry_on_every_run(
     for run in (1, 2, 3):
         ran = homes.a("install", "-g")
         said = ran.stdout + ran.stderr
+        assert ran.returncode == 0, (run, said)
+        assert _FALLBACK in said, (run, said)
         assert _kept(ran) == [_FALLBACK], (run, said)
         assert not _groups(hooks, "echo a-one") and _groups(hooks, "echo a-two"), (run, said)
         assert _groups(hooks, "echo b-guard") == b_groups, (run, said)
