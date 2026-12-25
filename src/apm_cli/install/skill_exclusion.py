@@ -122,6 +122,30 @@ def resolve_skill_exclusion(
     dep_ref.skill_exclusion_resolved = True
 
 
+def skills_entry(dep_ref: Any) -> dict[str, Any]:
+    """The ``skills:`` key ``apm.yml`` stores for *dep_ref*: an exclusion object or the list."""
+    exclude = getattr(dep_ref, "skill_exclude", None)
+    if exclude is not None:
+        return {"skills": {"exclude": sorted(exclude)}}
+    subset = getattr(dep_ref, "skill_subset", None)
+    return {"skills": sorted(subset)} if subset else {}
+
+
+def settle_exclusion(dep_ref: Any, ctx: Any, package_info: Any) -> None:
+    """Refuse the CLI overlay on an exclusion, then resolve it once the package is known."""
+    if getattr(dep_ref, "skill_exclude", None) is None:
+        return
+    refuse_cli_overlay(dep_ref, ctx)
+    if package_info is not None:
+        resolve_skill_exclusion(dep_ref, package_info)
+
+
+def reject_cli_pin(cli_subset: Any, from_cli: bool, deps: list, identity: str, cls: Any) -> None:
+    """The ``--skill`` pin never silently rewrites a declared exclusion; a no-op without a pin."""
+    if cli_subset or from_cli:
+        reject_cli_skill_over_exclusion(deps, identity, dependency_reference_cls=cls)
+
+
 def refuse_cli_overlay(dep_ref: Any, ctx: Any) -> None:
     """Refuse the CLI ``--skill`` overlay on an exclusion, wherever the install started."""
     if ctx is not None and getattr(ctx, "skill_subset_from_cli", False):

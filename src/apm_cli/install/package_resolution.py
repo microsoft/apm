@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from apm_cli.install import registry_wiring
+from apm_cli.install import skill_exclusion as exclusion
 from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
 from apm_cli.models.dependency.reference_support import (
     WebSourceUrl,
@@ -59,10 +60,7 @@ def dependency_reference_to_yaml_entry(dep_ref: Any) -> dict:
         entry["ref"] = dep_ref.reference
     if dep_ref.alias:
         entry["alias"] = dep_ref.alias
-    if getattr(dep_ref, "skill_exclude", None) is not None:
-        entry["skills"] = {"exclude": sorted(dep_ref.skill_exclude)}
-    elif getattr(dep_ref, "skill_subset", None):
-        entry["skills"] = sorted(dep_ref.skill_subset)
+    entry |= exclusion.skills_entry(dep_ref)
     if getattr(dep_ref, "target_subset", None):
         entry["targets"] = sorted(dep_ref.target_subset)
     if getattr(dep_ref, "is_insecure", False):
@@ -520,12 +518,7 @@ def effective_dependency_selection(
         return EffectiveDependencySelection(None, None)
     if not receives_cli_skill_overlay(dep_ref, ctx):
         ctx = None  # the CLI --skill overlay targets the named packages only
-    if getattr(dep_ref, "skill_exclude", None) is not None:
-        from apm_cli.install.skill_exclusion import refuse_cli_overlay, resolve_skill_exclusion
-
-        refuse_cli_overlay(dep_ref, ctx)
-        if package_info is not None:
-            resolve_skill_exclusion(dep_ref, package_info)
+    exclusion.settle_exclusion(dep_ref, ctx, package_info)
     skill_subset = effective_deploy_skill_subset(
         skill_subset_from_cli=bool(getattr(ctx, "skill_subset_from_cli", False)),
         cli_subset=getattr(ctx, "skill_subset", None),
@@ -580,13 +573,8 @@ def apply_cli_skill_pin(
     from apm_cli.core.remediation import scoped_command
     from apm_cli.install import skill_pin_identity as pins
 
-    identity = dep_ref.get_identity()
-    if cli_subset or skill_subset_from_cli:
-        from apm_cli.install.skill_exclusion import reject_cli_skill_over_exclusion
-
-        reject_cli_skill_over_exclusion(
-            current_deps, identity, dependency_reference_cls=dependency_reference_cls
-        )
+    identity, cls = dep_ref.get_identity(), dependency_reference_cls
+    exclusion.reject_cli_pin(cli_subset, skill_subset_from_cli, current_deps, identity, cls)
     if cli_subset:
         registry_wiring.route_skill_pin_to_default_registry(
             dep_ref,
