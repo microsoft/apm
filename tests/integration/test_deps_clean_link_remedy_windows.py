@@ -68,7 +68,7 @@ def test_the_printed_remedy_removes_only_the_link(
     project = isolated.work_root / "project"
     project.mkdir()
     (project / "apm.yml").write_text("name: project\nversion: 1.0.0\n", encoding="ascii")
-    target = isolated.package_root / "shared modules"
+    target = isolated.package_root / "link target"
     (target / "acme" / "pkg").mkdir(parents=True)
     (target / "acme" / "pkg" / "apm.yml").write_text(
         "name: pkg\nversion: 1.0.0\n", encoding="ascii"
