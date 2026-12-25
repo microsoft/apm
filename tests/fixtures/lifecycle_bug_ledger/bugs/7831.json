@@ -1,6 +1,6 @@
 {
   "issue": 7831,
-  "pr": null,
+  "pr": 7949,
   "fixed_in": "Unreleased",
   "summary": "On a GitHub Enterprise host, a partial install after apm.yml re-spelled a package's owner/repo in another letter case kept the old lock entry beside the new one. The new owner lockfile_respell renames the old row and its ledger owners to the declared spelling before cleanup and the merge, so one entry remains and files the new version dropped are retired.",
   "failure_modes": [
