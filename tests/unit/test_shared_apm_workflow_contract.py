@@ -365,6 +365,14 @@ def test_shared_apm_fallback_token_has_current_repo_read_only() -> None:
     assert all("GITHUB_TOKEN" not in step.get("env", {}) for step in frontmatter["steps"])
 
 
+def test_shared_apm_minted_token_requests_only_contents_read() -> None:
+    apm_job = _frontmatter()["jobs"]["apm"]
+    mint = next(step for step in apm_job["steps"] if step.get("name") == "Mint installation token")
+
+    requested = {key: value for key, value in mint["with"].items() if key.startswith("permission-")}
+    assert requested == {"permission-contents": "read"}
+
+
 @pytest.mark.parametrize(
     (
         "token_source",
