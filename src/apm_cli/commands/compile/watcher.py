@@ -186,6 +186,7 @@ class APMFileHandler:
         self._empty_rechecks: dict[str, threading.Timer] = {}
         self._empty_recheck_tokens: dict[str, object] = {}
         self._pending_empty: set[str] = set()
+        self._in_flight_signatures: dict[str, tuple[int, int, int] | None] = {}
         self._pending_lock = threading.Lock()
         self.rebuilding = threading.Lock()
         self._missing_manifest_warned = False
@@ -262,23 +263,34 @@ class APMFileHandler:
             if src_path:
                 self.logger.verbose_detail(f"Skipping non-primitive change: {basename}")
             return
-        saved = _save_signature(src_path)
-        if saved is not None and saved[2] == 0:
-            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520, #7978);
-            # still empty when the debounce window ends, it is judged as main judges it.
-            self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
-            with self._pending_lock:
+        with self._pending_lock:
+            saved = _save_signature(src_path)
+            if saved is not None and saved[2] == 0:
+                # An editor's truncate, mid-save: the write that completes it rebuilds (#7520, #7978);
+                # still empty when the debounce window ends, it is judged as main judges it.
+                self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
                 self._pending_empty.add(src_path)
                 self._recheck_when_settled(src_path, saved)
-            return
-        with self._pending_lock:
+                return
+            if (
+                src_path in self._in_flight_signatures
+                and self._in_flight_signatures[src_path] == saved
+            ):
+                return
             current_time = time.time()
             if current_time - self.last_compile < self.debounce_delay:
                 return
-            self._pending_empty.discard(src_path)
-            self._empty_recheck_tokens.pop(src_path, None)
+            self._clear_pending_recheck(src_path)
+            self._in_flight_signatures[src_path] = saved
             self.last_compile = current_time
         self._recompile(src_path)
+
+    def _clear_pending_recheck(self, src_path: str) -> None:
+        self._pending_empty.discard(src_path)
+        self._empty_recheck_tokens.pop(src_path, None)
+        previous = self._empty_rechecks.pop(src_path, None)
+        if previous is not None:
+            previous.cancel()
 
     def _recheck_when_settled(self, src_path: str, saved: tuple[int, int, int]) -> None:
         """One deferred re-check per path at the end of the debounce window."""
@@ -310,12 +322,16 @@ class APMFileHandler:
                 return  # file vanished or moved away before the timer settled
             if current != saved and not still_pending:
                 return  # a later write completed the save, and its own event rebuilt it
+            self._in_flight_signatures[src_path] = current
             self.last_compile = time.time()
         self._recompile(src_path)
 
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
         with self.rebuilding:  # the observer and a settled re-check never rebuild at once
+            with self._pending_lock:
+                self._in_flight_signatures.pop(changed_file, None)
+                self.last_compile = time.time()
             read = _save_signature(changed_file)
             try:
                 if self.dry_run and self.recheck is not None:

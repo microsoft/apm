@@ -8,6 +8,7 @@ OWNER: apm_cli.commands.compile.watcher.APMFileHandler
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -93,7 +94,7 @@ def test_an_emptied_primitive_is_mid_save_and_completing_write_rebuilds(
 ) -> None:
     target = tmp_path / filename
     target.write_text("", encoding="ascii")
-    handler, rebuilt = _handler()
+    handler, rebuilt, _warning = _handler()
     handler.debounce_delay = 0.05
 
     handler.on_modified(_event(target))
@@ -111,7 +112,7 @@ def test_an_emptied_primitive_is_mid_save_and_completing_write_rebuilds(
 def test_a_primitive_still_empty_when_window_ends_rebuilds_once(tmp_path: Path) -> None:
     target = tmp_path / "tabs.instructions.md"
     target.write_text("", encoding="ascii")
-    handler, rebuilt = _handler()
+    handler, rebuilt, _warning = _handler()
     handler.debounce_delay = 0.05
 
     handler.on_modified(_event(target))
@@ -130,7 +131,7 @@ def test_emptied_primitive_still_rebuilds_when_another_file_consumes_debounce(
     second = tmp_path / "second.instructions.md"
     first.write_text("", encoding="ascii")
     second.write_text("B\n", encoding="ascii")
-    handler, rebuilt = _handler()
+    handler, rebuilt, _warning = _handler()
     handler.debounce_delay = 0.1
 
     handler.on_modified(_event(first))  # truncated, arms timer without taking debounce
@@ -148,7 +149,7 @@ def test_emptied_primitive_still_rebuilds_when_another_file_consumes_debounce(
 def test_obsolete_recheck_callback_does_not_clear_replacement_timer(tmp_path: Path) -> None:
     target = tmp_path / "tabs.instructions.md"
     target.write_text("", encoding="ascii")
-    handler, rebuilt = _handler()
+    handler, rebuilt, _warning = _handler()
     handler.debounce_delay = 0.1
 
     handler.on_modified(_event(target))
@@ -176,7 +177,7 @@ def test_obsolete_recheck_callback_does_not_clear_replacement_timer(tmp_path: Pa
 def test_truncated_file_vanished_before_timer_settles_never_rebuilds(tmp_path: Path) -> None:
     manifest = tmp_path / "apm.yml"
     manifest.write_text("", encoding="ascii")
-    handler, rebuilt = _handler()
+    handler, rebuilt, _warning = _handler()
     handler.debounce_delay = 0.05
 
     handler.on_modified(_event(manifest))
@@ -187,6 +188,88 @@ def test_truncated_file_vanished_before_timer_settles_never_rebuilds(tmp_path: P
     assert rebuilt == []
     assert handler.last_compile == 0.0
     assert not manifest.exists()
+
+
+def test_completing_write_clears_recheck_timer_entry(tmp_path: Path) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("", encoding="ascii")
+    handler, rebuilt, _warning = _handler()
+    handler.debounce_delay = 0.05
+
+    handler.on_modified(_event(target))
+    assert str(target) in handler._empty_rechecks
+
+    target.write_text("Prefer tabs.\n", encoding="ascii")
+    handler.on_modified(_event(target))
+
+    assert rebuilt == [str(target)]
+    assert handler._empty_rechecks == {}
+    assert handler._empty_recheck_tokens == {}
+    assert handler._pending_empty == set()
+
+
+def test_late_duplicate_truncate_samples_under_lock_after_timer_rebuilds(tmp_path: Path) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("", encoding="ascii")
+    handler, rebuilt, _warning = _handler()
+    handler.debounce_delay = 0.05
+
+    handler.on_modified(_event(target))
+    target.write_text("Prefer tabs.\n", encoding="ascii")
+    assert handler.empty_recheck is not None
+    handler.empty_recheck.join(timeout=5)
+    assert rebuilt == [str(target)]
+
+    # A late duplicate truncate event arrives right after the timer rebuilt the completed file:
+    # sampling under _pending_lock sees the completed file and debounces instead of re-arming.
+    handler.on_modified(_event(target))
+    assert handler._empty_rechecks == {}
+    assert rebuilt == [str(target)]
+
+
+def test_slow_rebuild_does_not_duplicate_completed_save_from_timer_and_event(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("", encoding="ascii")
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=MagicMock(), verbose_detail=MagicMock()
+    )
+    handler = APMFileHandler("AGENTS.md", None, False, True, logger)
+    handler.recheck = None
+    handler.debounce_delay = 0.05
+    rebuilt: list[str] = []
+    handler._recompile_locked = rebuilt.append
+
+    handler.on_modified(_event(target))
+    target.write_text("Prefer tabs.\n", encoding="ascii")
+
+    # Hold self.rebuilding longer than debounce_delay while the timer wakes up and queues on it.
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_rebuild() -> None:
+        with handler.rebuilding:
+            entered.set()
+            release.wait(timeout=5)
+
+    blocker = threading.Thread(target=hold_rebuild, daemon=True)
+    blocker.start()
+    assert entered.wait(timeout=5)
+
+    time.sleep(0.15)  # timer fires and blocks on self.rebuilding; debounce window expires
+    queued_event = threading.Thread(target=handler.on_modified, args=(_event(target),), daemon=True)
+    queued_event.start()
+    time.sleep(0.05)
+
+    release.set()
+    blocker.join(timeout=5)
+    assert handler.empty_recheck is not None
+    handler.empty_recheck.join(timeout=5)
+    queued_event.join(timeout=5)
+
+    assert rebuilt == [str(target)]
+    assert target.read_text(encoding="ascii") == "Prefer tabs.\n"
     assert not (tmp_path / "apm.yml").exists()
 
 
