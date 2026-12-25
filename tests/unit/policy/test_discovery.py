@@ -157,6 +157,26 @@ class TestLoadFromFile(unittest.TestCase):
         self.assertFalse(result.found)
         self.assertIsNotNone(result.error)
 
+    def test_hash_pin_verifies_raw_crlf_bytes(self):
+        from apm_cli.policy.project_config import compute_policy_hash
+
+        raw_crlf = b"name: test-policy\r\nversion: '1.0'\r\nenforcement: block\r\n"
+        raw_lf = raw_crlf.replace(b"\r\n", b"\n")
+        crlf_pin = f"sha256:{compute_policy_hash(raw_crlf)}"
+        lf_pin = f"sha256:{compute_policy_hash(raw_lf)}"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = Path(tmpdir) / "apm-policy.yml"
+            p.write_bytes(raw_crlf)
+
+            matched = _load_from_file(p, expected_hash=crlf_pin)
+            self.assertTrue(matched.found)
+            self.assertEqual(matched.raw_bytes_hash, crlf_pin)
+            self.assertEqual(matched.policy.enforcement, "block")
+
+            mismatched = _load_from_file(p, expected_hash=lf_pin)
+            self.assertFalse(mismatched.found)
+            self.assertEqual(mismatched.outcome, "hash_mismatch")
+
 
 class TestCacheReadWrite(unittest.TestCase):
     """Test cache read/write operations with real filesystem."""

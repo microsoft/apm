@@ -164,7 +164,7 @@ def _policy_repo_candidates(host: str) -> tuple[str, ...]:
     return _DEFAULT_POLICY_REPOS
 
 
-def _compute_hash_normalized(content: str, expected_hash: str | None) -> str:
+def _compute_hash_normalized(content: str | bytes, expected_hash: str | None) -> str:
     """Compute the digest of *content* under the algorithm declared by
     *expected_hash*, returning the canonical ``"<algo>:<hex>"`` form.
 
@@ -1013,9 +1013,10 @@ def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFe
     _opened_files.note_opened(path)  # the replay record keys it (#6475)
     try:
         # Read raw bytes ourselves so we can verify the pin against the
-        # exact bytes that get parsed (matches the on-the-wire semantics
-        # used by the URL/repo fetchers).
-        content = path.read_text(encoding="utf-8")
+        # exact bytes on disk (no universal-newline translation), matching
+        # the on-the-wire semantics used by the URL/repo fetchers.
+        raw_bytes = path.read_bytes()
+        content = raw_bytes.decode("utf-8")
     except Exception as e:
         return PolicyFetchResult(
             error=f"Failed to read {path}: {e}",
@@ -1023,7 +1024,7 @@ def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFe
         )
 
     source_label = f"file:{path}"
-    mismatch = _verify_hash_pin(content, expected_hash, source_label)
+    mismatch = _verify_hash_pin(raw_bytes, expected_hash, source_label)
     if mismatch is not None:
         return mismatch
 
@@ -1031,7 +1032,9 @@ def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFe
         policy, warnings = load_policy(content)
         outcome = "empty" if _is_policy_empty(policy) else "found"
         actual_hash = (
-            _compute_hash_normalized(content, expected_hash) if expected_hash is not None else None
+            _compute_hash_normalized(raw_bytes, expected_hash)
+            if expected_hash is not None
+            else None
         )
         return PolicyFetchResult(
             policy=policy,
