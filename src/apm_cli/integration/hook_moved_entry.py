@@ -256,7 +256,7 @@ def kept_lines_before_retire(package_info, project_root, targets) -> list[str]:
             markers = {marker, *legacy}
             kept = kept_unproven_entries(hooks, sidecar, markers)
             pairs = _unnamed(project_root / shown, kept, hooks, sidecar, markers)
-            lines += _edited_notice(pairs, name, shown, owners=markers)
+            lines += _edited_notice(pairs, name, shown, owners=markers, sidecar=sidecar)
     except (OSError, ValueError):
         return []
     return list(dict.fromkeys(lines))

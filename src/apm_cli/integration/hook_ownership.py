@@ -1792,6 +1792,8 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
         for entry in entries
         if _owned_entry(entry) and entry["_apm_source"] in markers
     )
+    from apm_cli.integration.hook_merge_keeps import kept_record  # the tag's owner (R163)
+
     retained: dict[str, list[dict]] = {}
     seen: set[tuple] = set()  # one slot per content and owner, its aliases grouped (R163)
     moved = hook_moved_entry.moved_records(hooks, sidecar, markers, kept)
@@ -1806,9 +1808,9 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
             seen.add((event, key, kept_tag))
             if on_disk[(event, key)] and not kept_tag:
                 on_disk[(event, key)] -= 1
-            elif id(record) in moved or any(
-                e == event and _same_slot(record, entry, event) for e, entry in kept
-            ):
+            elif id(record) in moved:  # kept-tagged: it never proves a later copy there
+                retained.setdefault(event, []).append(kept_record(record))
+            elif any(e == event and _same_slot(record, entry, event) for e, entry in kept):
                 retained.setdefault(event, []).append(record)
     return retained
 

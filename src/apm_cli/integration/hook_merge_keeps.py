@@ -201,6 +201,11 @@ def sidecar_with_retained(hooks: dict, retained: dict) -> dict:
     return data
 
 
+def kept_record(record: dict) -> dict:
+    """*record* tagged ``_apm_kept``: it names an entry but never proves one (R163)."""
+    return {**record, _KEPT: True}
+
+
 def kept_leaf_copies(records: list, leaves) -> list:
     """*records* with each *leaves* record that repeats its owner's content tagged ``_apm_kept``.
 

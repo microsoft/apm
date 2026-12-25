@@ -38,6 +38,9 @@ later denied install and uninstall still name it; so does an approved install
 that redeploys the package's original entry. A copy moved back after a denied
 install retired that redeploy is named and kept, and the uninstall finishes;
 an edited copy there still refuses, and restoring it as printed finishes it.
+The record a denied install keeps for a moved entry never proves a copy the
+user later adds under the recorded event: the next install or uninstall keeps
+and names it.
 CELL: OP=uninstall|deny+install|install|dry-run|update SRC=git PRIM=hook(merged, inline)
 SCOPE=user STATE=moved-event TGT=claude
 """
@@ -1147,3 +1150,42 @@ def test_an_edited_copy_whose_only_record_is_kept_refuses_until_restored_as_prin
     assert "Cannot remove" not in out, out
     assert world.dep not in world.declared()
     assert json.loads(world.config.read_text(encoding="utf-8"))["hooks"] == {_FROM: [deployed]}
+
+
+_FORMER_SLOT = (
+    "former PreToolUse/Bash slot (command: echo moved-hook): APM has no record of writing "
+    "this entry (it may be yours), and it can still run."
+)
+
+
+@pytest.mark.parametrize("last", ["install", "uninstall"])
+def test_the_users_copy_in_the_moved_entrys_former_slot_is_never_removed(
+    tmp_path: Path, apm_binary_path: Path, last: str
+) -> None:
+    """The record a denied install keeps for a moved entry never proves a later copy.
+
+    The user adds an identical entry back under the recorded event: APM never
+    wrote it, so the next install or uninstall keeps it and names it, exit 0.
+    """
+    moved = MovedWorld(tmp_path, apm_binary_path)
+    moved.install()
+    entry = moved.move()
+    moved.deny()
+    rc, out = moved.run("install", "-g")
+    assert rc == 0, out
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    settings["hooks"][_FROM] = [copy.deepcopy(entry)]  # the user's own copy
+    write(moved.config, json.dumps(settings, indent=2) + "\n")
+
+    rc, out = moved.run(
+        *(("install", "-g") if last == "install" else ("uninstall", "-g", moved.dep))
+    )
+
+    assert rc == 0, out
+    settings = json.loads(moved.config.read_text(encoding="utf-8"))
+    assert settings["hooks"] == {_TO: [entry], _FROM: [entry]}, out
+    assert settings["theme"] == "dark"
+    assert "Retired" not in out and "Cleaned up" not in out, out
+    records = moved.sidecar.read_text(encoding="utf-8") if moved.sidecar.exists() else ""
+    assert out.count(_FORMER_SLOT) == 1, (out, records)
+    assert "differs from what APM deployed" not in out, (out, records)  # no edit was shown
