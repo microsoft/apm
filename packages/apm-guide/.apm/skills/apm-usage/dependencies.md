@@ -181,6 +181,8 @@ across protocols.
 
 `apm audit --ci` cold replay uses the same declared transport as install.
 
+One exception: a single-file dependency (such as `owner/repo/prompts/review.prompt.md`) is downloaded over HTTPS even when SSH is selected. On GitHub, `--ssh`, `APM_GIT_PROTOCOL=ssh` and `prefer-ssh` resolve the ref over SSH first, then download the file over HTTPS (raw.githubusercontent.com, then the GitHub contents API) at that commit; if the anonymous request fails, APM retries the contents API with your GitHub token. On Azure DevOps, the file is downloaded through the Azure DevOps HTTPS file API. To fetch a single file over SSH, declare its repository as a package instead: `apm install --ssh <host>/<owner>/<repo>`.
+
 A failed clone fails loudly, naming the URL and the protocol attempted.
 An explicit scheme prevents APM from selecting another protocol unless
 cross-protocol fallback is enabled. Git still applies a matching safe

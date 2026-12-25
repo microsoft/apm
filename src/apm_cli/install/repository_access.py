@@ -33,6 +33,69 @@ from apm_cli.utils.github_host import (
 )
 
 
+def _reached_over_ssh(dep_ref, auth_resolver) -> bool:
+    """Whether *dep_ref*'s repository answered over SSH in this run (QL (ii), #7460).
+
+    This run's listing memo answers first; otherwise this refusal path sends the
+    one strict, non-interactive SSH ``git ls-remote`` of the origin, through the
+    same memo, so it is never repeated. Success paths never reach here.
+    """
+    from apm_cli.deps.git_reference_resolver import listed_origin_commits
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    if listed_origin_commits(dep_ref, ProtocolPreference.SSH):
+        return True
+    if auth_resolver is None:
+        return False
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    downloader = GitHubPackageDownloader(
+        auth_resolver=auth_resolver,
+        protocol_pref=ProtocolPreference.SSH,
+        allow_fallback=False,
+    )
+    try:
+        return bool(downloader.memoized_remote_refs(dep_ref))
+    except Exception:
+        return False
+
+
+def https_file_api_reason(
+    dep_ref, protocol_pref=None, *, scope=None, auth_resolver=None
+) -> str | None:
+    """Name the HTTPS file fetch of a single-file dependency under an SSH preference.
+
+    GitHub and Azure DevOps Services serve one file through their HTTPS file API
+    even when SSH is selected (#7435); the repository declared as a package, at the
+    same ref, installs over SSH. Only for a repository SSH reached in this run
+    (:func:`_reached_over_ssh`): otherwise the route could not converge.
+    """
+    from apm_cli.core.host_providers import url_authority
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.deps.transport_selection import ProtocolPreference
+    from apm_cli.utils.github_host import is_github_hostname
+
+    if not (getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file()):
+        return None
+    host = dep_ref.host or default_host()
+    if dep_ref.is_artifactory() or not (is_ado_services(dep_ref) or is_github_hostname(host)):
+        return None
+    if _initial_scheme(dep_ref, protocol_pref or ProtocolPreference.NONE) != "ssh":
+        return None
+    if not _reached_over_ssh(dep_ref, auth_resolver):
+        return None
+    package = f"{url_authority(host, dep_ref.port)}/{dep_ref.repo_url}"
+    if dep_ref.reference:
+        package += f"#{dep_ref.reference}"
+    route = f"apm install {'-g ' if is_user_scope(scope) else ''}--ssh {shlex.quote(package)}"
+    return (
+        f"{host}'s HTTPS file API did not serve this file (a wrong path, or a repository "
+        "its HTTPS API does not serve): a single-file dependency is downloaded over HTTPS "
+        "even when SSH is selected. To install over SSH, declare its repository as a "
+        f"package: {route}"
+    )
+
+
 def inaccessible_package_reason(
     dep_ref, package: str, auth_resolver, verbose: bool, *, user_scope: bool = False
 ) -> str:
@@ -70,7 +133,30 @@ def probe_failure_reason(
     scope=None,
     protocol_pref=None,
 ) -> str:
-    """Explain why the install probe could not reach ``package``, keeping its scope."""
+    """Explain why the install probe could not reach ``package``, keeping its scope.
+
+    The probe's own cause comes first; a single-file dependency whose repository
+    answered over SSH then gets the HTTPS file API sentence and its SSH route (#7435).
+    """
+    cause = _probe_cause(
+        dep_ref, package, auth_resolver, verbose, scope=scope, protocol_pref=protocol_pref
+    )
+    file_api = https_file_api_reason(
+        dep_ref, protocol_pref, scope=scope, auth_resolver=auth_resolver
+    )
+    return f"{cause} {file_api}" if file_api else cause
+
+
+def _probe_cause(
+    dep_ref,
+    package: str,
+    auth_resolver,
+    verbose: bool,
+    *,
+    scope=None,
+    protocol_pref=None,
+) -> str:
+    """The install probe's own cause for ``package`` (see :func:`probe_failure_reason`)."""
     from apm_cli.core.scope import is_user_scope
 
     clone_root_probe = _uses_clone_root_probe(dep_ref, protocol_pref=protocol_pref)

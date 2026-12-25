@@ -149,6 +149,8 @@ credentials, downgrade to `http://` or change host are refused. Use
 `--allow-protocol-fallback` for a migration window, no longer. `http://` sources
 need `--allow-insecure`.
 
+One exception: a single-file dependency (such as `owner/repo/prompts/review.prompt.md`) is downloaded over HTTPS even when SSH is selected. On GitHub, `--ssh`, `APM_GIT_PROTOCOL=ssh` and `prefer-ssh` resolve the ref over SSH first, then download the file over HTTPS (raw.githubusercontent.com, then the GitHub contents API) at that commit; if the anonymous request fails, APM retries the contents API with your GitHub token. On Azure DevOps, the file is downloaded through the Azure DevOps HTTPS file API. To fetch a single file over SSH, declare its repository as a package instead: `apm install --ssh <host>/<owner>/<repo>`.
+
 ## Transitive dependencies and the lockfile
 
 APM installs your dependencies' dependencies too. The lockfile records each

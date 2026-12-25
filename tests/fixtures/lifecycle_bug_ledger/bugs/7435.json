@@ -1,0 +1,18 @@
+{
+  "issue": 7435,
+  "pr": 7460,
+  "fixed_in": "Unreleased",
+  "summary": "Under an SSH preference (--ssh, APM_GIT_PROTOCOL=ssh, prefer-ssh), a single-file GitHub or Azure DevOps dependency is still downloaded through the host's HTTPS file API; when that fetch failed, the install said 'not accessible or doesn't exist' and named no transport. repository_access.https_file_api_reason now names the HTTPS file fetch and prints the route that installs over SSH (declare the repository as a package); the docs state the split transport. Fetching the file over SSH is #7442 (1.1).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_virtual_file_ssh_transport_lifecycle.py::test_ssh_virtual_file_failure_names_the_https_file_api_and_its_route",
+    "tests/integration/test_virtual_file_ssh_transport_lifecycle.py::test_virtual_file_without_ssh_preference_keeps_its_refusal"
+  ],
+  "why_missed": "No lifecycle cell installed a single-file dependency under an SSH preference with HTTPS refused, so the HTTPS file-API fetch and its transport-less refusal went unobserved while package dependencies in the same install used SSH.",
+  "negative_control": "On main 6f0a7b47 the three SSH cells fail: the refusal reads 'not accessible or doesn't exist (host: ..., no credential ...)' with no HTTPS file API or SSH route; the no-preference control passes on main and on this head."
+}
