@@ -830,6 +830,56 @@ def check_update_marketplace_provenance(provider: FactsProvider) -> tuple[Violat
 
 _RETIRE_CALL = ".retire_local_bundle_hooks("
 _BUNDLE_HOOKS = "src/apm_cli/install/local_bundle_hooks.py"
+_NAME_RULE = "src/apm_cli/install/local_bundle_selection.py"
+# Each site that selects a local bundle by name, or prints a name step, asks the one
+# bare-name rule (#7277): uninstall's selector, its replaced-path refusal, its
+# unproven-hook step, its retry step, and install's line for a source it could not keep.
+_NAME_RULE_SITES: dict[str, tuple[str, ...]] = {
+    "src/apm_cli/commands/uninstall/local_bundle.py": (
+        "slugs = [name for name in names if name_selects(name, installed)]",
+        "    if name_selects(slug, installed):",
+        "if all(name_selects(slug, _installed_slugs(bundle_scope)) for slug in slugs)",
+        "moves = [slug for slug in slugs if not name_selects(slug, installed)]",
+    ),
+    "src/apm_cli/install/local_bundle_pending.py": ("    if name_selects(slug, {slug}):",),
+}
+_NAME_RULE_DEF = re.compile(
+    r"^\s*def \w*(?:name_selects|selects_once_moved|bare_name)\b|\(\"/\", \"@\", \":\"\)"
+)
+
+
+def _bare_name_rule_findings(provider: FactsProvider) -> list[Violation]:
+    """Every name selection asks local_bundle_selection; no other file defines one."""
+    findings: list[Violation] = []
+    for path, needles in _NAME_RULE_SITES.items():
+        facts, failures = _facts_for(provider, path, GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT)
+        findings.extend(failures)
+        if missing := [needle.strip() for needle in needles if not _present(facts, needle)]:
+            findings.append(
+                _summary(
+                    GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
+                    path,
+                    "Select a local bundle by name through local_bundle_selection.name_selects, "
+                    "the one bare-name rule; missing: " + ", ".join(missing),
+                )
+            )
+    for path in _python_paths(provider, "src/apm_cli/"):
+        if path == _NAME_RULE:
+            continue
+        facts, failures = _facts_for(provider, path, GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT)
+        if failures:
+            continue
+        findings.extend(
+            violation(
+                GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
+                path,
+                "Only install/local_bundle_selection.py defines the bare-name rule",
+                line=number,
+            )
+            for number, line in enumerate(_lines(facts), start=1)
+            if _NAME_RULE_DEF.search(line)
+        )
+    return findings
 
 
 def check_local_bundle_hook_retirement(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -862,4 +912,5 @@ def check_local_bundle_hook_retirement(provider: FactsProvider) -> tuple[Violati
             for number, line in enumerate(_lines(facts), start=1)
             if _RETIRE_CALL in line
         )
+    findings.extend(_bare_name_rule_findings(provider))
     return tuple(findings)
