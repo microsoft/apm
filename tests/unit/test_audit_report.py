@@ -7,6 +7,7 @@ import pytest
 
 from apm_cli.core.remediation import HIDDEN_CHARACTERS_FLAGGED
 from apm_cli.security.audit_report import (
+    AuditReport,
     detect_format_from_extension,
     findings_to_json,
     findings_to_markdown,
@@ -39,7 +40,7 @@ def _make_finding(
 
 class TestJsonReport:
     def test_empty_findings(self):
-        report = findings_to_json({}, files_scanned=5, exit_code=0)
+        report = findings_to_json(AuditReport({}, files_scanned=5, exit_code=0))
         assert report["version"] == "1"
         assert report["passed"] is True
         assert report["exit_code"] == 0
@@ -54,7 +55,7 @@ class TestJsonReport:
             ],
             "b.md": [_make_finding(severity="info")],
         }
-        report = findings_to_json(findings, files_scanned=10, exit_code=1)
+        report = findings_to_json(AuditReport(findings, files_scanned=10, exit_code=1))
         assert report["passed"] is False
         assert report["summary"]["critical"] == 1
         assert report["summary"]["warning"] == 1
@@ -64,7 +65,7 @@ class TestJsonReport:
 
     def test_finding_fields_complete(self):
         findings = {"test.md": [_make_finding(line=14, column=23)]}
-        report = findings_to_json(findings, files_scanned=1, exit_code=1)
+        report = findings_to_json(AuditReport(findings, files_scanned=1, exit_code=1))
         f = report["findings"][0]
         assert f["severity"] == "critical"
         assert f["file"] == "test.md"
@@ -75,7 +76,7 @@ class TestJsonReport:
 
     def test_serializable(self):
         findings = {"test.md": [_make_finding()]}
-        report = findings_to_json(findings, files_scanned=1, exit_code=1)
+        report = findings_to_json(AuditReport(findings, files_scanned=1, exit_code=1))
         text = serialize_report(report)
         assert '"version": "1"' in text
 
