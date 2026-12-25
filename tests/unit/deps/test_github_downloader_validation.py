@@ -789,3 +789,36 @@ class TestSubdirectoryProbeOrder:
         assert ok is True
         attempted_paths = [call.args[1] for call in raw.call_args_list]
         assert "collections/writing/apm.yml" in attempted_paths
+
+
+def test_rewritten_probe_answers_on_an_undecodable_tag_name() -> None:
+    """rc 0 under ``--exit-code`` means refs matched; the probe never reads the names,
+    so one non-UTF-8 tag on a public mirror keeps the anonymous reach (#7939 review)."""
+    import subprocess
+
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep_ref = DependencyReference.parse("owner/repo")
+    auth_resolver = MagicMock()
+    auth_resolver.uses_public_github_anonymous_first.return_value = True
+    auth_resolver.build_public_github_anonymous_git_env.return_value = {}
+    listing = (
+        f"{'a' * 40}\trefs/heads/main\n"
+        + f"{'b' * 40}\trefs/tags/v1-\udcff\n"  # one byte 0xff, surrogate-escaped
+    )
+    calls: list[list[str]] = []
+    logs: list[str] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, 0, stdout=listing, stderr="")
+
+    with patch("apm_cli.utils.git_env.subprocess.run", side_effect=fake_run):
+        reached = gdv.rewritten_github_reachable(
+            dep_ref, auth_resolver, ProtocolPreference.HTTPS, logs.append
+        )
+
+    assert [c[c.index("ls-remote") :][:4] for c in calls] == [
+        ["ls-remote", "--heads", "--tags", "--exit-code"]
+    ]
+    assert reached is True, logs
