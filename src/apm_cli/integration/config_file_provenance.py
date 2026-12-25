@@ -27,7 +27,7 @@ import os
 import secrets
 import stat
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -785,7 +785,9 @@ def _origin_before_write(
     return key, _unrecorded_origin(manifest_root, before)
 
 
-def _plan_write(path: Path, before: bytes | None, manifest_root: Path | None) -> Origin | None:
+def _plan_write(
+    path: Path, before: bytes | None, manifest_root: Path | None, hook_marker: str | None = None
+) -> Origin | None:
     """The origin APM's write gives *path*, decided before the write (``None``: unrecorded).
 
     Decided once, before the write: an atomic rewrite can break a hard link the
@@ -802,8 +804,11 @@ def _plan_write(path: Path, before: bytes | None, manifest_root: Path | None) ->
         key = config_file_key(path)
         row = store.files.get(key)
         if origin is Origin.PREEXISTING and _origin(row) is not origin:
-            store.files[key] = {"origin": origin.value, "hash": _digest(before), **_markers(row)}
+            row = {"origin": origin.value, "hash": _digest(before), **_markers(row)}
+            store.files[key] = _with_marker(row, hook_marker)
             store.save()
+        else:
+            _add_marker(store, key, row, hook_marker)
         return origin
     except _StoreBusy as exc:
         raise OSError(
@@ -824,6 +829,7 @@ def _note(
     after: bytes,
     origin: Origin | None,
     skeleton: Mapping[str, Any],
+    hook_marker: str | None = None,
 ) -> None:
     """Record *origin* and the bytes APM wrote under *path*'s own key."""
     if before == after or origin is None:
@@ -835,7 +841,9 @@ def _note(
         return  # a new legacy record never claims a bare skeleton (#5038, #5067)
     key = config_file_key(path)
     _note_first_record(found, recorded)
-    row: dict[str, Any] = {"origin": origin.value, "hash": _digest(after), **_markers(recorded)}
+    row = _with_marker(
+        {"origin": origin.value, "hash": _digest(after), **_markers(recorded)}, hook_marker
+    )
     try:
         # The file's identity, so another path to it still finds this record (#5189).
         info = os.stat(path)
@@ -879,6 +887,7 @@ def recorded_config_write(
     *,
     manifest_root: str | os.PathLike[str] | None = None,
     skeleton: Mapping[str, Any] | None = None,
+    hook_marker: str | None = None,
 ) -> Iterator[None]:
     """Record who created *path* around one APM write of it.
 
@@ -902,14 +911,15 @@ def recorded_config_write(
             linked = True
         origin = None
         if not linked:
-            origin = _plan_write(target, before, Path(manifest_root) if manifest_root else None)
+            root = Path(manifest_root) if manifest_root else None
+            origin = _plan_write(target, before, root, hook_marker)
         yield
         if linked:
             return
         try:
             after = _target_bytes(target, site)
             if after is not None:
-                _note(target, before, after, origin, skeleton or {})
+                _note(target, before, after, origin, skeleton or {}, hook_marker)
         except (OSError, ValueError):
             _log.debug("Could not record the creation of %s", target, exc_info=True)
 
@@ -946,10 +956,16 @@ def _target_bytes(target: Path, site: Any) -> bytes | None:
 
 
 def recorded_install_write(
-    path: str | os.PathLike[str], project_root: Path, user_scope: bool
+    path: str | os.PathLike[str],
+    project_root: Path,
+    user_scope: bool,
+    hook_marker: str | None = None,
 ) -> AbstractContextManager[None]:
-    """:func:`recorded_config_write` for an install write at *project_root*'s scope."""
-    return recorded_config_write(path, manifest_root=installation_root(project_root, user_scope))
+    """:func:`recorded_config_write` for an install write at *project_root*'s scope;
+    *hook_marker* is recorded as this installation's own entries in that file (#7606)."""
+    return recorded_config_write(
+        path, manifest_root=installation_root(project_root, user_scope), hook_marker=hook_marker
+    )
 
 
 def vouches_for_current_bytes(
@@ -993,19 +1009,24 @@ def _markers(row: Mapping[str, Any] | None) -> dict[str, Any]:
     return {_HOOK_MARKERS: known} if isinstance(known, list) else {}
 
 
-def record_hook_markers(path: str | os.PathLike[str], markers: Iterable[str]) -> None:
-    """Add *markers* to *path*'s record; nothing is written when it holds them already."""
+def _add_marker(store: _Store, key: str, row: Any, hook_marker: str | None) -> None:
+    """Add *hook_marker* to *row* in the store the write already loaded (#7606): saved
+    only when new. Best effort: the next install records a marker missed here."""
+    if row is None or hook_marker is None or hook_marker in _markers(row).get(_HOOK_MARKERS, ()):
+        return
+    store.files[key] = _with_marker(row, hook_marker)
     try:
-        store = _Store.load()
-        key, row = store.lookup(Path(path))
-        known = row.get(_HOOK_MARKERS) if row is not None else None
-        held = set(known) if isinstance(known, list) else set()
-        if row is None or set(markers) <= held:
-            return
-        store.files[key] = {**row, _HOOK_MARKERS: sorted(held | set(markers))}
         store.save()
-    except (OSError, _UnreadableStore):
-        _log.debug("Could not record the hook markers of %s", path, exc_info=True)
+    except OSError:
+        _log.debug("Could not record the hook marker %s", hook_marker, exc_info=True)
+
+
+def _with_marker(row: dict[str, Any], hook_marker: str | None) -> dict[str, Any]:
+    """*row* with *hook_marker* among its hook markers (#7606); *row* as is for none."""
+    if hook_marker is None:
+        return row
+    held = set(_markers(row).get(_HOOK_MARKERS, ()))
+    return {**row, _HOOK_MARKERS: sorted(held | {hook_marker})}
 
 
 def recorded_hook_markers(path: str | os.PathLike[str]) -> frozenset[str] | None:

@@ -251,37 +251,21 @@ def _name(json_path: Path, entry: dict, event, marker: str, *, marked: bool) -> 
     _rich_warning(line, symbol="warning")
 
 
-def record_own_hook_marker(
-    json_path: Path, sidecar_path: Path, hooks, marker: str, user_scope: bool
-) -> None:
-    """At user scope, record in this home's own receipt for *json_path* that *marker*'s
-    entries are its own, when the config (or its sidecar) holds them after this install's
-    write (#7606). A project has one installation: nothing to tell apart.
-    cost: one set intersection per merged-config write; a converged run writes nothing."""
+def own_hook_marker(hooks, marker: str, user_scope: bool) -> str | None:
+    """*marker*, when this user-scope write leaves its entries in the merged config
+    (#7606): recorded in this installation's own receipt row by the write itself, so
+    another APM_HOME's entries are never named as this one's. A project has one
+    installation (``None``). Read in memory, before the sidecar write takes the
+    entries' ``_apm_source`` out."""
     if not user_scope:
-        return
-    from .config_file_provenance import record_hook_markers
-    from .hook_ownership import read_hook_object
-
+        return None
     held = {
         entry.get("_apm_source")
         for entries in (hooks.values() if isinstance(hooks, dict) else ())
         for entry in (entries if isinstance(entries, list) else ())
         if isinstance(entry, dict)
     }
-    if marker not in held and sidecar_path.exists() and not sidecar_path.is_symlink():
-        try:
-            sidecar = read_hook_object(sidecar_path, regular_only=True)
-        except (OSError, ValueError):
-            sidecar = {}
-        held |= {
-            record.get("_apm_source")
-            for records in (sidecar.values() if isinstance(sidecar, dict) else ())
-            for record in (records if isinstance(records, list) else ())
-            if isinstance(record, dict)
-        }
-    if marker in held:
-        record_hook_markers(json_path, {marker})
+    return marker if marker in held else None
 
 
 def own_stale_markers(json_path: Path, unrecorded) -> tuple[list[str], bool]:

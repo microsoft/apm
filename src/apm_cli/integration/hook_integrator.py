@@ -1500,6 +1500,12 @@ class HookIntegrator(BaseIntegrator):
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
+        # This home's own entries in a user-scope file other APM_HOMEs may share (#7606),
+        # read before the sidecar write takes their markers out of the entries.
+        from apm_cli.integration.hook_unrecorded_retire import own_hook_marker
+
+        own = own_hook_marker(json_config[container], source_marker, user_scope)
+
         # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
         sidecar_changed = config.schema_strict and edits.write_sidecar(
             json_config[container], sidecar_path, project_root, user_scope
@@ -1520,17 +1526,11 @@ class HookIntegrator(BaseIntegrator):
         # Atomic for Cursor's watcher; recorded even when unchanged (R135 adoption reads it).
         # A -g link is written through its path: the journal keys both (#5713).
         settled = settle_reserved_container(config.target_key, json_config, container, disk_config)
-        with provenance.recorded_install_write(json_path, project_root, user_scope):
+        with provenance.recorded_install_write(json_path, project_root, user_scope, own):
             rendered = user_config.render_user_json(json_config)
             changed = not settled and self.write_text_if_changed(
                 json_path, rendered, write_seam.atomic_write_text
             )
-        # This home's own entries in a user-scope file other APM_HOMEs may share (#7606).
-        from apm_cli.integration.hook_unrecorded_retire import record_own_hook_marker
-
-        record_own_hook_marker(
-            json_path, sidecar_path, json_config[container], source_marker, user_scope
-        )
 
         result = HookIntegrationResult(
             files_integrated=hooks_integrated if changed else 0,

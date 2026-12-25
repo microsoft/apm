@@ -477,17 +477,21 @@ def test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed(
 ) -> None:
     """#7606: after A retires a-one, each later install names a-two again (main goes
     silent: it forgot A's record). Each repeat writes nothing; once the user removes
-    a-two's entry, A names nothing, B's entries stay, and a repeat writes 0 bytes."""
+    a-two's entry, A names nothing, B's entries stay, and a converged repeat prints no
+    hook line at all and writes 0 bytes."""
     homes = _Homes(tmp_path, apm_binary_path)
     hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
     b_groups = _groups(hooks, "echo b-guard")
     first = homes.a("install", "-g")
-    assert _kept(first) == [_STALE_A_TWO], first.stdout + first.stderr
+    said = first.stdout + first.stderr
+    assert said.count("Kept APM's hooks") == 1 and _STALE_A_TWO in said, said
 
     before = tree_digest(homes.home)
     for _ in range(2):
         again = homes.a("install", "-g")
-        assert _kept(again) == [_STALE_A_TWO], again.stdout + again.stderr
+        said = again.stdout + again.stderr
+        assert again.returncode == 0 and said.count("Kept APM's hooks") == 1, said
+        assert _STALE_A_TWO in said, said
         assert tree_digest(homes.home) == before
 
     data = json.loads(hooks.read_text(encoding="utf-8"))
@@ -495,11 +499,16 @@ def test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed(
         data["hooks"][event] = [g for g in groups if "echo a-two" not in json.dumps(g)]
     hooks.write_text(json.dumps(data) + "\n", encoding="utf-8")
     removed = homes.a("install", "-g")
-    assert _kept(removed) == [], removed.stdout + removed.stderr
+    said = removed.stdout + removed.stderr
+    assert "Kept APM's hooks" not in said, said
+    text = hooks.read_text(encoding="utf-8")
+    assert "echo a-two" not in text and "echo b-guard" in text, text
     assert _groups(hooks, "echo b-guard") == b_groups
     before = tree_digest(homes.home)
     repeat = homes.a("install", "-g")
-    assert _kept(repeat) == [], repeat.stdout + repeat.stderr
+    said = repeat.stdout + repeat.stderr
+    assert [line for line in said.splitlines() if "hook" in line.lower()] == [], said
+    assert hooks.read_text(encoding="utf-8") == text
     assert tree_digest(homes.home) == before
 
 
