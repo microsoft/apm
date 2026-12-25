@@ -619,27 +619,9 @@ def _run_mcp_lsp_integration(
 
     apm_modules_path = get_modules_dir(scope)
     user_scope = scope is InstallScope.USER
-    # Declared LSP without a capable target fails before any MCP write (#3727).
-    apm_config = lsp_target_config(apm_package)
-    prepared_lsp = prepare_lsp_integration(
-        apm_package=apm_package,
-        apm_modules_path=apm_modules_path,
-        lock_path=lock_path,
-        project_root=project_root,
-        should_install=True,
-        logger=logger,
-        existing_lock=existing_lock,
-        user_scope=user_scope,
-        target_context=(apm_config, effective_target, scope),
-        target_decision=target_decision,
-        diagnostics=diagnostics,
-        executable_context=executable_context,
-    )
-    prepared_lsp.require_capable_target()
-
     # A row this run's install pipeline resolved is decided by that run alone (its
     # routed keys, added and re-keyed rows included); every other locked row by the
-    # lock update already holds: a plugin install parked contributes no MCP server
+    # lock update already holds: a plugin install parked contributes no MCP or LSP server
     # here either (#7419). No lock is read again.
     from apm_cli.install.plan_admission import command_targets
     from apm_cli.native_plugins.scopes import declared_selections, locked_native_keys
@@ -661,6 +643,25 @@ def _run_mcp_lsp_integration(
             ),
         ),
     )
+    # Declared LSP without a capable target fails before any MCP write (#3727).
+    apm_config = lsp_target_config(apm_package)
+    prepared_lsp = prepare_lsp_integration(
+        apm_package=apm_package,
+        apm_modules_path=apm_modules_path,
+        lock_path=lock_path,
+        project_root=project_root,
+        should_install=True,
+        logger=logger,
+        existing_lock=existing_lock,
+        user_scope=user_scope,
+        target_context=(apm_config, effective_target, scope),
+        target_decision=target_decision,
+        diagnostics=diagnostics,
+        executable_context=executable_context,
+        claude_native_keys=native_keys,
+    )
+    prepared_lsp.require_capable_target()
+
     try:
         with journal_mcp_writes(project_root, user_scope=user_scope, logger=logger):
             _mcp_count, _mcp_apm_config = run_mcp_integration(

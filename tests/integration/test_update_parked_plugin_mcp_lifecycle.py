@@ -67,9 +67,17 @@ def _assert_output_oracles(result: CommandResult) -> None:
         assert len(lines) == len(set(lines)), _evidence(result)
 
 
-def _write_producer(root: Path) -> None:
+_LSP_SERVER = "echo-lsp"
+_PRODUCER_LSP = (
+    "  lsp:\n    - name: echo-lsp\n      command: echo-lsp\n"
+    "      extensionToLanguage: {'.ech': echo}\n"
+)
+
+
+def _write_producer(root: Path, lsp: bool = False) -> None:
     root.mkdir(parents=True)
-    (root / "apm.yml").write_text(_PRODUCER_MANIFEST, encoding="utf-8")
+    manifest = _PRODUCER_MANIFEST + (_PRODUCER_LSP if lsp else "")
+    (root / "apm.yml").write_text(manifest, encoding="utf-8")
     for name in ("s0", "s1"):
         skill = root / ".apm" / "skills" / name / "SKILL.md"
         skill.parent.mkdir(parents=True)
@@ -112,14 +120,14 @@ def _changed(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> set[str
 class _UserWorld:
     """A user-scope world: a packed producer bundle and an enforcing org policy."""
 
-    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, lsp: bool = False) -> None:
         isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
         self.env = isolated.subprocess_env()
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
         self.home = isolated.home
         self.work = isolated.work_root
         self.producer = self.work / "producer"
-        _write_producer(self.producer)
+        _write_producer(self.producer, lsp)
         packed = self.apm(self.producer, "pack")
         assert packed.returncode == 0, _evidence(packed)
         self.bundle = self.producer / "build" / "producer-1.0.0"
@@ -517,6 +525,39 @@ def test_a_native_plugin_declared_for_claude_keeps_its_server_out_of_copilot(
         ran = world.run(*args)
         assert _servers_by_harness(world.home) == expected, _evidence(ran)
     _assert_frozen_and_audit_agree(world, expected)
+
+
+def _lsp_by_harness(home: Path) -> tuple[set[str], set[str]]:
+    claude = home / ".claude" / "skills" / "apm-lsp" / ".claude-plugin" / "plugin.json"
+    return _servers(claude, "lspServers"), _servers(
+        home / ".copilot" / "lsp-config.json", "lspServers"
+    )
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected"),
+    [("[claude]", (set(), set())), (_MIXED_TARGETS, (set(), {_LSP_SERVER}))],
+    ids=["claude", "claude-copilot"],
+)
+def test_update_withholds_a_parked_plugin_lsp_server_as_install_does(
+    tmp_path: Path, apm_binary_path: Path, targets: str, expected: tuple[set[str], set[str]]
+) -> None:
+    """#7465: update decides a parked plugin's LSP server with the same native routes
+    as its MCP server, so the server never reaches Claude loose, where install withheld
+    it; Copilot, where the plugin deploys loose, keeps it. Red when update prepares LSP
+    without the routes: update writes it to ~/.claude/skills/apm-lsp."""
+    world = _UserWorld(tmp_path, apm_binary_path, lsp=True)
+    world.declare(world.bundle, targets=targets)
+    installed = world.run("install", "-g")
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    assert _lsp_by_harness(world.home) == expected, _evidence(installed)
+    world.run("install", "-g")
+    after_install = world.snapshot()
+
+    updated = world.run("update", "-g", "-y")
+
+    assert _lsp_by_harness(world.home) == expected, _evidence(updated)
+    assert _changed(after_install, world.snapshot()) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
 
 
 def test_the_commit_gate_projects_a_declared_native_plugin_server_as_install_routes_it(
