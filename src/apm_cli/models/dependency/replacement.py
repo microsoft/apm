@@ -244,11 +244,14 @@ class ReplacementBinding:
             merged = merge_edge_selections(
                 EdgeSelection.from_request(request) for request in self.requests
             )
-            skills, targets, exclude = (
-                merged.skill_subset,
-                merged.target_subset,
-                merged.skill_exclude,
-            )
+            if merged.mode == "exclude":
+                skills, targets, exclude = None, None, merged.skill_exclude
+            else:
+                skills, targets, exclude = (
+                    merged.skill_subset,
+                    merged.target_subset,
+                    None,
+                )
         self.original = replace(
             self.original,
             skill_subset=None if skills is None else list(skills),
