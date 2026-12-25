@@ -24,11 +24,11 @@ MANIFESTS = sorted(
 def test_python_distribution_declares_apache_license() -> None:
     """Python metadata must identify the same license as the root file."""
     project = toml.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    assert project["license"] == {"file": "LICENSE"}
+    assert project["license"] == "Apache-2.0"
     license_classifiers = [
         value for value in project["classifiers"] if value.startswith("License ::")
     ]
-    assert license_classifiers == ["License :: OSI Approved :: Apache Software License"]
+    assert license_classifiers == []
     license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
     assert "Version 2.0, January 2004" in license_text
     assert "3. Grant of Patent License." in license_text
@@ -46,7 +46,7 @@ def test_documentation_license_matches_official_legal_text() -> None:
 def test_python_distribution_includes_licenses_scope_and_notice() -> None:
     """Wheel and sdist configuration must carry the documentation scope too."""
     config = toml.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert set(config["tool"]["setuptools"]["license-files"]) == {
+    assert set(config["project"]["license-files"]) == {
         "LICENSE",
         "LICENSE-DOCS",
         "LICENSING.md",

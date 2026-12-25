@@ -1,22 +1,24 @@
 [build-system]
-requires = ["setuptools>=42", "wheel"]
+requires = ["setuptools>=77.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "apm-cli"
 version = "1.0.1"
-description = "MCP configuration tool"
+description = "An open-source dependency manager for the agent supply chain"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {file = "LICENSE"}
+license = "Apache-2.0"
+license-files = ["LICENSE", "LICENSE-DOCS", "LICENSING.md", "NOTICE"]
 authors = [
-    {name = "Daniel Meppiel", email = "user@example.com"}
+    {name = "Daniel Meppiel"}
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
 ]
 dependencies = [
@@ -39,6 +41,14 @@ dependencies = [
     "websockets>=12,<17",
 ]
 
+[project.urls]
+Homepage = "https://microsoft.github.io/apm/"
+Documentation = "https://microsoft.github.io/apm/"
+Repository = "https://github.com/microsoft/apm"
+Issues = "https://github.com/microsoft/apm/issues"
+Changelog = "https://github.com/microsoft/apm/blob/main/CHANGELOG.md"
+Roadmap = "https://github.com/orgs/microsoft/projects/2304/views/5"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0",
@@ -58,9 +68,6 @@ build = [
 
 [project.scripts]
 apm = "apm_cli.entrypoint:main"
-
-[tool.setuptools]
-license-files = ["LICENSE", "LICENSE-DOCS", "LICENSING.md", "NOTICE"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
