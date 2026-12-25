@@ -1,13 +1,15 @@
 """Scope and policy variants of a cloned lifecycle world (#4094).
 
 Scopes: ``project`` (the default world), ``user`` (deploys under HOME, the
-user manifest and approvals under APM_HOME = HOME/.apm) and ``user`` with
-APM_HOME outside HOME (``apm_home_outside_home``).
+user manifest and approvals under APM_HOME = HOME/.apm), ``user`` with
+APM_HOME outside HOME (``apm_home_outside_home``) and ``user`` with a space in
+the home folder name (``spaced_home``).
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -40,6 +42,27 @@ def apm_home_outside_home(world: World) -> World:
     env = dict(world.env)
     env["APM_HOME"] = str(target)
     return replace(world, apm_home=target, env=env)
+
+
+def spaced_home(world: World, name: str = "John Doe") -> World:
+    """Move HOME to ``<parent>/<name>`` (a home folder name with a space, #7711) and
+    rewrite every environment value and world path that named the old HOME."""
+    target = world.home.parent / name
+    shutil.move(str(world.home), target)
+    # Only whole path components move, as in clone().
+    pattern = re.compile(re.escape(str(world.home)) + r"(?=$|[/\\:;])")
+
+    def moved(path: Path) -> Path:
+        return Path(pattern.sub(lambda _match: str(target), str(path)))
+
+    env = {key: pattern.sub(lambda _match: str(target), value) for key, value in world.env.items()}
+    return replace(
+        world,
+        home=target,
+        apm_home=moved(world.apm_home),
+        env=env,
+        user_cwd=moved(world.user_cwd) if world.user_cwd else None,
+    )
 
 
 def use_policy(world: World, variant: str, host: str = "github") -> None:
