@@ -102,10 +102,15 @@ def read_merge_record(path: Path, project_root: Path, *, user_scope: bool) -> di
         with open_regular_file(path, follow_links=True) as handle:
             raw = handle.read()
     except OSError as exc:
-        special = isinstance(exc, NotRegularFileError)
-        detail = "not a regular file" if special else exc.strerror or str(exc)
+        if isinstance(exc, NotRegularFileError):
+            # The one hook-config owner's refusal and its step, as write_hook_sidecar raises.
+            from apm_cli.integration.hook_event_validation import special_hook_config_refusal
+            from apm_cli.utils.path_security import PathTraversalError
+
+            refusal = special_hook_config_refusal(path, project_root, user_scope=user_scope)
+            raise PathTraversalError(refusal) from None
         raise UnparseableUserConfigError(
-            shown, "JSON", "open", detail, expected="a readable file"
+            shown, "JSON", "open", exc.strerror or str(exc), expected="a readable file"
         ) from None
     return parse_hook_document(raw, path, shown)
 

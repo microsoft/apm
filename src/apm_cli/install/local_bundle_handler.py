@@ -34,6 +34,7 @@ from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .local_bundle_paths import list_dry_run, refused_preview
+from .local_bundle_pending import BundleRecordStage, write_ahead
 from .phases.targets import deploy_with_selected_roots
 from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -42,8 +43,6 @@ from .transaction_journal import note_bundle_recorded
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
     from apm_cli.policy.models import LocalBundleSubjects
-
-    from .local_bundle_pending import BundleRecordStage
 
 
 def _warn_staged_instructions(logger, staged, targets, project_root, global_: bool) -> None:
@@ -229,6 +228,7 @@ def install_local_bundle(  # noqa: PLR0913
             logger=logger,
             user_scope=global_,
         )
+        before_deploy = write_ahead(bundle_record, before_deploy, logger, user_scope=global_)
         bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
             bundle_lsp_deps,
@@ -443,8 +443,7 @@ def install_local_bundle(  # noqa: PLR0913
             if _kept_legacy:
                 _refuse_unproven_legacy(_kept_legacy, logger, user_scope=global_)
 
-        if bundle_record is not None:
-            _commit_bundle_record(bundle_record, logger, user_scope=global_)
+        _commit_bundle_record(bundle_record, logger, user_scope=global_)
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"
@@ -476,7 +475,9 @@ def install_local_bundle(  # noqa: PLR0913
 
 
 def _commit_bundle_record(bundle_record, logger, *, user_scope: bool) -> None:
-    """Commit the bundle's record; say once when its source could not be kept."""
+    """Commit the bundle's record, if any; say once when its source could not be kept."""
+    if bundle_record is None:
+        return
     bundle_record.commit()
     if not bundle_record.source_kept:
         from .local_bundle_pending import unkept_source_warning
