@@ -2237,6 +2237,8 @@ class TestRenderedAgentAdoption:
         target = KNOWN_TARGETS[target_name]
         (tmp_path / target.root_dir).mkdir(parents=True, exist_ok=True)
         package_info = self._package(tmp_path)
+        source = package_info.install_path / ".apm" / "agents" / "reviewer.agent.md"
+        source.write_text(self._SOURCE + "[ctx](missing.context.md)\n", encoding="utf-8")
         deployed = (
             AgentIntegrator()
             .integrate_agents_for_target(target, package_info, tmp_path)
@@ -2244,11 +2246,18 @@ class TestRenderedAgentAdoption:
         )
         deployed.write_text("user edit\n", encoding="utf-8")
 
-        result = AgentIntegrator().integrate_agents_for_target(
-            target, package_info, tmp_path, managed_files=None
+        diagnostics = DiagnosticCollector()
+        integrator = AgentIntegrator()
+        result = integrator.integrate_agents_for_target(
+            target, package_info, tmp_path, managed_files=None, diagnostics=diagnostics
         )
+        assert not integrator._missing_contexts
         assert (result.files_adopted, result.files_skipped) == (0, 1)
         assert deployed.read_text(encoding="utf-8") == "user edit\n"
+        assert not any(
+            "missing.context.md" in warning.message
+            for warning in diagnostics.by_category().get(CATEGORY_WARNING, [])
+        )
 
     def test_legacy_multi_target_entry_adopts_rewritten_links(self, tmp_path: Path) -> None:
         (tmp_path / ".claude").mkdir()

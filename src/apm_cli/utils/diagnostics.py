@@ -8,8 +8,10 @@ output when many packages are involved.
 """
 
 import threading
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from apm_cli.core.remediation import LOCAL_FILES_COLLIDE
 from apm_cli.utils.console import (
@@ -108,6 +110,7 @@ class DiagnosticCollector:
         self._diagnostics: list[Diagnostic] = []
         self._named_elsewhere: frozenset[str] = frozenset()
         self._warned_once: set[tuple[str, str]] = set()
+        self._context_links: dict[Path, dict[tuple[str, int], str]] = {}
         self._grouped: dict[str, tuple[int, list[str]]] = {}
         self._lock = threading.Lock()
 
@@ -268,6 +271,17 @@ class DiagnosticCollector:
                 Diagnostic(message=message, category=CATEGORY_WARNING, package=package)
             )
 
+    def context_links(self, target: Path, source: str = "", misses=()) -> None:
+        """Keep only the last deployment at each path, including a clean overwrite (#7252)."""
+        with self._lock:
+            if misses:
+                self._context_links[target] = {
+                    (source, m.position): printable_ascii_text(f"{source}: {m.message}")
+                    for m in misses
+                }
+            else:
+                self._context_links.pop(target, None)
+
     def agent_plugin_target_excluded(
         self,
         message: str,
@@ -415,7 +429,7 @@ class DiagnosticCollector:
     @property
     def has_diagnostics(self) -> bool:
         """Return True if any diagnostics have been recorded."""
-        return len(self._diagnostics) > 0
+        return bool(self._diagnostics or self._context_links)
 
     @property
     def error_count(self) -> int:
@@ -476,19 +490,36 @@ class DiagnosticCollector:
             d.category == CATEGORY_SECURITY and d.severity == "critical" for d in self._diagnostics
         )
 
+    def _all_diagnostics(self) -> Iterator[Diagnostic]:
+        yield from self._diagnostics
+        # A source link can survive in several harnesses or only one of them.
+        seen = set()
+        counts: Counter[str] = Counter()
+        for links in self._context_links.values():
+            for position, message in links.items():
+                if position in seen:
+                    continue
+                seen.add(position)
+                counts[message] += 1
+                if counts[message] > 1:
+                    message += f" (occurrence {counts[message]})"
+                yield Diagnostic(message, CATEGORY_WARNING)
+
     def by_category(self) -> dict[str, list[Diagnostic]]:
         """Return diagnostics grouped by category, preserving insertion order."""
         groups: dict[str, list[Diagnostic]] = {}
-        for d in self._diagnostics:
-            groups.setdefault(d.category, []).append(d)
+        with self._lock:
+            for d in self._all_diagnostics():
+                groups.setdefault(d.category, []).append(d)
         return groups
 
     def count_for_package(self, package: str, category: str = "") -> int:
         """Count diagnostics for a specific package, optionally filtered by category."""
         with self._lock:
+            items = self._diagnostics if package else self._all_diagnostics()
             return sum(
                 1
-                for d in self._diagnostics
+                for d in items
                 if d.package == package and (not category or d.category == category)
             )
 
@@ -507,7 +538,7 @@ class DiagnosticCollector:
         weight without information. The closing blank-line separator is
         retained so subsequent install output starts cleanly.
         """
-        if not self._diagnostics:
+        if not self.has_diagnostics:
             return
 
         groups = self.by_category()

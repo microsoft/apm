@@ -96,6 +96,21 @@ class TestDiagnosticCollectorRecording:
         assert d.package == "pkg-c"
         assert d.detail == "extra info"
 
+    def test_overwriting_one_target_keeps_links_deployed_elsewhere(self, tmp_path):
+        from apm_cli.compilation.link_resolver import MissingContextLink
+
+        dc = DiagnosticCollector()
+        first, second = tmp_path / "one.md", tmp_path / "two.md"
+        links = [MissingContextLink(i, "gone.context.md", "ctx") for i in (0, 50)]
+        dc.context_links(first, "rule.md", links)
+        dc.context_links(second, "rule.md", links[1:])
+        assert dc.count_for_package("", CATEGORY_WARNING) == 2
+        dc.context_links(first)
+        (warning,) = dc.by_category()[CATEGORY_WARNING]
+        assert warning.message == f"rule.md: {links[1].message}"
+        dc.context_links(second)
+        assert not dc.has_diagnostics
+
     def test_error_records_error(self):
         dc = DiagnosticCollector()
         dc.error("download failed", package="pkg-d", detail="404")

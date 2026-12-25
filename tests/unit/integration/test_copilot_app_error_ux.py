@@ -24,6 +24,7 @@ from apm_cli.integration.copilot_app_db import (
 )
 from apm_cli.integration.prompt_integrator import PromptIntegrator
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.diagnostics import DiagnosticCollector
 
 pytestmark = pytest.mark.component
 
@@ -369,7 +370,7 @@ class TestDispatchByShape:
             copilot_profile,
             pkg,
             project_root=project_root,
-            diagnostics=_CapturingDiagnostics(),
+            diagnostics=DiagnosticCollector(),
         )
 
         prompts_dir = project_root / ".github" / "prompts"
