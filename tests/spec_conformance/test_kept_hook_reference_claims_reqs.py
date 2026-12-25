@@ -60,6 +60,7 @@ def test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed(
     held = kept_script_claims(home, target, "p", {"p"}, {_SCRIPT})
 
     assert held.target_paths == [script]
+    assert script.read_bytes() == b"echo ran\n"  # claimed, so left in place unchanged
 
 
 @pytest.mark.req("req-lk-024")
@@ -84,6 +85,7 @@ def test_a_hash_inside_a_word_is_not_a_comment_when_a_later_comment_holds_a_quot
 
     assert posix_shell_words(command) == f"env TAG=a#b $HOME/{_SCRIPT}"
     assert held.target_paths == [script]
+    assert script.read_bytes() == b"echo ran\n"  # claimed, so left in place unchanged
 
 
 def _held_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path, command: str):
@@ -139,6 +141,7 @@ def test_an_operator_glued_to_the_script_path_still_claims_the_script(
     held, script = _held_by(tmp_path, monkeypatch, home, compound.format(f"{prefix}/{_SCRIPT}"))
 
     assert held.target_paths == [script]
+    assert script.read_bytes() == b"echo ran\n"  # claimed, so left in place unchanged
 
 
 @pytest.mark.req("req-lk-024")
@@ -156,6 +159,7 @@ def test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_s
 
     assert posix_shell_words(command) == f"{home}/{_SCRIPT} && true"
     assert held.target_paths == [script]
+    assert script.read_bytes() == b"echo ran\n"  # claimed, so left in place unchanged
 
 
 @pytest.mark.req("req-lk-024")
@@ -173,3 +177,4 @@ def test_a_double_quoted_path_reads_without_the_backslash_before_a_dollar_or_bac
 
     assert posix_shell_words(command) == f"{home}/{_SCRIPT} --edited"
     assert held.target_paths == [script]
+    assert script.read_bytes() == b"echo ran\n"  # claimed, so left in place unchanged

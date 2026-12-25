@@ -10,7 +10,7 @@ import pytest
 
 from apm_cli.commands.approve_unlocked import expands_local
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-outcome.printed_remedy_converges")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-outcome.printed_remedy_converges")]
 
 
 @pytest.mark.skipif(
