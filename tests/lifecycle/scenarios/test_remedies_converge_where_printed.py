@@ -44,6 +44,7 @@ pytestmark = [
     pytest.mark.promise("P-LAW-outcome.printed_remedy_converges", "P-INV-I8"),
 ]
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _APPROVED = re.compile(r"Run '(apm install[^']*)' to deploy the approved executables")
 _QUOTED = re.compile(r"'(apm [^']*)'")
 _HOOKY = (
@@ -220,10 +221,22 @@ def test_mcp_hints_keep_their_commands_on_one_line(lifecycle_world: World, colum
     assert missing.returncode == 1, _output(missing)
     for result in (listed, searched, missing):
         assert result.stdout.isascii() and result.stderr.isascii(), _output(result)
-    assert " Use apm mcp show <name> for detailed information" in listed.stdout.splitlines()
-    assert "   Use apm mcp search <query> to find specific servers" in listed.stdout.splitlines()
-    assert " Use apm mcp show <name> for detailed information" in searched.stdout.splitlines()
-    assert " Use apm mcp search <query> to find available servers" in missing.stdout.splitlines()
+    assert (
+        " Use apm mcp show <name> for detailed information"
+        in _ANSI.sub("", listed.stdout).splitlines()
+    )
+    assert (
+        "   Use apm mcp search <query> to find specific servers"
+        in _ANSI.sub("", listed.stdout).splitlines()
+    )
+    assert (
+        " Use apm mcp show <name> for detailed information"
+        in _ANSI.sub("", searched.stdout).splitlines()
+    )
+    assert (
+        " Use apm mcp search <query> to find available servers"
+        in _ANSI.sub("", missing.stdout).splitlines()
+    )
 
     shown = _run_verbatim(world, "apm mcp show p-registry", "project")
     assert shown.returncode == 0, _output(shown)
