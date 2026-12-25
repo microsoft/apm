@@ -148,6 +148,72 @@ def test_components_sorted_by_purl():
     assert purls == sorted(purls)
 
 
+def test_cyclonedx_distinct_forges_emit_unique_bom_refs():
+    commit = "deadbeef" * 5
+    lf = _lockfile(
+        LockedDependency(
+            repo_url="gitlab.corp.example/group/tool",
+            host="gitlab.corp.example",
+            host_type="gitlab",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="gitlab.com/group/tool",
+            host="gitlab.com",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="github.com/group/tool",
+            host="github.com",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="ghe.corp.example/group/tool",
+            host="ghe.corp.example",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="forge1.example/team-a/tool",
+            host="forge1.example",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="forge2.example/team-b/tool",
+            host="forge2.example",
+            resolved_commit=commit,
+        ),
+    )
+    doc = json.loads(export_sbom(lf, "cyclonedx", timestamp=_TS))
+    purls = [c["purl"] for c in doc["components"]]
+    refs = [c["bom-ref"] for c in doc["components"]]
+    assert len(doc["components"]) == 6
+    assert len(set(purls)) == 6
+    assert len(set(refs)) == 6
+    assert f"pkg:generic/gitlab.corp.example/group/tool@{commit}" in purls
+
+
+def test_cyclonedx_disambiguates_bom_ref_when_purls_collide():
+    dep_a = LockedDependency(
+        repo_url="./a/helper",
+        source="local",
+        local_path="./a/helper",
+        content_hash="sha256:aaa111",
+    )
+    dep_b = LockedDependency(
+        repo_url="./b/helper",
+        source="local",
+        local_path="./b/helper",
+        content_hash="sha256:aaa111",
+    )
+    forward = export_sbom(_lockfile(dep_a, dep_b), "cyclonedx", timestamp=_TS)
+    backward = export_sbom(_lockfile(dep_b, dep_a), "cyclonedx", timestamp=_TS)
+    assert forward == backward
+    doc = json.loads(forward)
+    refs = [c["bom-ref"] for c in doc["components"]]
+    assert len(doc["components"]) == 2
+    assert len(set(refs)) == 2
+
+
 # --------------------------------------------------- reads-lockfile-only
 
 

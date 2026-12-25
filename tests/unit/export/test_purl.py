@@ -72,7 +72,92 @@ def test_git_dep_unknown_forge_falls_back_to_generic():
         repo_url="git.example.com/acme/thing",
         resolved_commit="ccc333",
     )
-    assert build_purl(dep) == "pkg:generic/thing@ccc333"
+    assert build_purl(dep) == "pkg:generic/git.example.com/acme/thing@ccc333"
+
+
+def test_self_hosted_gitlab_host_type_uses_generic_with_host_and_namespace():
+    cases = [
+        LockedDependency(
+            repo_url="gitlab.corp.example/group/tool",
+            host="gitlab.corp.example",
+            host_type="gitlab",
+            resolved_commit="aaa111",
+        ),
+        LockedDependency(
+            repo_url="gitlab.corp.example/group/tool",
+            host_type="gitlab",
+            resolved_commit="aaa111",
+        ),
+        LockedDependency(
+            repo_url="group/tool",
+            host="gitlab.corp.example",
+            host_type="gitlab",
+            resolved_commit="aaa111",
+        ),
+    ]
+    for dep in cases:
+        assert build_purl(dep) == "pkg:generic/gitlab.corp.example/group/tool@aaa111"
+
+    conflicting = LockedDependency(
+        repo_url="gitlab.com/group/tool",
+        host="gitlab.corp.example",
+        host_type="gitlab",
+        resolved_commit="aaa111",
+    )
+    assert not build_purl(conflicting).startswith("pkg:gitlab/")
+
+
+def test_self_hosted_forges_with_same_basename_stay_distinct():
+    commit = "deadbeef" * 5
+    deps = [
+        LockedDependency(
+            repo_url="gitlab.corp.example/group/tool",
+            host="gitlab.corp.example",
+            host_type="gitlab",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="gitlab.com/group/tool",
+            host="gitlab.com",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="github.com/group/tool",
+            host="github.com",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="ghe.corp.example/group/tool",
+            host="ghe.corp.example",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="forge1.example/team-a/tool",
+            host="forge1.example",
+            resolved_commit=commit,
+        ),
+        LockedDependency(
+            repo_url="forge2.example/team-b/tool",
+            host="forge2.example",
+            resolved_commit=commit,
+        ),
+    ]
+    purls = [build_purl(dep) for dep in deps]
+    assert len(set(purls)) == len(deps)
+    assert purls[0] == f"pkg:generic/gitlab.corp.example/group/tool@{commit}"
+    assert purls[1] == f"pkg:gitlab/group/tool@{commit}"
+    assert purls[2] == f"pkg:github/group/tool@{commit}"
+
+
+def test_hostless_generic_dep_with_port_preserves_host_and_port():
+    dep = LockedDependency(
+        repo_url="group/tool",
+        host="gitlab.corp.example",
+        port=8443,
+        host_type="gitlab",
+        resolved_commit="aaa111",
+    )
+    assert build_purl(dep) == "pkg:generic/gitlab.corp.example%3A8443/group/tool@aaa111"
 
 
 def test_local_dep_uses_generic_purl_with_content_hash():
