@@ -134,6 +134,41 @@ def _other_bundle(world: MarketplacePackWorld, tmp_path: Path) -> tuple[Path, st
 
 
 @pytest.mark.parametrize("store", ["project", "user"])
+def test_pending_names_an_approve_only_for_a_bundle_approving_can_lift(
+    tmp_path: Path, apm_binary_path: Path, store: str
+) -> None:
+    """Copilot 5054966257: '--pending' lists a bundle denied in apm.yml or the --user
+    store. A plain approve clears the apm.yml deny, so its command is printed; it never
+    clears a --user deny, so that bundle gets the cause instead of a command. Every
+    approve '--pending' prints runs as printed (exit 0). Red on fa0d6bc3: the --user
+    denied bundle's command is printed, and it exits 1."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    other, other_key = _other_bundle(world, tmp_path)
+    consumer = world.consumer("pending-deny-consumer", targets=("claude",))
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install", str(bundle))
+    world.apm(consumer, "install", str(other))
+    world.apm(consumer, "deny", *(("--user",) if store == "user" else ()), key)
+
+    pending = world.apm(consumer, "approve", "--pending")
+
+    text = output(pending)
+    printed = re.findall(r"apm approve '([^']+)'", pending.stdout)
+    assert other_key in printed, text
+    if store == "user":
+        assert key not in printed, text
+        assert "your --user executables.deny denies it" in text, text
+    else:
+        assert key in printed, text
+    for approved_key in printed:
+        ran = world.apm(consumer, "approve", approved_key, expect=None)
+        assert ran.returncode == 0, (approved_key, output(ran))
+
+
+@pytest.mark.parametrize("store", ["project", "user"])
 def test_approve_all_keeps_a_denied_bundle_denied(
     tmp_path: Path, apm_binary_path: Path, store: str
 ) -> None:

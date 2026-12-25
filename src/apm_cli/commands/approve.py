@@ -691,34 +691,19 @@ def _find_declaration(
 ) -> ExecutableDeclaration | None:
     """Return the installed declaration that *pkg* names exactly, or None.
 
-    Lockfile-derived names (the approval key, or the locked identity a
-    ``replace:`` rule redirected) are tried before the package's own
-    ``apm.yml`` name, so another package cannot capture a grant or deny by
-    declaring a lookalike name. ``acme/hooky#1.0.0`` still finds a replaced
-    ``acme/hooky``, but a partial name never matches, and a name that matches
-    more than one installed package is refused rather than guessed: a wrong
-    match would grant or deny execution for another package. Rows sharing one approval
-    key (names a ``replace:`` rule points at one source) are one package to trust.
+    :func:`~apm_cli.security.approve_remedy.find_declaration` decides, the selection
+    every printed approve remedy shares. A name that matches more than one installed
+    package is refused rather than guessed: a wrong match would grant or deny
+    execution for another package.
     """
+    from ..security.approve_remedy import _Unmatched, find_declaration
 
-    def _original_versioned(decl: ExecutableDeclaration) -> bool:
-        original = decl.original_identity
-        return bool(original) and (original.startswith(pkg + "#") or pkg.startswith(original + "#"))
-
-    tiers = (
-        lambda d: pkg in (d.package_key, d.original_identity),
-        lambda d: pkg == d.package_name,
-        lambda d: d.package_key.startswith(pkg + "#") or _original_versioned(d),
-    )
-    for matches in tiers:
-        found = list({id(d): d for d in declarations if matches(d)}.values())
-        if len({d.package_key for d in found}) > 1:
-            names = ", ".join(sorted(d.package_key for d in found))
-            _rich_error(f"{pkg!r} matches more than one installed package ({names}); name one.")
-            sys.exit(1)
-        if found:
-            return found[0]
-    return None
+    found = find_declaration(declarations, pkg)
+    if isinstance(found, _Unmatched):
+        names = ", ".join(found.keys)
+        _rich_error(f"{pkg!r} matches more than one installed package ({names}); name one.")
+        sys.exit(1)
+    return found
 
 
 def _not_found_message(
@@ -782,7 +767,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
         if command:
             _rich_info(EXECUTABLES_UNAPPROVED.with_command(command).sentence(), symbol="info")
     if bundles:
-        _show_pending_bundles(manifest, bundles, logger=logger)
+        _show_pending_bundles(manifest, bundles, logger=logger, ctx=ctx)
 
 
 def _pending_set(manifest: Path, *, logger: CommandLogger) -> tuple:
@@ -812,8 +797,9 @@ def _pending_bundles(manifest: Path, ctx) -> list:
 
 
 def _show_pending_bundles(
-    manifest: Path, bundles: list, *, logger: CommandLogger | None = None
+    manifest: Path, bundles: list, *, logger: CommandLogger | None = None, ctx=None
 ) -> None:
+    from ..security.approve_remedy import deny_cause, unliftable_deny
     from ..security.trust import approve_command
 
     user_scope = _install_command(manifest).endswith("-g")
@@ -822,8 +808,14 @@ def _show_pending_bundles(
     for bundle in bundles:
         # The org policy owner --all skips through: a denied bundle gets no approve command.
         denied = _policy_denials(manifest, [], logger=logger, bundles=(bundle,))
-        if denied:
-            reason = denied[min(denied)]
+        # A deny in another layer (a --user deny) survives the approval (5054966257).
+        layer = (
+            None
+            if ctx is None or denied
+            else unliftable_deny(ctx, (bundle.approval_key,), bundle.exec_types)
+        )
+        if denied or layer:
+            reason = denied[min(denied)] if denied else deny_cause(layer)
             _rich_echo(f"  local bundle '{bundle.slug}': {', '.join(bundle.exec_types)} {reason}")
             continue
         approvable += 1

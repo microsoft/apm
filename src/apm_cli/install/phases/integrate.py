@@ -556,7 +556,12 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
             f"{len(ctx.blocked_executables)} package(s) have executable primitives "
             "parked pending approval; install completed without deploying them."
         )
-        remedy = parked_trust_remedy(ctx.blocked_executables, recommend, user_scope=user_scope)
+        remedy = parked_trust_remedy(
+            ctx.blocked_executables,
+            recommend,
+            user_scope=user_scope,
+            ctx=getattr(ctx, "exec_trust_ctx", None),
+        )
         if ctx.logger:
             ctx.logger.warning(msg, symbol="warning")
             ctx.logger.info(remedy, symbol="info")
