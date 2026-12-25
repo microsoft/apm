@@ -1,0 +1,20 @@
+{
+  "issue": 8007,
+  "pr": 8051,
+  "fixed_in": "Unreleased",
+  "summary": "In a 40-column terminal the 'mkdir -p .apm/instructions' hint printed by apm compile wrapped across two lines, so the printed command could not be copied as one command, while the neighbouring 'apm install' hint stayed on one line. The console's shared _COMMAND pattern, which keeps a printed command unwrapped, did not list mkdir; it now does, so the hint prints on one line at 40 columns and the rest of the output is unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_a_printed_command[mkdir -p-_rich_error]",
+    "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_a_printed_command[mkdir -p-_rich_warning]",
+    "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_a_printed_command[mkdir -p-_rich_info]",
+    "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_the_mkdir_instructions_hint"
+  ],
+  "why_missed": "The narrow-terminal command tests covered only 'apm approve' and 'rm -r', the programs already in the shared _COMMAND list; no case printed the compile hint's mkdir command, so mkdir's absence from that list was never exercised (law: a printed command stays copy-pasteable on one line).",
+  "negative_control": "With src/apm_cli/utils/console.py reverted to main ca36e76 (mkdir absent from _COMMAND) the four new cases fail: the three [mkdir -p-...] helper cases and test_narrow_terminal_never_splits_the_mkdir_instructions_hint, because the command wraps at 40 columns. With mkdir added to _COMMAND all four pass, and the prose-still-wraps guard test stays green."
+}
