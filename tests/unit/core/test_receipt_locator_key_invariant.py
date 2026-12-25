@@ -24,7 +24,7 @@ from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I1")]
 
 TARGET = KNOWN_TARGETS["claude"]
 
