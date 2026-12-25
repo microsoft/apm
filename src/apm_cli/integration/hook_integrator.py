@@ -553,25 +553,14 @@ class HookIntegrator(BaseIntegrator):
         source_key: str | None = None,
         path_quote: str = "",
         home_reference: "UserHookHomeReference | None" = None,
-        match_start: int | None = None,
     ) -> str:
         """Return a target-native script reference without sacrificing portability."""
         if deploy_root is not None:
             path = deploy_root / target_rel
             path = user_link_logical_path(path) or path.resolve()
-            rendered = (
-                str(path)
-                if home_reference is None
-                else home_reference.anchor(path, source_key, quote=path_quote)
-            )
-            return quote_user_scope_command_path(
-                rendered,
-                command=command,
-                target_rel=target_rel,
-                source_key=source_key,
-                path_quote=path_quote,
-                match_start=match_start,
-            )
+            if home_reference is None:
+                return str(path)
+            return home_reference.anchor(path, source_key, quote=path_quote)
         if target != "claude":  # Antigravity runs hooks from the .agents/hooks.json folder (#5551).
             rel = f"./{target_rel.partition('/')[2]}" if target == "antigravity" else target_rel
             return rel if path_quote else shell_literal_path(rel)
@@ -603,6 +592,7 @@ class HookIntegrator(BaseIntegrator):
         deploy_root: Path | None = None,
         source_key: str | None = None,
         home_reference: "UserHookHomeReference | None" = None,
+        exec_form: bool = False,
     ) -> tuple[str, list[tuple[Path, str]]]:
         """Rewrite plugin-root and relative script references for a target."""
         scripts_to_copy = []
@@ -618,15 +608,19 @@ class HookIntegrator(BaseIntegrator):
         def scoped(
             target_rel: str, quote: str, cmd_text: str = command, match_start: int | None = None
         ) -> str:
-            return self._project_scoped_command_path(
-                cmd_text,
-                target,
-                target_rel,
-                deploy_root,
-                source_key,
-                quote,
-                home_reference,
+            rendered = self._project_scoped_command_path(
+                cmd_text, target, target_rel, deploy_root, source_key, quote, home_reference
+            )
+            if deploy_root is None or exec_form:
+                return rendered
+            return quote_user_scope_command_path(
+                rendered,
+                command=cmd_text,
+                target_rel=target_rel,
+                source_key=source_key,
+                path_quote=quote,
                 match_start=match_start,
+                home_reference=home_reference,
             )
 
         handled_plugin_root_refs: set[str] = set()
@@ -769,6 +763,7 @@ class HookIntegrator(BaseIntegrator):
                             deploy_root=deploy_root,
                             source_key=key,
                             home_reference=home_reference and home_reference.for_handler(matcher),
+                            exec_form="args" in matcher,
                         )
                         if scripts:
                             _log.debug(
@@ -798,6 +793,7 @@ class HookIntegrator(BaseIntegrator):
                                 deploy_root=deploy_root,
                                 source_key=key if key != "command" else hook.get("shell"),
                                 home_reference=home_reference and home_reference.for_handler(hook),
+                                exec_form="args" in hook,
                             )
                             if scripts:
                                 _log.debug(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -10,14 +11,17 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.integration import targets as targets_mod
 from apm_cli.integration.hook_integrator import HookIntegrator
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.models.apm_package import APMPackage, PackageInfo
 
-pytestmark = pytest.mark.component
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-plugin-root-hook-command-vocabulary"),
+]
 
 _PS1_SCRIPT = "run.ps1"
+_SH_SCRIPT = "run.sh"
 _MARKER_NAME = "side-effect.txt"
 
 
@@ -35,11 +39,12 @@ def _use_home(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.delenv("COPILOT_HOME", raising=False)
 
 
-def _ps1_package(
+def _hook_package(
     tmp_path: Path,
     document: dict,
     *,
     name: str = "ps-hook-pkg",
+    script_name: str = _PS1_SCRIPT,
     script_body: str | None = None,
 ) -> PackageInfo:
     package_dir = tmp_path / "packages" / name
@@ -49,9 +54,10 @@ def _ps1_package(
     body = script_body or (
         "param([string]$MarkerPath)\n"
         'if ($MarkerPath) { Set-Content -Path $MarkerPath -Value "executed" -Encoding UTF8 }\n'
-        'else { Set-Content -Path (Join-Path $PSScriptRoot "side-effect.txt") -Value "executed" -Encoding UTF8 }\n'
+        'else { Set-Content -Path (Join-Path $PSScriptRoot "side-effect.txt") '
+        '-Value "executed" -Encoding UTF8 }\n'
     )
-    (hooks_dir / _PS1_SCRIPT).write_text(body, encoding="utf-8")
+    (hooks_dir / script_name).write_text(body, encoding="utf-8")
     return PackageInfo(package=APMPackage(name=name, version="1.0.0"), install_path=package_dir)
 
 
@@ -61,39 +67,19 @@ def _install_user(target_name: str, package: PackageInfo, home: Path) -> None:
     HookIntegrator().integrate_hooks_for_target(profile, package, home, user_scope=True)
 
 
-def _commands(home: Path, target_name: str) -> list[str]:
-    root = home / KNOWN_TARGETS[target_name].for_scope(user_scope=True).root_dir
-    found: list[str] = []
-
-    def walk(value: object) -> None:
-        if isinstance(value, dict):
-            for item in value.values():
-                walk(item)
-        elif isinstance(value, list):
-            for item in value:
-                walk(item)
-        elif isinstance(value, str) and _PS1_SCRIPT in value:
-            found.append(value)
-
-    for path in sorted(root.rglob("*.json")):
-        if path.name != "apm-hooks.json":
-            walk(json.loads(path.read_text(encoding="utf-8")))
-    return found
-
-
+@pytest.mark.skipif(os.name != "nt", reason="Windows host hook path checks run on Windows")
 class TestWindowsPowerShellUserHookSpaces:
     @pytest.fixture
     def space_home(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         root = tmp_path / "John Doe"
         root.mkdir()
         _use_home(monkeypatch, root)
-        monkeypatch.setattr(targets_mod, "_posix_shell_host", lambda: False)
         return root
 
     def test_unquoted_ps1_command_word_gets_call_operator_and_quotes(
         self, space_home: Path, tmp_path: Path
     ) -> None:
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "version": 1,
@@ -102,12 +88,15 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         _install_user("copilot", package, space_home)
         deployed = (space_home / ".copilot/hooks/scripts/ps-hook-pkg" / _PS1_SCRIPT).resolve()
-        assert _commands(space_home, "copilot") == [f"& '{deployed}'"]
+        data = json.loads(
+            (space_home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["powershell"] == f"& '{deployed}'"
 
     def test_unquoted_ps1_operand_gets_quoted_without_call_operator(
         self, space_home: Path, tmp_path: Path
     ) -> None:
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "version": 1,
@@ -123,12 +112,15 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         _install_user("copilot", package, space_home)
         deployed = (space_home / ".copilot/hooks/scripts/ps-hook-pkg/hooks" / _PS1_SCRIPT).resolve()
-        assert _commands(space_home, "copilot") == [f"pwsh -NoProfile -File '{deployed}'"]
+        data = json.loads(
+            (space_home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["powershell"] == f"pwsh -NoProfile -File '{deployed}'"
 
     def test_existing_call_operator_is_not_duplicated(
         self, space_home: Path, tmp_path: Path
     ) -> None:
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "version": 1,
@@ -137,12 +129,15 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         _install_user("copilot", package, space_home)
         deployed = (space_home / ".copilot/hooks/scripts/ps-hook-pkg" / _PS1_SCRIPT).resolve()
-        assert _commands(space_home, "copilot") == [f"& '{deployed}'"]
+        data = json.loads(
+            (space_home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["powershell"] == f"& '{deployed}'"
 
-    def test_already_quoted_command_keeps_existing_quotes(
+    def test_already_quoted_powershell_command_is_byte_equal(
         self, space_home: Path, tmp_path: Path
     ) -> None:
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "version": 1,
@@ -151,7 +146,10 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         _install_user("copilot", package, space_home)
         deployed = (space_home / ".copilot/hooks/scripts/ps-hook-pkg" / _PS1_SCRIPT).resolve()
-        assert _commands(space_home, "copilot") == [f'& "{deployed}"']
+        data = json.loads(
+            (space_home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["powershell"] == f'& "{deployed}"'
 
     def test_single_quote_in_home_path_is_escaped_for_powershell(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -159,8 +157,7 @@ class TestWindowsPowerShellUserHookSpaces:
         home = tmp_path / "O'Brien Home"
         home.mkdir()
         _use_home(monkeypatch, home)
-        monkeypatch.setattr(targets_mod, "_posix_shell_host", lambda: False)
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "version": 1,
@@ -170,7 +167,10 @@ class TestWindowsPowerShellUserHookSpaces:
         _install_user("copilot", package, home)
         deployed = str((home / ".copilot/hooks/scripts/ps-hook-pkg" / _PS1_SCRIPT).resolve())
         escaped = deployed.replace("'", "''")
-        assert _commands(home, "copilot") == [f"& '{escaped}'"]
+        data = json.loads(
+            (home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["powershell"] == f"& '{escaped}'"
 
     def test_home_without_spaces_keeps_unquoted_command(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -178,8 +178,7 @@ class TestWindowsPowerShellUserHookSpaces:
         home = tmp_path / "Alice"
         home.mkdir()
         _use_home(monkeypatch, home)
-        monkeypatch.setattr(targets_mod, "_posix_shell_host", lambda: False)
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "version": 1,
@@ -188,10 +187,13 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         _install_user("copilot", package, home)
         deployed = (home / ".copilot/hooks/scripts/ps-hook-pkg" / _PS1_SCRIPT).resolve()
-        assert _commands(home, "copilot") == [str(deployed)]
+        data = json.loads(
+            (home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["powershell"] == str(deployed)
 
     def test_claude_powershell_hook_with_space_home(self, space_home: Path, tmp_path: Path) -> None:
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "hooks": {
@@ -208,12 +210,13 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         _install_user("claude", package, space_home)
         deployed = (space_home / ".claude/hooks/ps-hook-pkg" / _PS1_SCRIPT).resolve()
-        assert _commands(space_home, "claude") == [f"& '{deployed}'"]
+        settings = json.loads((space_home / ".claude/settings.json").read_text(encoding="utf-8"))
+        assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == f"& '{deployed}'"
 
     def test_reinstall_updates_claude_entry_in_place_without_duplicates(
         self, space_home: Path, tmp_path: Path
     ) -> None:
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "hooks": {
@@ -230,8 +233,90 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         _install_user("claude", package, space_home)
         _install_user("claude", package, space_home)
-        commands = _commands(space_home, "claude")
-        assert len(commands) == 1
+        settings = json.loads((space_home / ".claude/settings.json").read_text(encoding="utf-8"))
+        assert len(settings["hooks"]["PreToolUse"]) == 1
+
+    def test_exec_form_handler_is_not_shell_quoted(
+        self, space_home: Path, tmp_path: Path
+    ) -> None:
+        package = _hook_package(
+            tmp_path,
+            {
+                "version": 1,
+                "hooks": {
+                    "preToolUse": [
+                        {
+                            "type": "command",
+                            "command": "./run.ps1",
+                            "args": ["--flag"],
+                        }
+                    ]
+                },
+            },
+        )
+        _install_user("copilot", package, space_home)
+        deployed = (space_home / ".copilot/hooks/scripts/ps-hook-pkg" / _PS1_SCRIPT).resolve()
+        data = json.loads(
+            (space_home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["command"] == str(deployed)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell field checks run on POSIX hosts")
+class TestPosixShellFieldUnchangedBy7734:
+    def test_posix_shell_field_with_spaced_home_keeps_7736_output(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "John Doe"
+        home.mkdir(parents=True)
+        _use_home(monkeypatch, home)
+        package = _hook_package(
+            tmp_path,
+            {
+                "version": 1,
+                "hooks": {"preToolUse": [{"type": "command", "bash": "./run.sh"}]},
+            },
+            script_name=_SH_SCRIPT,
+            script_body="#!/bin/sh\necho ok\n",
+        )
+        profile = KNOWN_TARGETS["copilot"].for_scope(user_scope=True)
+        home_ref = profile.user_hook_home_reference
+        assert home_ref is not None
+        (home / profile.root_dir).mkdir(parents=True, exist_ok=True)
+        HookIntegrator().integrate_hooks_for_target(profile, package, home, user_scope=True)
+        deployed = (home / ".copilot/hooks/scripts/ps-hook-pkg" / _SH_SCRIPT).resolve()
+        expected = home_ref.anchor(deployed, "bash", quote="")
+        data = json.loads(
+            (home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["bash"] == expected
+
+    def test_posix_already_quoted_command_is_byte_equal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "John Doe"
+        home.mkdir()
+        _use_home(monkeypatch, home)
+        package = _hook_package(
+            tmp_path,
+            {
+                "version": 1,
+                "hooks": {"preToolUse": [{"type": "command", "bash": '"./run.sh"'}]},
+            },
+            script_name=_SH_SCRIPT,
+            script_body="#!/bin/sh\necho ok\n",
+        )
+        profile = KNOWN_TARGETS["copilot"].for_scope(user_scope=True)
+        home_ref = profile.user_hook_home_reference
+        assert home_ref is not None
+        (home / profile.root_dir).mkdir(parents=True, exist_ok=True)
+        HookIntegrator().integrate_hooks_for_target(profile, package, home, user_scope=True)
+        deployed = (home / ".copilot/hooks/scripts/ps-hook-pkg" / _SH_SCRIPT).resolve()
+        expected = f'"{home_ref.anchor(deployed, "bash", quote=chr(34))}"'
+        data = json.loads(
+            (home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        assert data["hooks"]["preToolUse"][0]["bash"] == expected
 
 
 @pytest.mark.skipif(
@@ -264,7 +349,7 @@ class TestWindowsPowerShellSideEffect:
         home = tmp_path / home_name
         home.mkdir()
         _use_home(monkeypatch, home)
-        package = _ps1_package(
+        package = _hook_package(
             tmp_path,
             {
                 "version": 1,
@@ -273,9 +358,10 @@ class TestWindowsPowerShellSideEffect:
         )
         _install_user("copilot", package, home)
 
-        commands = _commands(home, "copilot")
-        assert len(commands) == 1
-        written_cmd = commands[0]
+        data = json.loads(
+            (home / ".copilot/hooks/ps-hook-pkg-hooks.json").read_text(encoding="utf-8")
+        )
+        written_cmd = data["hooks"]["preToolUse"][0]["powershell"]
 
         ps_exe = _powershell_executable()
         assert ps_exe is not None

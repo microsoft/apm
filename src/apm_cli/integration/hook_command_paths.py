@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Iterator
-from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from apm_cli.integration.targets import UserHookHomeReference
 
 PLUGIN_ROOT_NAMES = (
     "CLAUDE_PLUGIN_ROOT",
@@ -196,16 +199,28 @@ def _is_powershell_command(command: str, source_key: str | None, target_rel: str
 
 
 def _needs_user_scope_quoting(rendered: str, *, powershell: bool) -> bool:
-    """Return whether an unquoted user-scope path needs shell quoting."""
+    """Return whether an unquoted raw user-scope path needs shell quoting."""
     if any(char.isspace() for char in rendered):
         return True
-    if rendered.startswith("$HOME/"):
-        try:
-            home_str = str(Path.home().resolve())
-        except RuntimeError:
-            return False
-        return any(char.isspace() for char in home_str)
     return powershell and any(char in rendered for char in "()&;$`")
+
+
+def _is_raw_user_scope_path(
+    home_reference: UserHookHomeReference | None, source_key: str | None
+) -> bool:
+    """Return whether ``UserHookHomeReference.anchor`` left the path unescaped.
+
+    Matches the inverse of the POSIX branch in ``UserHookHomeReference.anchor``
+    so already-escaped POSIX shell words (#7736) are never re-quoted.
+    """
+    if home_reference is None:
+        return True
+    field = source_key or "command"
+    if field == "powershell":
+        return True
+    from apm_cli.integration.targets import _posix_shell_host
+
+    return not (_posix_shell_host() and field in home_reference.shell_selectors)
 
 
 def quote_user_scope_command_path(
@@ -216,20 +231,18 @@ def quote_user_scope_command_path(
     source_key: str | None,
     path_quote: str,
     match_start: int | None,
+    home_reference: UserHookHomeReference | None = None,
 ) -> str:
-    """Quote an unquoted user-scope hook path so spaces stay one shell word."""
-    if path_quote:
+    """Quote an unquoted raw user-scope hook path so spaces stay one shell word."""
+    if path_quote or not _is_raw_user_scope_path(home_reference, source_key):
         return rendered
     powershell = _is_powershell_command(command, source_key, target_rel)
     if not _needs_user_scope_quoting(rendered, powershell=powershell):
         return rendered
     if powershell:
         is_cmd_word, has_call_op = _is_command_word(command, match_start)
-        if rendered.startswith("$HOME/"):
-            quoted = f'"{rendered}"'
-        else:
-            escaped = rendered.replace("'", "''")
-            quoted = f"'{escaped}'"
+        escaped = rendered.replace("'", "''")
+        quoted = f"'{escaped}'"
         if is_cmd_word and not has_call_op:
             return f"& {quoted}"
         return quoted
