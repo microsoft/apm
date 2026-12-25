@@ -121,6 +121,9 @@ POLICY_VARIANTS = (
     "max-depth-1",
     "max-depth-2",
     "deny-marketplaces",
+    "deny-team-exact",
+    "deny-team-tree",
+    "deny-team-namespace",
 )
 DENIED_PACKAGE = "p-exec"
 # allow-list: only this package is allowed; ``**/`` also matches a bundle named after it.
@@ -228,6 +231,23 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "deny-p-skill-tree",
             **base,
             "dependencies": {"deny": ["**/p-skill", "**/p-skill/**"]},
+        },
+        # #7758: an exact repository coordinate and its tree, for the plain and
+        # split spellings of a three-part registry id (acme/team/skills).
+        "deny-team-exact": {
+            "name": "deny-team-exact",
+            **base,
+            "dependencies": {"deny": ["acme/team"]},
+        },
+        "deny-team-tree": {
+            "name": "deny-team-tree",
+            **base,
+            "dependencies": {"deny": ["acme/team/**"]},
+        },
+        "deny-team-namespace": {
+            "name": "deny-team-namespace",
+            **base,
+            "dependencies": {"deny": ["acme/team", "acme/team/**"]},
         },
         "scripts-deny": {"name": "scripts-deny", **base, "manifest": {"scripts": "deny"}},
         "unmanaged-deny": {

@@ -43,9 +43,15 @@ from ..models.manifest_io import InvalidManifestError
 from ..policy.outcome_routing import resolve_trust_policy
 from ..policy.schema import ApmPolicy
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
+from .approve_unlocked import (
+    expands_local,
+    is_known_package,
+    unlocked_packages_remedy,
+    unread_packages,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from ..install.local_bundle_pending import PendingBundle
     from ..models.dependency.reference import DependencyReference
@@ -313,6 +319,8 @@ def approve_cmd(
 
         allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)
 
+        if recommended or approve_all:
+            _refuse_unread_packages(manifest)
         if recommended:
             _approve_recommended(manifest, user_scope, allow, deny, logger=logger)
             return
@@ -328,6 +336,8 @@ def approve_cmd(
         bundles = _resolve_bundle_keys(manifest, bundle_keys)
         packages = _canonical_specs(manifest, packages) if packages else ()
         selected, missing = _select_packages(manifest, packages)
+        if selected:
+            _refuse_unread_packages(manifest)
         # Refuse a still-denied package before any approval path writes (#4923).
         declared = _replaced_names(manifest, deny)
         _refuse_still_denied(manifest, user_scope, deny, selected, logger=logger, declared=declared)
@@ -383,7 +393,7 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
     _reject_quoted_specs(packages, "deny", user_store=user_scope, global_scope=global_scope)
     manifest = _find_manifest(user_scope, global_scope)
     packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))
-    allow, deny = _load_store(manifest, user_scope)
+    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)
 
     declarations = _scan_installed_packages(manifest)
     installed = _installed_identities(manifest)
@@ -403,6 +413,8 @@ def deny_cmd(packages: tuple[str, ...], user_scope: bool, global_scope: bool) ->
             _report_not_found(declarations, pkg, manifest, verb="deny", user_store=user_scope)
         sys.exit(1)
 
+    if any(not _is_content_bound_key(pkg) for pkg in packages):
+        _refuse_unread_packages(manifest)
     changed = 0
     for pkg in packages:
         decl = _find_declaration(declarations, pkg)
@@ -729,7 +741,9 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
     effective = _effective_trust_context(manifest, logger=logger)
     ctx = replace(effective, gate_enabled=True)
     bundles = _pending_bundles(manifest, ctx)
-    if not pending and not bundles:
+    if unread := unread_packages(manifest, _unlocked_declaration):
+        _report_unread(manifest, unread, _rich_warning)
+    elif not pending and not bundles:
         _rich_success("All packages with executables are approved.")
         return
 
@@ -1170,6 +1184,19 @@ def _org_denied_bundles(manifest: Path, bundles: list, *, user_scope: bool) -> s
     return {k for k, layer in blocked.items() if layer not in (LAYER_PROJECT_DENY, LAYER_USER_DENY)}
 
 
+def _report_unread(manifest: Path, unread: list[str], report: Callable[[str], None]) -> None:
+    report(unlocked_packages_remedy(_install_command(manifest)))
+    for line in unread:
+        _rich_echo(f"  {line}", soft_wrap=True)
+
+
+def _refuse_unread_packages(manifest: Path) -> None:
+    """Exit 1 before any grant or deny while a folder needs the missing lockfile."""
+    if unread := unread_packages(manifest, _unlocked_declaration):
+        _report_unread(manifest, unread, _rich_error)
+        sys.exit(1)
+
+
 def _report_not_found(
     declarations, pkg: str, manifest: Path, *, verb: str = "approve", user_store: bool = False
 ) -> None:
@@ -1222,6 +1249,9 @@ def _report_not_found(
             f"binds its exact content. Run: {commands}",
             symbol="error",
         )
+        return
+    if unread_packages(manifest, _unlocked_declaration):
+        _rich_error(f"{pkg}: {unlocked_packages_remedy(_install_command(manifest))}")
         return
     review = approve_command("--pending", user_scope=user_scope)
     _rich_error(f"{_not_found_message(declarations, pkg, user_scope=user_scope)}. Review: {review}")
@@ -1907,6 +1937,42 @@ def _is_agent_plugin(package_dir: Path) -> bool:
     return detection is not None and detection.plugin is not None
 
 
+def _unlocked_declaration(pkg_dir: Path) -> ExecutableDeclaration:
+    """What *pkg_dir* declares, read without a lockfile row for it."""
+    from dataclasses import replace
+
+    from ..security.executables import scan_package_executables
+    from ..security.trust import native_declaration
+    from ..utils.yaml_io import load_yaml
+
+    pkg_yml = manifest_file(pkg_dir)
+    name = pkg_dir.name
+    version = ""
+    manifest_data = None
+    if pkg_yml.is_symlink():
+        manifest_data = {}
+    elif pkg_yml.is_file():
+        try:
+            manifest_data = load_yaml(pkg_yml)
+            if isinstance(manifest_data, dict):
+                name = manifest_data.get("name", name)
+                version = str(manifest_data.get("version", ""))
+        except Exception:
+            manifest_data = {}
+
+    decl = scan_package_executables(
+        pkg_dir,
+        name,
+        version,
+        manifest_data=manifest_data,
+        skill_hooks=True,
+    )
+    native = _is_native_plugin(None, pkg_dir)
+    if native:
+        decl = native_declaration(decl, pkg_dir, skill_hooks=True)
+    return replace(decl, install_path=str(pkg_dir), native_plugin=native)
+
+
 def scan_installed_executable_packages(manifest: Path) -> list:
     """Scan all installed packages under apm_modules/ for executables."""
     from dataclasses import replace
@@ -2005,43 +2071,14 @@ def scan_installed_executable_packages(manifest: Path) -> list:
                 continue
             # Recurse into _local/ (local path dependencies)
             if pkg_dir.name == "_local":
-                _scan_dir(pkg_dir)
+                if expands_local(pkg_dir):  # else unread_packages names it (5046359719)
+                    _scan_dir(pkg_dir)
                 continue
-            pkg_yml = manifest_file(pkg_dir)
-            name = pkg_dir.name
-            version = ""
-            manifest_data = None
-            if pkg_yml.is_symlink():
-                manifest_data = {}
-            elif pkg_yml.is_file():
-                try:
-                    from ..utils.yaml_io import load_yaml
-
-                    manifest_data = load_yaml(pkg_yml)
-                    if isinstance(manifest_data, dict):
-                        name = manifest_data.get("name", name)
-                        version = str(manifest_data.get("version", ""))
-                except Exception:
-                    manifest_data = {}
-
-            decl = scan_package_executables(
-                pkg_dir,
-                name,
-                version,
-                manifest_data=manifest_data,
-                skill_hooks=True,
-            )
-            native = _is_native_plugin(None, pkg_dir)
-            if native:
-                decl = native_declaration(decl, pkg_dir, skill_hooks=True)
+            if not is_known_package(pkg_dir, _unlocked_declaration):
+                continue  # unread_packages names what it holds
+            decl = _unlocked_declaration(pkg_dir)
             if decl.has_executables:
-                results.append(
-                    replace(
-                        decl,
-                        install_path=str(pkg_dir),
-                        native_plugin=native,
-                    )
-                )
+                results.append(decl)
 
     _scan_dir(apm_modules)
     return results

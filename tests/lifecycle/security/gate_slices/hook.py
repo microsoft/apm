@@ -42,6 +42,8 @@ _UNGOVERNED = {
 }
 
 _PATHS = {
+    # gate_paths/bundle_frozen.py: audit --ci and --frozen right after a bundle deny.
+    "bundle-frozen": (("local-deny",), {"project": (".github/hooks/p-pack-session.json",)}),
     "install": (_ALL, _PROJECT),
     "frozen": (_ALL, _PROJECT),
     "update": (_ALL, _PROJECT),
@@ -69,6 +71,8 @@ SLICE = GateSlice(
             smoke=f"G|{path}|{change}|hook" in _SMOKE,
             xfail=_XFAIL.get(f"G|{path}|{change}|hook"),
             ungoverned=_UNGOVERNED.get(f"G|{path}|{change}|hook", ""),
+            # p-pack's bundle has no MCP server, so no MCP check refuses first (#7721).
+            package="p-pack" if path == "bundle-frozen" else None,
         )
         for path, (changes, surface) in _PATHS.items()
         for change in changes

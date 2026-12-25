@@ -567,17 +567,25 @@ class TestEmitStalePATDiagnosticWithLogger:
 
 
 class TestNotifyAuthSource:
-    def test_empty_host_is_noop(self) -> None:
+    def test_empty_host_is_noop(self, capsys: pytest.CaptureFixture[str]) -> None:
         resolver = AuthResolver()
-        resolver.notify_auth_source("", None)
-        # No exception; host_key was empty so early return
+        # A real source, so only the empty host can keep the line from being written.
+        resolver.notify_auth_source("", MagicMock(source="env", auth_scheme=None))
+        assert capsys.readouterr().err == ""
+        assert resolver._verbose_auth_logged_hosts == set()
 
-    def test_source_none_is_noop(self) -> None:
+    def test_source_none_is_noop(self, capsys: pytest.CaptureFixture[str]) -> None:
         resolver = AuthResolver()
         ctx = MagicMock()
         ctx.source = "none"
         resolver.notify_auth_source("github.com", ctx)
-        # Does not write to stderr or logger
+        # Does not write to stderr (the fallback when no logger is wired)...
+        assert capsys.readouterr().err == ""
+        # ...or to a verbose logger, on another host so dedup does not hide it.
+        resolver.set_logger(MagicMock(verbose=True))
+        with patch("apm_cli.utils.console._rich_echo") as echo:
+            resolver.notify_auth_source("gitlab.com", ctx)
+        echo.assert_not_called()
 
     def test_dedup_same_host(self) -> None:
         resolver = AuthResolver()
