@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from apm_cli.security.audit_report import AuditReport
 from apm_cli.security.content_scanner import ScanFinding
 
 # ---------------------------------------------------------------------------
@@ -212,7 +213,7 @@ class TestRenderSummary:
         from apm_cli.commands.audit import _render_summary
 
         logger = MagicMock()
-        _render_summary({}, 5, logger)
+        _render_summary(AuditReport({}, 5, exit_code=0), logger)
         logger.success.assert_called_once()
 
     def test_critical_findings(self) -> None:
@@ -233,7 +234,7 @@ class TestRenderSummary:
             ]
         }
         logger = MagicMock()
-        _render_summary(findings, 1, logger)
+        _render_summary(AuditReport(findings, 1, exit_code=0), logger)
         logger.error.assert_called()
 
     def test_warning_only(self) -> None:
@@ -254,7 +255,7 @@ class TestRenderSummary:
             ]
         }
         logger = MagicMock()
-        _render_summary(findings, 1, logger)
+        _render_summary(AuditReport(findings, 1, exit_code=0), logger)
         logger.warning.assert_called()
 
     def test_info_only(self) -> None:
@@ -275,7 +276,7 @@ class TestRenderSummary:
             ]
         }
         logger = MagicMock()
-        _render_summary(findings, 1, logger)
+        _render_summary(AuditReport(findings, 1, exit_code=0), logger)
         logger.progress.assert_called()
 
     def test_mixed_critical_and_info(self) -> None:
@@ -306,7 +307,7 @@ class TestRenderSummary:
             ]
         }
         logger = MagicMock()
-        _render_summary(findings, 1, logger)
+        _render_summary(AuditReport(findings, 1, exit_code=0), logger)
         logger.error.assert_called()
 
 
