@@ -843,8 +843,12 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             # Own .apm/ outputs reconcile every run (`local`): a removed source is retired.
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
-        # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())})
+        # Local .apm/ outputs of this run are routed next (route_personal_local). A member
+        # this run kept on disk unwritten (its folder kept for an edit) is still shipped (#7911).
+        kept = getattr(ctx, "kept_deployed_values", None) or ()
+        retired = retire_personal(
+            root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())}, kept=kept
+        )
         name_kept_personal(ctx, retired)
         from apm_cli.core.receipt_orphans import release_team_replaced
 

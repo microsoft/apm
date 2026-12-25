@@ -17,7 +17,8 @@ all refuse, name the row and print one remedy; run verbatim, it records the row 
 all three pass (#7381). With the folder row missing and a file of the user's own
 in that folder, install keeps the folder as the user's and writes no row for it:
 all three pass and change nothing, as on v1.0.0. A plain install there keeps the
-skill's own lock-recorded files its package still ships, never stale (#7697). A local package dropped from apm.yml with its lock row kept
+skill's own lock-recorded files its package still ships, never stale (#7697); a
+second package shipping a skill of the same name never records them (#7990). A local package dropped from apm.yml with its lock row kept
 still passes ``--frozen`` and fails ``audit --ci``: a strict known failure (#7670).
 
 CELL: OP={install --frozen, audit --ci} SRC=git PRIM=skill SCOPE=project
@@ -781,3 +782,86 @@ def test_a_cowork_skill_with_some_lock_rows_missing_and_no_install_record_is_kep
     for name, data in shipped.items():
         assert (cowork / "s" / name).read_bytes() == data, name
     assert law_c.capture(roots) == settled, "a second install changed the user scope"
+
+
+def _skill_package(world, name: str, description: str, skill_name: str = "s") -> None:
+    """Local package *name* shipping skill *skill_name*: SKILL.md beside a ref.md."""
+    skill = world.project / f"pkgs/{name}/.apm/skills/{skill_name}"
+    skill.mkdir(parents=True)
+    body = f"---\nname: {skill_name}\ndescription: {description}\n---\nSee [ref](ref.md).\n"
+    (skill / "SKILL.md").write_text(body, encoding="ascii")
+    (skill / "ref.md").write_text("ref\n", encoding="ascii")
+    (world.project / f"pkgs/{name}/apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", "ascii")
+
+
+def _lock_rows(world) -> dict[str, list[str] | None]:
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    return {dep["repo_url"]: dep.get("deployed_files") for dep in lock["dependencies"]}
+
+
+# Each case: (lock rows of pa's skill dropped, pb listed before pa in apm.yml, the name
+# of pb's skill). A different name is the control: pb records its own skill only.
+_OVERLAP_CASES = {
+    "folder-and-ref-rows-pb-first": (("", "/ref.md"), True, "s"),
+    "folder-and-ref-rows-pa-first": (("", "/ref.md"), False, "s"),
+    "folder-row-pb-first": (("",), True, "s"),
+    "different-skill-name-pb-first": (("", "/ref.md"), True, "t"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_OVERLAP_CASES))
+def test_a_skipped_skill_never_takes_another_packages_files(lifecycle_world, case) -> None:
+    """#7990: pa's skill ``s`` is deployed; its folder row (and ref.md's) is missing and
+    the folder holds a file of the user's own, so it is kept. pb ships a skill also
+    named ``s``. ``apm install --no-frozen`` records none of pa's files under pb, in
+    either order: pa's own receipt recovers its rows, another package's receipt never
+    does. pa's files stay byte-equal, and ``apm uninstall pb`` leaves them in place.
+    Control: a pb skill of another name is pb's alone, and its uninstall removes it."""
+    world = lifecycle_world
+    dropped, pb_first, pb_skill = _OVERLAP_CASES[case]
+    use_policy(world, "allow")
+    _skill_package(world, "pa", "A")
+    _skill_package(world, "pb", "B", pb_skill)
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    installed = driver.run(world, ("install", "./pkgs/pa"))
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    folder = world.project / ".claude/skills/s"
+    files = [f".claude/skills/s/{name}" for name in ("SKILL.md", "ref.md")]
+    assert _lock_rows(world)["_local/pa"] == [".claude/skills/s", *files]
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    (pa,) = lock["dependencies"]
+    for suffix in dropped:
+        pa["deployed_files"].remove(f".claude/skills/s{suffix}")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    (folder / _NOTES).write_text("my notes\n", encoding="ascii")
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    declared = manifest["dependencies"]["apm"]
+    manifest["dependencies"]["apm"] = (
+        ["./pkgs/pb", *declared] if pb_first else [*declared, "./pkgs/pb"]
+    )
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    shipped = {p.name: p.read_bytes() for p in sorted(folder.iterdir())}
+
+    installed = driver.run(world, ("install", "--no-frozen"))
+
+    said = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, said
+    rows = _lock_rows(world)
+    own = f".claude/skills/{pb_skill}"
+    expected = [own, f"{own}/SKILL.md", f"{own}/ref.md"] if pb_skill != "s" else None
+    assert rows["_local/pb"] == expected, rows
+    assert rows["_local/pa"] == files, rows
+    assert {p.name: p.read_bytes() for p in sorted(folder.iterdir())} == shipped, said
+
+    removed = driver.run(world, ("uninstall", "./pkgs/pb"))
+
+    said = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, said
+    assert {p.name: p.read_bytes() for p in sorted(folder.iterdir())} == shipped, said
+    assert _lock_rows(world) == {"_local/pa": files}, said
+    if pb_skill != "s":
+        assert not (world.project / own).exists(), said

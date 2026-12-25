@@ -7617,6 +7617,42 @@ PACK_LOCK_EXPORTER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# #7918: a kept skill folder is trusted only through skill_adoption.trusted_output.
+SKILL_ADOPTION_TRUST_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_preflight.py",
+        old="and not trusted_output(",
+        new="and not tree_equals_install_output(",
+        intent="Preflight trusts a kept skill folder on equal bytes alone, without its baseline (#7697).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old="unchanged = may_adopt and trusted_output(",
+        new="unchanged = may_adopt and skill_output_trusted(",
+        intent="The skill copy path decides folder trust with its own helper (#7697).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_adoption.py",
+        old="digest = owned_baseline(member, targets)",
+        new="digest = session.baseline(member, targets)",
+        intent="A kept folder recovers a rowless member on any valid owner's receipt (#7990).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_adoption.py",
+        old="vouched = {path: own(path, targets) for",
+        new="vouched = {path: session.baseline(path, targets) for",
+        intent="The rowless adoption trusts any valid owner's receipt (#7990).",
+    ),
+)
+
 # Catalog prose with no 'apm' command in it, routed by an owned-prose needle.
 REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
@@ -7652,6 +7688,7 @@ _EDGE_MUTATIONS = (
     + POLICY_ORIGIN_EDGE_MUTATIONS
     + SSH_ORIGIN_SEND_EDGE_MUTATIONS
     + PACK_LOCK_EXPORTER_EDGE_MUTATIONS
+    + SKILL_ADOPTION_TRUST_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)

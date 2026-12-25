@@ -174,7 +174,11 @@ def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         diagnostics=diagnostics,
         targets=ctx.targets,
         prior=ctx.existing_lockfile,
-        deployed=[value for values in ctx.package_deployed_files.values() for value in values],
+        # A member kept on disk unwritten (its folder kept for an edit) is still claimed (#7911).
+        deployed=[
+            *(value for values in ctx.package_deployed_files.values() for value in values),
+            *(getattr(ctx, "kept_deployed_values", None) or ()),
+        ],
         withheld=cleanup_withheld(ctx),
     )
     if ctx.logger:
