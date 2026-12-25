@@ -1,6 +1,7 @@
 """A wildcard skill reset cannot add a second spelling of a declared package (#7688)."""
 
 import json
+import shlex
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +12,10 @@ from apm_cli.utils.yaml_io import dump_yaml_roundtrip
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-consumer-manifest-rewrite")]
 
 
+@pytest.mark.parametrize(
+    ("section", "dev"),
+    [("dependencies", False), ("devDependencies", False), ("dependencies", True)],
+)
 @pytest.mark.parametrize("requested", ["Acme/skills", "acme/Skills"])
 @pytest.mark.parametrize(
     "entry",
@@ -20,7 +25,9 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-consumer-manifes
         "acme/skills#1.0.0",
     ],
 )
-def test_reset_refuses_a_second_spelling_before_writing(tmp_path, monkeypatch, entry, requested):
+def test_reset_refuses_a_second_spelling_before_writing(
+    tmp_path, monkeypatch, entry, requested, section, dev
+):
     from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
 
     monkeypatch.setenv("GITHUB_HOST", "ghe.example.com")
@@ -37,7 +44,7 @@ def test_reset_refuses_a_second_spelling_before_writing(tmp_path, monkeypatch, e
                 "default": "internal",
                 "internal": {"url": "https://registry.example.test"},
             },
-            "dependencies": {"apm": [entry]},
+            section: {"apm": [entry]},
         },
         manifest,
     )
@@ -48,6 +55,7 @@ def test_reset_refuses_a_second_spelling_before_writing(tmp_path, monkeypatch, e
             packages, outcome = _validate_and_add_packages_to_apm_yml(
                 [f"{requested}#1.0.0"],
                 manifest_path=manifest,
+                dev=dev,
                 skill_subset=None,
                 skill_subset_from_cli=True,
             )
@@ -58,4 +66,34 @@ def test_reset_refuses_a_second_spelling_before_writing(tmp_path, monkeypatch, e
     assert not packages
     message = outcome.invalid[0][1]
     assert message.isascii()
-    assert message.endswith("apm install 'acme/skills#1.0.0' --skill \"*\"")
+    flags = "--dev " if dev else ""
+    assert f"apm install {flags}'acme/skills#1.0.0' --skill '*'" in message
+
+
+def test_retry_retains_ssh_coordinates(monkeypatch):
+    from apm_cli.install.package_resolution import apply_cli_skill_pin
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    monkeypatch.setenv("GITHUB_HOST", "ghe.example.com")
+    remote = "ssh://deployer@ghe.example.com:2222"
+    request = DependencyReference.parse(f"{remote}/Acme/skills#1.0.0")
+    with pytest.raises(ValueError) as exc:
+        apply_cli_skill_pin(
+            request,
+            None,
+            True,
+            [{"git": f"{remote}/acme/skills", "ref": "1.0.0"}],
+            {},
+            dependency_reference_cls=DependencyReference,
+            default_registry="internal",
+        )
+    command = str(exc.value).split('Run "', 1)[1].split('" to ', 1)[0]
+    retry = DependencyReference.parse(shlex.split(command)[2])
+    assert retry.repo_url == "acme/skills"
+    assert retry.reference == "1.0.0"
+    assert (retry.explicit_scheme, retry.ssh_user, retry.host, retry.port) == (
+        "ssh",
+        "deployer",
+        "ghe.example.com",
+        2222,
+    )
