@@ -58,12 +58,21 @@ def _package_skill_sources(package_info: Any, package_path: Any) -> dict[str, An
     """
     from pathlib import Path
 
-    from apm_cli.integration.skill_discovery import resolved_skill_paths, walks_bundle
+    from apm_cli.integration.skill_discovery import (
+        default_skill_folders,
+        discover_skills,
+        walks_bundle,
+    )
     from apm_cli.integration.skill_integrator import SkillIntegrator
 
     if walks_bundle(package_info):
-        # The set a plain install deploys, not the raw public-skills tuple.
-        return resolved_skill_paths(Path(package_path), None)
+        root = Path(package_path)
+        found = discover_skills(root)  # a full walk, never the set a lock narrowed to
+        # What a plain install deploys: the default folders when it has them, else every found skill.
+        chosen = default_skill_folders(root, found) or {
+            skill.folder_name: skill.subpath for skill in found.skills
+        }
+        return {folder: root / subpath for folder, subpath in chosen.items()}
     return SkillIntegrator.skill_source_paths(package_path, package_info.package_type, package_info)
 
 
