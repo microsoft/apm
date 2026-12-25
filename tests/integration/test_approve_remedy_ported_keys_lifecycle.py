@@ -20,7 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld, hooks_package
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -175,3 +176,51 @@ def test_a_port_less_required_entry_is_refused_cleanly_under_a_dependency_policy
     for command in sorted(set(printed)):
         ran = apm(*shlex.split(command)[1:])
         assert ran.returncode == 0, (command, ran.stdout + ran.stderr)
+
+
+@pytest.mark.parametrize("denied", [False, True], ids=["approvable", "dependency-denied"])
+def test_a_required_entry_in_another_case_prints_an_approve_that_pins_it(
+    tmp_path: Path, apm_binary_path: Path, denied: bool
+) -> None:
+    """Copilot 5055371353: org policy requires a GitHub package's executables under
+    another casing of its name; GitHub names are case-blind and the package has no port.
+    ``apm approve`` resolves that spelling to the installed package, so audit --ci judges
+    that package: it never gives a port cause, and every approve it prints runs as
+    printed and pins it. When the org dependency policy denies the package, approve
+    refuses it, so audit prints the denial and no approve. Red on ab095a1c: audit says
+    'name it with its port' and prints no approve."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world.publish("guard", hooks_package)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["test/guard"]},
+            "executables": {},
+        },
+        world.project / "apm.yml",
+    )
+    policy = world.isolated.work_root / "org-policy.yml"
+    rules = 'name: org\nversion: "1.0"\nenforcement: block\n'
+    rules += 'executables:\n  require:\n    - "Test/Guard"\n'
+    policy.write_text(rules, encoding="ascii")
+    world.env = {**world.env, "APM_POLICY_SOURCE": str(policy)}
+    world.apm("install")
+    if denied:  # the org starts denying the installed package
+        rules += 'dependencies:\n  deny:\n    - "github.com/test/guard"\n'
+        policy.write_text(rules, encoding="ascii")
+
+    audited = world.apm("audit", "--ci", "--no-fail-fast", expect=1)
+
+    said = " ".join((audited.stdout + audited.stderr).split())
+    assert "name it with its port" not in said and "Traceback" not in said, said
+    printed = sorted(set(re.findall(_APPROVE, said)))
+    assert bool(printed) is not denied, said
+    assert ("denied by org policy" in said) is denied, said
+    for command in printed:
+        world.apm(*shlex.split(command)[1:])
+    if not denied:
+        allow = load_yaml(world.project / "apm.yml")["executables"]["allow"]
+        assert list(allow) == ["test/guard"], allow  # the identity approve keys it by
+        assert allow["test/guard"]["hooks"] not in (True, None), allow  # pinned to content

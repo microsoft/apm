@@ -79,7 +79,38 @@ def _installed_declarations(manifest: Path, keys: list[str]) -> dict[str, Any]:
     """The installed declaration ``apm approve`` would scan for each of *keys*."""
     from apm_cli.commands.approve import scan_installed_executable_packages
 
-    return match_declarations(scan_installed_executable_packages(manifest), keys)
+    resolved = _approve_identities(manifest, keys)
+    found = match_declarations(scan_installed_executable_packages(manifest), resolved.values())
+    return {key: found[name] for key, name in resolved.items() if name in found}
+
+
+def _approve_identities(manifest: Path, keys: list[str]) -> dict[str, str]:
+    """Each of *keys* mapped to the store identity ``apm approve`` resolves it to, as its
+    ``_canonical_specs`` does: the dependency selector picks the lock row (a casing or URL
+    spelling of an installed package), ``canonical_approval_spec`` names its identity. A
+    key approve cannot resolve keeps its spelling (5055371353)."""
+    from apm_cli.commands.uninstall.engine import select_installed_lock_key
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.models.dependency.manifest_host import manifest_host_scope_for
+    from apm_cli.models.manifest_io import load_manifest
+
+    from .executables import canonical_approval_spec
+
+    resolved = {key: key for key in keys}
+    try:
+        lockfile = LockFile.read(get_lockfile_path(manifest.parent))
+        data = load_manifest(manifest) if manifest.is_file() else None
+    except (OSError, ValueError):
+        return resolved
+    with manifest_host_scope_for(data):
+        for key in keys:
+            try:
+                selection = select_installed_lock_key(key, data, lockfile)
+                selected = selection.key if selection is not None else None
+                resolved[key] = canonical_approval_spec(key, lockfile, selected_key=selected)
+            except ValueError:
+                continue
+    return resolved
 
 
 def find_declaration(declarations: Iterable[Any], pkg: str) -> Any:
@@ -117,7 +148,8 @@ def match_declarations(declarations: Iterable[Any], keys: Iterable[str]) -> dict
 
     A key that selects nothing is left out, unless it names an installed package
     without that package's port: approve refuses it, so it maps to an
-    :class:`_Unmatched` naming the ported keys (5045313896, 5054966324).
+    :class:`_Unmatched` naming the ported keys (5045313896, 5054966324). Only a port
+    tells them apart; any other spelling is resolved first (5055371353).
     """
     declarations = list(declarations)
     found: dict[str, Any] = {}
@@ -130,7 +162,9 @@ def match_declarations(declarations: Iterable[Any], keys: Iterable[str]) -> dict
                     d.package_key
                     for d in declarations
                     for name in (d.package_key, d.original_identity)
-                    if name and canonical_exec_identity(_strip_version(name)) == wanted
+                    if name
+                    and canonical_exec_identity(_strip_version(name)) == wanted
+                    and _port(name) != _port(key)
                 }
             )
             if ported:
@@ -140,6 +174,16 @@ def match_declarations(declarations: Iterable[Any], keys: Iterable[str]) -> dict
         if decl is not None:
             found[key] = decl
     return found
+
+
+def _port(name: str) -> int | None:
+    """The port *name* spells, ``None`` for none or a name that does not parse."""
+    from apm_cli.models.apm_package import DependencyReference
+
+    try:
+        return DependencyReference.parse(_strip_version(name)).port
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
