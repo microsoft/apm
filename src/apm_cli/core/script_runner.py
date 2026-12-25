@@ -25,6 +25,11 @@ def _folded(path: Path) -> PurePath:
     return PurePath(str(path).casefold())
 
 
+def _strip_prompt_flag(args: str) -> str:
+    """Remove only standalone ``-p`` flag tokens, leaving other flags and values intact."""
+    return re.sub(r"(?:^|\s)-p(?=\s|$)", "", args).strip()
+
+
 class ScriptRunner:
     """Executes APM scripts with auto-compilation of .prompt.md files."""
 
@@ -374,7 +379,7 @@ class ScriptRunner:
         # In the env-var path, non-codex runtimes strip -p flags (matches
         # original behaviour where copilot and llm shared an else branch).
         if env_prefix is not None and runtime_cmd != "codex":
-            args_before = args_before.replace("-p", "").strip()
+            args_before = _strip_prompt_flag(args_before)
 
         descriptor = get_runtime_descriptor(runtime_cmd)
         builder = (
@@ -435,7 +440,7 @@ class ScriptRunner:
         result = f"{prefix}copilot"
         if args_before:
             # Remove any existing -p flag since we handle it in execution
-            cleaned_args = args_before.replace("-p", "").strip()
+            cleaned_args = _strip_prompt_flag(args_before)
             if cleaned_args:
                 result += f" {cleaned_args}"
         if args_after:
@@ -485,7 +490,7 @@ class ScriptRunner:
         prefix = f"{env_prefix} " if env_prefix else ""
         result = f"{prefix}gemini"
         if args_before:
-            cleaned_args = re.sub(r"(^|\s)-p(?=\s|$)", "", args_before).strip()
+            cleaned_args = _strip_prompt_flag(args_before)
             if cleaned_args:
                 result += f" {cleaned_args}"
         if args_after:

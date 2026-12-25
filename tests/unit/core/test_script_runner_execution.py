@@ -339,7 +339,23 @@ class TestParseAndBuildRuntimeCommand:
             "my.prompt.md",
             env_prefix="KEY=val",
         )
-        assert "KEY=val" in result
+        assert result == "KEY=val llm"
+
+    def test_env_prefix_preserves_flags_and_values_containing_p(self) -> None:
+        copilot = self.runner._parse_and_build_runtime_command(
+            "copilot",
+            "copilot --model gpt-4-preview --add-dir my-project -p my.prompt.md",
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        llm = self.runner._parse_and_build_runtime_command(
+            "llm",
+            "llm -m gpt-4-preview -p my.prompt.md",
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        assert copilot == "DEBUG=1 copilot --model gpt-4-preview --add-dir my-project"
+        assert llm == "DEBUG=1 llm -m gpt-4-preview"
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +387,16 @@ class TestBuildCommands:
     def test_build_copilot_strips_p_flag(self) -> None:
         result = self.runner._build_copilot_command("-p", "")
         assert "-p" not in result
+
+    def test_build_copilot_preserves_flags_and_values_containing_p(self) -> None:
+        assert (
+            self.runner._build_copilot_command("--model gpt-4-preview --add-dir my-project", "")
+            == "copilot --model gpt-4-preview --add-dir my-project"
+        )
+        assert (
+            self.runner._build_copilot_command("--print -p --model gpt-4-preview", "")
+            == "copilot --print --model gpt-4-preview"
+        )
 
     def test_build_copilot_with_env_prefix(self) -> None:
         result = self.runner._build_copilot_command("", "", "ENV=v")
