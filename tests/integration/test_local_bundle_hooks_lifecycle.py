@@ -1263,15 +1263,28 @@ def test_uninstall_bundle_path_with_the_gate_off_never_guesses_an_alias(
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash", "Bash"]}
     before = tree_bytes(consumer)
 
+    # Both copies recorded this path as their source (#7261): refused as ambiguous.
     refused = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
-    assert "hookpkg, team-hooks recorded no content identity" in refused, refused
+    assert "matches 2 installed local bundles (hookpkg, team-hooks)" in refused, refused
     assert "Run 'apm uninstall <installed-name>'" in refused, refused
     assert tree_bytes(consumer) == before
+
+    # With no kept source (as an earlier install left it), the path is refused, not guessed.
+    sources = consumer / ".apm-local" / "local-bundle-sources.json"
+    kept = sources.read_bytes()
+    sources.unlink()
+    before = tree_bytes(consumer)
+    refused = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
+    assert "cannot be matched to local bundle 'hookpkg'" in refused, refused
+    assert "team-hooks" not in refused, refused
+    assert "Run 'apm uninstall hookpkg'" in refused, refused
+    assert tree_bytes(consumer) == before
+    sources.write_bytes(kept)
 
     # The printed remedy, by installed name, removes exactly that copy.
     world.apm(consumer, "uninstall", "team-hooks")
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
-    # A single default-named copy is still selected by its path.
+    # The remaining copy is selected by the path it was installed from.
     world.apm(consumer, "uninstall", str(bundle))
     assert _hook_entries(consumer) == {}
 

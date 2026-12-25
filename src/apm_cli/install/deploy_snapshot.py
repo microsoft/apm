@@ -566,9 +566,9 @@ def _validate_unit(
     """Check one manifest line against the store and the ledger, without applying it.
 
     A path under the deploy root (``base: root``) is restored only when the deployment ledger
-    vouches for it, a directory only when the ledger records exactly its files. APM's own metadata
-    under APM home (``base: apm_home``) is limited to deployment receipts, which have journal-only
-    integrity: confined to the receipts directory and restored only when they re-hash as journaled.
+    vouches for it, a directory only when the ledger records exactly its files. Receipts under APM
+    home (``base: apm_home``, confined to the receipts directory) and the root's kept-source file
+    (``_links.journal_vouched``) have journal-only integrity: restored if they re-hash as journaled.
     A shared config file the ledger never claims (hook settings, the hook sidecar, an MCP config) is
     restored when the config file records vouch for it (:func:`_shared_config_vouched`). Raise
     ``_Unproven`` otherwise.
@@ -595,7 +595,7 @@ def _validate_unit(
             raise _Unproven(rel, "the deployment ledger records a file the journal says was absent")
         return _Replay(rel, path, kind, None, {}, ancestors)
     copy, expected = _journaled_copy(line, store)
-    if not metadata and ledger is not None:  # None: integrity only, nothing restored
+    if not metadata and ledger is not None and not _links.journal_vouched(rel, kind):
         try:
             _check_vouched(rel, kind, expected, ledger)
         except _Unproven:

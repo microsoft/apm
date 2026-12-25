@@ -35,6 +35,7 @@ from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .local_bundle_paths import list_dry_run, refused_preview
+from .local_bundle_pending import BundleRecordStage, write_ahead
 from .phases.targets import deploy_with_selected_roots
 from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -43,8 +44,6 @@ from .transaction_journal import note_bundle_recorded
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
     from apm_cli.policy.models import LocalBundleSubjects
-
-    from .local_bundle_pending import BundleRecordStage
 
 
 def _warn_staged_instructions(logger, staged, targets, project_root, global_: bool) -> None:
@@ -246,8 +245,12 @@ def install_local_bundle(  # noqa: PLR0913
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
-            source=bundle_source(bundle_arg),
+            source=bundle_arg,
+            state_root=project_root,
+            logger=logger,
+            user_scope=global_,
         )
+        before_deploy = write_ahead(bundle_record, before_deploy, logger, user_scope=global_)
         bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
             bundle_lsp_deps,
@@ -464,8 +467,7 @@ def install_local_bundle(  # noqa: PLR0913
             if _kept_legacy:
                 _refuse_unproven_legacy(_kept_legacy, logger, user_scope=global_)
 
-        if bundle_record is not None:
-            bundle_record.commit()
+        _commit_bundle_record(bundle_record, logger, user_scope=global_)
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"
@@ -494,6 +496,17 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _commit_bundle_record(bundle_record, logger, *, user_scope: bool) -> None:
+    """Commit the bundle's record, if any; say once when its source could not be kept."""
+    if bundle_record is None:
+        return
+    bundle_record.commit()
+    if not bundle_record.source_kept:
+        from .local_bundle_pending import unkept_source_warning
+
+        logger.warning(unkept_source_warning(bundle_record.slug, user_scope=user_scope))
 
 
 def _refuse_bundle_owner_conflicts(bundle_info, mcp_deps, lsp_deps, user_scope: bool) -> None:
@@ -714,7 +727,10 @@ def _stage_bundle_executables(
     scope_dir: Path | None,
     create_config: bool,
     policy_subjects: LocalBundleSubjects,
-    source: str | None = None,
+    source: str,
+    state_root: Path,
+    logger,
+    user_scope: bool,
 ) -> BundleRecordStage | None:
     """Stage this install's exact-content key and executable types; not on dry runs.
 
@@ -722,25 +738,28 @@ def _stage_bundle_executables(
     ``apm approve <key>`` grants only a key an install recorded (#4437).
     The record is written only when the install commits (#4492).
     """
-    from .local_bundle_pending import BundleRecordStage
+    from .local_bundle_paths import declared_bundle_exec_types
+    from .local_bundle_pending import BundleRecordStage, BundleSource
 
     if scope_dir is None:
         return None
-    from .local_bundle_paths import declared_bundle_exec_types
-
     declared = declared_bundle_exec_types(bundle_info, *service_deps, create_config=create_config)
-    return BundleRecordStage(
+    stage = BundleRecordStage(
         scope_dir,
         slug,
         approval_key,
         tuple(declared) if approval_key else (),
         policy_subjects if approval_key else None,
-        source=source if approval_key else None,
+        BundleSource.of(source) if declared else None,
+        state_root,
     )
+    stage.refuse_replaced_source(logger, user_scope=user_scope)
+    return stage
 
 
 def bundle_source(bundle_arg: str) -> str:
-    """The resolved path a bundle argument names: install records it, deny matches it."""
+    """The resolved path a bundle argument names: install records it, deny and
+    uninstall match it (the one owner; see ``BundleSource.of``)."""
     import os
 
     return os.path.realpath(os.path.expanduser(bundle_arg))

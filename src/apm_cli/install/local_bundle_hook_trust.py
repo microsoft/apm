@@ -781,7 +781,7 @@ def retire_bundle_hooks(
     script that cannot be deleted, or a sidecar that cannot be rewritten, is named too; then the
     scripts and retained claims stay and no retirement is announced.
     """
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import LockFile, ensure_lockfile_writable, get_lockfile_path
     from apm_cli.install.local_bundle_hook_scripts import (
         held_scripts,
         note_kept_script,
@@ -816,6 +816,10 @@ def retire_bundle_hooks(
         for value, why in sorted(held.items()):
             note_kept_script(_relative_value(value, project_root), slug, logger, diagnostics, why)
         return BundleHookRetirement(True, held=tuple(sorted(held)))
+    if lockfile is not None:
+        # Before the first retirement write: a lockfile its rows cannot leave retires
+        # nothing, so no row outlives its file and the retry finds them all (#7277).
+        ensure_lockfile_writable(get_lockfile_path(lock_dir))
     failed = retire_merged_bundle_entries(project_root, targets, slug)
     if failed:
         return BundleHookRetirement(True, tuple(failed))

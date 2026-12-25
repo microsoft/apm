@@ -7653,6 +7653,30 @@ SKILL_ADOPTION_TRUST_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# 'apm uninstall <bundle>' and every printed name step select a local bundle by name
+# through the one bare-name rule (#7277); this edge extends the retirement guard and
+# allocates no competing one.
+LOCAL_BUNDLE_NAME_RULE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-local-bundle-hook-retirement",
+        rule_id="install-deployment-local-bundle-hook-retirement",
+        path="src/apm_cli/commands/uninstall/local_bundle.py",
+        old="    if name_selects(slug, installed):\n",
+        new="    if slug in installed:\n",
+        intent="A replaced-path refusal prints a name step from an inline name compare, "
+        "not the one bare-name rule.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-local-bundle-hook-retirement",
+        rule_id="install-deployment-local-bundle-hook-retirement",
+        path="src/apm_cli/commands/uninstall/local_bundle.py",
+        old="    step = f\"then run '{name_step(slugs, user_scope=user)}' again\"\n",
+        new="    step = f\"then run 'apm uninstall {' '.join(slugs)}' again\"\n",
+        intent="A retry step prints the bundle names inline, without the '--' name_step "
+        "owns for a slug that reads as an option.",
+    ),
+)
+
 # Catalog prose with no 'apm' command in it, routed by an owned-prose needle.
 REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
@@ -7689,6 +7713,7 @@ _EDGE_MUTATIONS = (
     + SSH_ORIGIN_SEND_EDGE_MUTATIONS
     + PACK_LOCK_EXPORTER_EDGE_MUTATIONS
     + SKILL_ADOPTION_TRUST_EDGE_MUTATIONS
+    + LOCAL_BUNDLE_NAME_RULE_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
