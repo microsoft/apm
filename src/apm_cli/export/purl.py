@@ -53,43 +53,83 @@ def _host_segment(repo_url: str) -> str:
     return ""
 
 
-def _purl_type_for(dep: LockedDependency) -> str | None:
-    """Resolve the forge purl type only for canonical public forge hosts.
-
-    ``host_type`` (e.g. ``gitlab``) may be set for self-hosted instances, so a
-    dedicated forge purl type is emitted only when any recorded host matches
-    the canonical public domain (``github.com``, ``gitlab.com``,
-    ``bitbucket.org``). Lockfiles record default-host GitHub deps as a
-    host-less ``owner/repo`` with ``host: github.com``.
-    """
-    url_host = _host_segment(dep.repo_url)
-    dep_host = (dep.host or "").strip().lower()
-    if url_host and dep_host and url_host != dep_host:
-        return None
-    recorded_host = url_host or dep_host
-    if recorded_host:
-        domain_type = _HOST_DOMAIN_TO_PURL.get(recorded_host)
-        if domain_type is None:
-            return None
-        explicit = _HOST_TYPE_TO_PURL.get((dep.host_type or "").lower())
-        if explicit and explicit != domain_type:
-            return None
-        return domain_type
-    return _HOST_TYPE_TO_PURL.get((dep.host_type or "").lower())
+def _split_host_and_port(raw_host: str) -> tuple[str, int | None]:
+    """Split ``host`` or ``host:port`` (handling bracketed IPv6 literals)."""
+    host = raw_host.strip().lower()
+    if not host:
+        return "", None
+    if host.startswith("["):
+        end = host.find("]")
+        if end != -1 and host[end + 1 :].startswith(":"):
+            port_text = host[end + 2 :]
+            if port_text.isdigit():
+                return host[: end + 1], int(port_text)
+        return host, None
+    hostname, sep, port_text = host.rpartition(":")
+    if sep and port_text.isdigit() and ":" not in hostname:
+        return hostname, int(port_text)
+    return host, None
 
 
-def _generic_git_path(dep: LockedDependency) -> str:
-    """Return encoded ``<host>/<namespace>/<repo>`` for non-public git forges."""
-    parts = [p for p in dep.repo_url.split("/") if p]
-    url_host = _host_segment(dep.repo_url)
-    if url_host:
-        parts[0] = url_host
-    elif dep.host:
-        host = dep.host.strip().lower()
-        if dep.port and ":" not in host:
-            host = f"{host}:{dep.port}"
-        parts.insert(0, host)
-    return "/".join(_encode_segment(p) for p in parts) if parts else _encode_segment(dep.repo_url)
+def _resolve_git_host(dep: LockedDependency) -> tuple[str, int | None, bool]:
+    """Return ``(hostname, port, has_conflict)`` from lockfile host fields."""
+    url_hostname, url_port = _split_host_and_port(_host_segment(dep.repo_url))
+    dep_hostname, dep_host_port = _split_host_and_port(dep.host or "")
+    if url_hostname and dep_hostname and url_hostname != dep_hostname:
+        return url_hostname, url_port if url_port is not None else dep.port, True
+    hostname = url_hostname or dep_hostname
+    recorded_port = dep_host_port if dep_host_port is not None else dep.port
+    if url_port is not None and recorded_port is not None and url_port != recorded_port:
+        return hostname, url_port, True
+    port = url_port if url_port is not None else recorded_port
+    return hostname, port, False
+
+
+def _format_host(hostname: str, port: int | None) -> str:
+    return f"{hostname}:{port}" if port is not None else hostname
+
+
+def _build_git_purl(dep: LockedDependency) -> str:
+    """Build a Package URL for a commit-pinned git dependency."""
+    subpath = _subpath(dep)
+    hostname, port, conflict = _resolve_git_host(dep)
+    explicit_type = _HOST_TYPE_TO_PURL.get((dep.host_type or "").lower())
+
+    if not hostname:
+        # Fail closed when neither repo_url nor host records a domain.
+        return (
+            f"pkg:generic/{_encode_segment(_basename(dep.repo_url))}@{dep.resolved_commit}{subpath}"
+        )
+
+    domain_type = _HOST_DOMAIN_TO_PURL.get(hostname)
+    if domain_type is not None and explicit_type not in (None, domain_type):
+        conflict = True
+    if not conflict and domain_type is not None:
+        if port is None:
+            return (
+                f"pkg:{domain_type}/{_encode_path(_owner_repo(dep.repo_url))}"
+                f"@{dep.resolved_commit}{subpath}"
+            )
+        if explicit_type is not None:
+            repo_url = quote(f"https://{_format_host(hostname, port)}", safe=":/[]")
+            return (
+                f"pkg:{explicit_type}/{_encode_path(_owner_repo(dep.repo_url))}"
+                f"@{dep.resolved_commit}?repository_url={repo_url}{subpath}"
+            )
+
+    if not conflict and domain_type is None and explicit_type is not None:
+        repo_url = quote(f"https://{_format_host(hostname, port)}", safe=":/[]")
+        return (
+            f"pkg:{explicit_type}/{_encode_path(_owner_repo(dep.repo_url))}"
+            f"@{dep.resolved_commit}?repository_url={repo_url}{subpath}"
+        )
+
+    name = _encode_segment(_basename(dep.repo_url))
+    owner_repo = _owner_repo(dep.repo_url)
+    vcs_host = quote(_format_host(hostname, port), safe=":.[]")
+    vcs_path = "/".join(_encode_segment(p) for p in owner_repo.split("/") if p)
+    vcs_url = f"git+https://{vcs_host}/{vcs_path}" if vcs_path else f"git+https://{vcs_host}"
+    return f"pkg:generic/{name}@{dep.resolved_commit}?vcs_url={vcs_url}{subpath}"
 
 
 def _owner_repo(repo_url: str) -> str:
@@ -165,16 +205,7 @@ def build_purl(dep: LockedDependency) -> str:
         return f"pkg:oci/{name}@{digest}" if digest else f"pkg:oci/{name}"
 
     if not _is_local(dep) and dep.resolved_commit:
-        purl_type = _purl_type_for(dep)
-        subpath = _subpath(dep)
-        if purl_type:
-            return (
-                f"pkg:{purl_type}/{_encode_path(_owner_repo(dep.repo_url))}"
-                f"@{dep.resolved_commit}{subpath}"
-            )
-        # Unknown or self-hosted forge: stay honest with a generic identity
-        # that keeps host and full namespace so distinct repos cannot collide.
-        return f"pkg:generic/{_generic_git_path(dep)}@{dep.resolved_commit}{subpath}"
+        return _build_git_purl(dep)
 
     # Local / primitive / hash-only identity.
     name = _encode_segment(_basename(dep.repo_url))
