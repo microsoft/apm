@@ -20,7 +20,7 @@ Notes for callers
   manager owns ``Live.stop()`` in the ``__exit__`` path and is the
   only safe place to tear the Live region down.
 * When ``should_animate()`` is False (CI, dumb terminal,
-  ``APM_PROGRESS=never``, ``--quiet``), every method on this class is
+  ``APM_PROGRESS=never``), every method on this class is
   a cheap no-op.  Callers do NOT need to gate their calls.
 * This module deliberately uses a single ASCII spinner
   (``spinner_name="line"`` => ``| / - \\``) and never emits emoji or
@@ -69,10 +69,6 @@ def should_animate() -> bool:
     3. ``APM_PROGRESS=auto`` (default) -- animate iff the console is
        an interactive TTY AND ``TERM`` is not ``""`` / ``"dumb"`` AND
        ``CI`` is not truthy.
-
-    The function intentionally does NOT consult ``--quiet`` itself;
-    the CLI front-end is responsible for setting ``APM_PROGRESS=quiet``
-    (or never instantiating ``InstallTui``) in that case.
     """
     mode = os.environ.get("APM_PROGRESS", "auto").strip().lower()
     if mode in ("never", "quiet", "off", "0", "false", "no"):
