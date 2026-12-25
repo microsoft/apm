@@ -9,7 +9,9 @@ tests that patch ``apm_cli.commands.install.DependencyReference`` and
 from __future__ import annotations
 
 import builtins
+import shlex
 from collections.abc import Callable, Iterable, Iterator
+from copy import copy
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -596,9 +598,35 @@ def apply_cli_skill_pin(
             current_deps, dep_ref, dependency_reference_cls, apm_yml_entries
         )
     if skill_subset_from_cli:
-        dep_ref.skill_subset = None
-        from apm_cli.install.skill_pin_identity import explicit_git_entry, reset_git_entry
+        from apm_cli.install.skill_pin_identity import (
+            explicit_git_entry,
+            reset_git_entry,
+            same_declared_package,
+        )
 
+        # A case-preserving host can miss a declared package by identity. Never
+        # append a second spelling when resetting its skill selection (#7688).
+        if (
+            default_registry
+            and dep_ref.reference
+            and get_existing_dep_ref_for_identity(
+                current_deps, identity, dependency_reference_cls=dependency_reference_cls
+            )
+            is None
+        ):
+            for declared in parsed_dependency_entries(current_deps, dependency_reference_cls):
+                if same_declared_package(declared, dep_ref):
+                    retry = copy(dep_ref)
+                    retry.repo_url = declared.repo_url
+                    command = scoped_command(
+                        f'apm install {shlex.quote(retry.to_display_reference())} --skill "*"'
+                    )
+                    raise ValueError(
+                        f"Cannot reset skills for '{dep_ref.repo_url}': "
+                        f"apm.yml declares '{declared.repo_url}'. Run: {command}"
+                    )
+
+        dep_ref.skill_subset = None
         explicit_git = (  # v1.0.0 without a default registry: the shorthand
             explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
             if default_registry
