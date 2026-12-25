@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,8 +19,11 @@ from apm_cli.install.local_bundle_hook_configs import (
     disabled_hooks_root,
     move_aside,
     moved_aside_notice,
+    set_aside_edited_scripts,
+    settle_edited_configs,
 )
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.path_security import PathTraversalError, SymlinkedDeployError
 
 pytestmark = [
     pytest.mark.unit,
@@ -195,3 +199,105 @@ def test_move_aside_keeps_same_path_from_two_windows_drives_distinct(tmp_path: P
     assert second.read_text(encoding="utf-8") == "from-d"
     assert not first_src.exists()
     assert not second_src.exists()
+
+
+def _install_aside_mkdir_fault(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
+    """Raise *exc* at the os.mkdir I/O boundary when creating aside.parent."""
+    real_mkdir = os.mkdir
+
+    def failing_mkdir(path, *args, **kwargs):
+        if ".github" in Path(path).parts and "disabled-hooks" in Path(path).parts:
+            raise exc
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", failing_mkdir)
+
+
+def test_settle_edited_configs_names_and_skips_path_traversal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PathTraversalError from move_aside is caught per row, named in warnings,
+    returned in unmoved, and leaves the edited config untouched (#7886)."""
+    config = _config(tmp_path, '{"edited": true}\n')
+    original = config.read_bytes()
+    _install_aside_mkdir_fault(monkeypatch, PathTraversalError("escapes disabled-hooks"))
+    warnings: list[str] = []
+    logger = SimpleNamespace(warning=warnings.append)
+
+    retirable, retained, unmoved = settle_edited_configs(
+        tmp_path,
+        [KNOWN_TARGETS["copilot"]],
+        SimpleNamespace(hook_files={_VALUE}),
+        [_VALUE],
+        {_VALUE: "sha256:0000"},
+        tmp_path,
+        "b",
+        revoked=True,
+        reason="approval no longer granted",
+        report=(None, logger, False),
+    )
+
+    assert retirable == ()
+    assert retained == set()
+    assert unmoved == {_VALUE}
+    assert any(
+        f"Cannot move hook config {_VALUE} aside:" in line and "escapes disabled-hooks" in line
+        for line in warnings
+    ), warnings
+    assert config.read_bytes() == original
+
+
+def test_set_aside_edited_scripts_names_and_skips_path_traversal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PathTraversalError from move_aside is caught per script, named in warnings,
+    returned in failed, and leaves the edited script untouched (#7886)."""
+    script_rel = ".github/hooks/scripts/b/x.sh"
+    script = tmp_path / script_rel
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\necho edited\n", encoding="utf-8")
+    original = script.read_bytes()
+    _install_aside_mkdir_fault(monkeypatch, PathTraversalError("escapes disabled-hooks"))
+    warnings: list[str] = []
+    logger = SimpleNamespace(warning=warnings.append)
+
+    failed = set_aside_edited_scripts(
+        tmp_path,
+        [script_rel],
+        {script_rel: "sha256:0000"},
+        [KNOWN_TARGETS["copilot"]],
+        tmp_path,
+        ("b", "approval no longer granted", None, logger, False),
+    )
+
+    assert failed == {script_rel}
+    assert any(
+        f"Cannot move hook script {script_rel} aside:" in line and "escapes disabled-hooks" in line
+        for line in warnings
+    ), warnings
+    assert script.read_bytes() == original
+
+
+def test_set_aside_edited_scripts_still_propagates_symlinked_deploy_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SymlinkedDeployError (a PathTraversalError subclass) must still propagate
+    from set_aside_edited_scripts rather than being swallowed (#7886)."""
+    script_rel = ".github/hooks/scripts/b/x.sh"
+    script = tmp_path / script_rel
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\necho edited\n", encoding="utf-8")
+    _install_aside_mkdir_fault(monkeypatch, SymlinkedDeployError(".apm/disabled-hooks", tmp_path))
+    warnings: list[str] = []
+    logger = SimpleNamespace(warning=warnings.append)
+
+    with pytest.raises(SymlinkedDeployError):
+        set_aside_edited_scripts(
+            tmp_path,
+            [script_rel],
+            {script_rel: "sha256:0000"},
+            [KNOWN_TARGETS["copilot"]],
+            tmp_path,
+            ("b", "approval no longer granted", None, logger, False),
+        )
+    assert warnings == []
