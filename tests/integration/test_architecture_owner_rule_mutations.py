@@ -4346,6 +4346,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Plain install after an apm.yml ref change loses the locked-source baseline.",
     ),
     MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_preflight.py",
+        old="and not trusted_output(",
+        new="and not tree_equals_install_output(",
+        intent="Preflight trusts a kept skill folder on equal bytes alone, without its baseline (#7697).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old="unchanged = may_adopt and trusted_output(",
+        new="unchanged = may_adopt and skill_output_trusted(",
+        intent="The skill copy path decides folder trust with its own helper (#7697).",
+    ),
+    MutationCase(
         guard_id="install-deployment-skill-adoption-trusted-receipt",
         rule_id="install-deployment-skill-adoption-trusted-receipt",
         path="src/apm_cli/integration/skill_adoption.py",
