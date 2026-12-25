@@ -53,6 +53,8 @@ _CASES = [
     (f"owner/repo#release{_TOKEN_SHAPED}", _TOKEN_SHAPED),  # right after a letter
     (f"owner/repo#v2{_TOKEN_SHAPED}", _TOKEN_SHAPED),  # right after a digit
     ("https://user:FAKE0/x@github.com/owner/repo", "FAKE0/x"),  # a slash in the password
+    ("https://user:FAKE0 /x@github.com/owner/repo", "FAKE0 /x"),  # a space, then a slash
+    ("git:FAKE0/x@github.com:owner/repo", "FAKE0/x"),  # a slash, scheme-less
 ]
 # Userinfo without a password, long or token-shaped user: printed and recorded as typed.
 _AS_TYPED = [
@@ -60,6 +62,7 @@ _AS_TYPED = [
     "ssh://git@corp.ghe.com:2222/owner/repo",
     "https://user@github.com/owner/repo",
     "git@github.com:owner/repo",
+    "./pkgs/a@b/c",  # an ordinary path holding an "@"
 ]
 # Literal steps for the shell that runs them: cmd.exe double-quotes a word holding <, > or
 # @; a POSIX shell single-quotes <your-package> and leaves a URL-safe word bare.
@@ -115,6 +118,8 @@ def _said(logger: MagicMock) -> str:
         "token-after-a-letter",
         "token-after-a-digit",
         "slash-in-password",
+        "spaced-slash-in-password",
+        "slash-in-scheme-less-password",
     ],
 )
 def test_the_record_and_its_advice_never_hold_the_credential(
@@ -209,7 +214,9 @@ def test_no_file_apm_home_keeps_for_a_crashed_install_holds_the_credential(
     assert _SECRET.encode() not in _home_bytes()
 
 
-@pytest.mark.parametrize("word", _AS_TYPED, ids=["ssh-git", "ssh-port", "https-user", "scp-git"])
+@pytest.mark.parametrize(
+    "word", _AS_TYPED, ids=["ssh-git", "ssh-port", "https-user", "scp-git", "path-with-at"]
+)
 def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, word: str) -> None:
     journal = _killed_add(workspace, [word])
 

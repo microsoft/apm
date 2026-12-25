@@ -1439,6 +1439,9 @@ def placeholder_refusal(packages: Any) -> str | None:
 
 # An scp-style ``user@host:path`` (no scheme): its user is judged like URL userinfo.
 _SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
+# A scheme-less ``user:password@host`` whose password holds a "/" or whitespace, which
+# the scheme-less parse stops at; a "//" after the colon is a scheme (5054533178).
+_SCHEMELESS_PASSWORD_RE = re.compile(r"^[^@/:\s]+:(?!//).+@[^@/:\s]+(?:[:/]|$)")
 
 
 # A token shape inside a package word: SECRET_RE's shapes with nothing required before
@@ -1467,8 +1470,11 @@ def holds_credential(word: str) -> bool:
     if is_hostile_encoding(word):
         return True
     for form in _decodings(word):
-        if _hidden_userinfo(form) is not None:
-            return True  # a "/", "?" or "#" in the userinfo ends the parser's authority
+        # A "/", "?" or "#" in the userinfo ends the parser's authority, also after a space.
+        if _hidden_userinfo(re.sub(r"\s", "%20", form)) is not None:
+            return True
+        if _SCHEMELESS_PASSWORD_RE.match(form) and not _LOCAL_PATH_RE.match(form):
+            return True
         users = [schemeless_userinfo(form)]  # a later "://" never hides it
         users += [m.group(1) for m in [_SCP_USER_RE.match(form)] if m]
         if any(user.partition(":")[2] for user in users):
