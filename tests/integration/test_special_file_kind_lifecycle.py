@@ -9,9 +9,12 @@ PROMISE: the refusal never repeats the packages and options the user gave, whose
 hold secrets; on a first install, running that same command again installs the package.
 PROMISE: when links in the package lead to the special file, the refusal names a link and
 the file it leads to, and the printed step (replace that file) ends at rc 0.
+PROMISE: where the install is frozen (CI with a lock, or --frozen) the one printed step is to
+restore the locked content and run the same command again, and it ends at rc 0.
 CELL: OP=install PRIM=skill PLACE={deployed SKILL.md, deployed skill folder, package source}
       FTYPE={fifo,socket} SCOPE={project,user} TGT=claude POLICY=enforcement=block
       LINK={none, read before the file, read after it, chain of two} (package source)
+      MODE={resolving, frozen by CI, --frozen} (package source)
 """
 
 from __future__ import annotations
@@ -249,6 +252,77 @@ def test_a_link_to_a_special_file_in_a_package_source_names_both_and_converges(
     assert rerun.returncode == 0, _said(rerun)
     for name in ("m-file", *links):
         assert (installed.base / _SKILL / name).read_text(encoding="utf-8") == "real\n"
+
+
+@pytest.mark.parametrize(
+    ("case", "kind", "scope"),
+    [
+        ("locked", "fifo", "project"),
+        ("locked", "socket", "project"),
+        ("locked", "fifo", "user"),
+        ("linked", "fifo", "project"),
+        ("added", "fifo", "project"),
+        ("flag", "fifo", "project"),
+    ],
+    ids=["ci", "ci-socket", "ci-user", "ci-linked", "ci-added", "flag"],
+)
+def test_a_special_file_refused_by_a_frozen_install_says_to_restore_the_locked_content(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    kind: str,
+    scope: str,
+) -> None:
+    """Moved aside or replaced, a locked file leaves content the frozen check refuses again."""
+    installed = _installed(tmp_path, apm_binary_path, scope)
+    source = installed.package / ".apm/skills/s"
+    special = source / ("added.txt" if case == "added" else "data.txt")
+    if case == "linked":
+        (source / "a-link").symlink_to("data.txt")
+        assert installed.install().returncode == 0
+    locked = special.read_bytes() if special.exists() else None
+    if locked is None:
+        write(special, "placeholder")
+    _plant(special, kind, monkeypatch)
+    command = installed.command
+    if case == "flag":
+        command = (*command, "--frozen")
+    else:
+        installed.world.env["CI"] = "1"
+    before = installed.state()
+
+    refused = installed.world.apm(*command, cwd=installed.base, expect=None)
+
+    said = _said(refused)
+    printed = shlex.join(("apm", *installed.command))
+    shown = installed.shown(special)
+    if case == "linked":
+        shown = f"{installed.shown(source / 'a-link')} -> {shown}"
+    assert refused.returncode == 1, said
+    assert (
+        f"Refusing to install: {shown} is not a regular file (it is a {_KINDS[kind]}), "
+        "so it was not read."
+    ) in said, said
+    assert (
+        "Restore the locked local content, then run the same "
+        f"'{printed}' command again to finish the install."
+    ) in said, said
+    # One remedy: neither the resolving install's step nor a flag that records other content.
+    assert "aside" not in said and "Replace " not in said, said
+    assert "to accept" not in said and said.count("command again") == 1, said
+    assert "Errno" not in said and "Traceback" not in said and said.isascii(), said
+    assert installed.state() == before
+
+    special.unlink()  # the printed remedy: the package holds its locked content again
+    if locked is not None:
+        special.write_bytes(locked)
+    rerun = installed.world.apm(*command, cwd=installed.base, expect=None)
+    assert rerun.returncode == 0, _said(rerun)
+    deployed = installed.base / _SKILL
+    assert (deployed / "data.txt").read_bytes() == b"data\n"
+    assert (deployed / "a-link").exists() == (case == "linked")
+    assert not (deployed / "added.txt").exists()
 
 
 def _skill_package(root: Path, name: str) -> None:

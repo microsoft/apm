@@ -129,6 +129,18 @@ def special_file_message(path: Path, *, package: Path | None = None) -> str | No
     In a *package* source whose links lead to *path*, the refusal names one of them too and
     the remedy replaces the file: moved aside, it would leave each link dangling.
     """
+    found = _special_file(path, package)
+    if found is None:
+        return None
+    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR, LINKED_FILE_NOT_REGULAR
+
+    refusal, linked = found
+    remedy = LINKED_FILE_NOT_REGULAR.bind(path=linked) if linked else DEPLOYED_PATH_NOT_REGULAR
+    return f"{refusal} {remedy.same_command_sentence()}"
+
+
+def _special_file(path: Path, package: Path | None) -> tuple[str, str | None] | None:
+    """The refusal alone, and *path* as shown when a link in *package* leads to it."""
     try:
         mode = os.stat(path).st_mode
     except (OSError, ValueError):
@@ -137,18 +149,15 @@ def special_file_message(path: Path, *, package: Path | None = None) -> str | No
         return None
     kind = next((name for test, name in _SPECIAL_KINDS if test(mode)), "a special file")
     from apm_cli.compilation.output_writer import special_file_refusal
-    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR, LINKED_FILE_NOT_REGULAR
 
     from .diagnostics import printable_ascii_text
 
     shown = printable_ascii_text(_shown_to_user(Path(os.path.abspath(path))))
-    remedy = DEPLOYED_PATH_NOT_REGULAR
     link = _first_link_to(path, package) if package is not None else None
-    if link is not None:
-        remedy = LINKED_FILE_NOT_REGULAR.bind(path=shown)
-        shown = f"{printable_ascii_text(_shown_to_user(Path(os.path.abspath(link))))} -> {shown}"
-    refusal = special_file_refusal(shown, "install", f"it is {kind}")
-    return f"{refusal} {remedy.same_command_sentence()}"
+    if link is None:
+        return special_file_refusal(shown, "install", f"it is {kind}"), None
+    chain = f"{printable_ascii_text(_shown_to_user(Path(os.path.abspath(link))))} -> {shown}"
+    return special_file_refusal(chain, "install", f"it is {kind}"), shown
 
 
 def _first_link_to(path: Path, package: Path) -> Path | None:
@@ -186,7 +195,8 @@ def refuse_special_file(
     if message is not None:
         from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
 
-        raise CompiledOutputSpecialFileError(message)
+        found = _special_file(path, package)
+        raise CompiledOutputSpecialFileError(message, refusal=found[0] if found else None)
 
 
 def obstructed_path_message(path: Path, root: Path, *, blocker: str) -> str:

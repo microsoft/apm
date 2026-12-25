@@ -242,6 +242,14 @@ FROZEN_LOCAL_CONTENT_CHANGED = _entry(
     "apm install --no-frozen",
     "accept and record the local content change",
 )
+# A frozen install meets a special file in a local package's source: moved aside or
+# replaced, it leaves content the same frozen check refuses again (#7554).
+FROZEN_LOCAL_SPECIAL_FILE = _entry(
+    "frozen-local-special-file",
+    "apm install",
+    "finish the install",
+    before="restore the locked local content",
+)
 FROZEN_TARGET_DROPPED = _entry(
     "frozen-target-dropped",
     "apm install --no-frozen",

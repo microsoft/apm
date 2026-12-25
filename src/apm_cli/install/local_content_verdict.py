@@ -109,16 +109,21 @@ def local_content_reasons(
     lockfile: LockFile,
     manifest_deps: list[DependencyReference],
     modules_dir: Path | None = None,
+    *,
+    special_files: list[str] | None = None,
 ) -> list[str]:
     """Name selected local dependencies whose content differs from the lock.
 
     The one local-content verdict that ``install --frozen`` and the ``apm
     audit --ci`` replay apply (#4447). *modules_dir* is the installed image
     (``install --root DIR`` keeps sources in $PWD and the image under DIR).
+    A caller that prints its own remedy for a special file passes *special_files*: it
+    collects each dependency refused for one, whose reason then carries no remedy (#7554).
     """
     from collections import deque
     from dataclasses import replace
 
+    from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
     from apm_cli.deps.apm_resolver import APMDependencyResolver
     from apm_cli.deps.local_identity import locked_spelling, transitive_local_identity
     from apm_cli.deps.local_identity import root_local_dirs as collect_root_local_dirs
@@ -243,7 +248,38 @@ def local_content_reasons(
                         locked_spelling(child, lockfile.dependencies, root, directory=anchored)
                     )
         except (LocalResolutionError, OSError, ValueError) as exc:
+            detail = str(exc)
+            if special_files is not None and isinstance(exc, CompiledOutputSpecialFileError):
+                special_files.append(key)
+                detail = exc.refusal
             reasons.append(
-                f"  - local dependency {declared.local_path!r} cannot be verified: {exc}"
+                f"  - local dependency {declared.local_path!r} cannot be verified: {detail}"
             )
+    return reasons
+
+
+def frozen_local_reasons(
+    apm_package: APMPackage,
+    lockfile: LockFile,
+    manifest_deps: list[DependencyReference],
+    modules_dir: Path,
+) -> list[str]:
+    """``install --frozen``'s :func:`local_content_reasons`; a special file is refused here.
+
+    ``--no-frozen`` stops on a special file too, and moving a locked file aside changes the
+    content, so with one present only restoring the locked content converges (#7554).
+    """
+    special_files: list[str] = []
+    reasons = local_content_reasons(
+        apm_package, lockfile, manifest_deps, modules_dir, special_files=special_files
+    )
+    if special_files:
+        from apm_cli.core.remediation import FROZEN_LOCAL_SPECIAL_FILE
+        from apm_cli.install.errors import FrozenInstallError
+
+        raise FrozenInstallError(
+            "--frozen: local dependency content does not match apm.lock.yaml.",
+            reasons=reasons,
+            tip=FROZEN_LOCAL_SPECIAL_FILE.same_command_sentence(),
+        )
     return reasons

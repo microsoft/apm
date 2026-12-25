@@ -7490,3 +7490,53 @@ journeys:
     - O6
     - O8a
     - O9
+  - n: 5
+    cmd: git add .
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: a named pipe replaces the package's source SKILL.md; CI=true apm install (refused)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 7
+    cmd: git checkout -- team-pkg/.apm/skills/team-review/SKILL.md
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: CI=true apm install (step 6's printed remedy); CI=true apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O8a
+    - O9

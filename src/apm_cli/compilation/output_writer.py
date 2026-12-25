@@ -66,7 +66,14 @@ class CompiledOutputLinkError(OSError):
 
 
 class CompiledOutputSpecialFileError(OSError):
-    """Raised before any read when a compiled output path is not a regular file (#5187)."""
+    """Raised before any read when a compiled output path is not a regular file (#5187).
+
+    *refusal* is the message without its remedy, for a caller that prints its own (#7554).
+    """
+
+    def __init__(self, message: str, *, refusal: str | None = None) -> None:
+        super().__init__(message)
+        self.refusal = message if refusal is None else refusal
 
 
 def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:

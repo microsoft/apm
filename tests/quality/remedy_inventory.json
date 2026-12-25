@@ -4038,6 +4038,16 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/install/local_content_verdict.py::frozen_local_reasons | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "frozen-local-special-file"
+      ],
+      "step": "J39:8",
+      "outcome": "the frozen install finishes with the skill file deployed, and apm audit --ci exits 0"
+    },
+    {
       "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm export-patch",
       "command": "apm export-patch",
       "placeholders": [],
