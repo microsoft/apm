@@ -389,18 +389,18 @@ def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
 @pytest.mark.parametrize(
     ("path", "line", "announced"),
     [
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Cursor MCP config", True),
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Claude Code MCP config", False),
-        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from Cursor MCP config", False),
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from .cursor/mcp.json", True),
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from .claude/mcp.json", False),
+        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from .cursor/mcp.json", False),
         (".cursor/mcp.json", "[+] wrote .cursor/mcp.json", True),
     ],
-    ids=["harness-label", "other-harness-label", "not-an-mcp-config", "path"],
+    ids=["config-path", "other-config-path", "not-an-mcp-config", "path"],
 )
-def test_o6_reads_the_harness_mcp_label_only_for_that_harness_config(
+def test_o6_reads_the_mcp_config_path_only_for_that_config(
     path: str, line: str, announced: bool
 ) -> None:
-    """QL triage (J09 step 9): "<Harness> MCP config" is the product's uniform MCP
-    label, so it announces that harness's MCP config file and nothing else."""
+    """#6986: cleanup messages name the config file changed, so that path
+    announces that harness's MCP config file and nothing else."""
     from tests.lifecycle.journeys.test_journeys import _announced
 
     assert _announced(path, line) is announced

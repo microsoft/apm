@@ -16,7 +16,12 @@ from ..constants import DEFAULT_SKIP_DIRS
 from ..utils import perf_stats
 from ..utils.diagnostics import printable_ascii_text
 from ..utils.exclude import should_exclude, validate_exclude_patterns
-from ..utils.path_security import ensure_path_within, has_symlink_component
+from ..utils.path_security import (
+    ensure_path_within,
+    filesystem_containment,
+    has_symlink_component,
+    resolve_for_containment,
+)
 from ..utils.paths import portable_relpath, relative_to
 from .models import PrimitiveCollection
 from .parser import parse_primitive_file, parse_skill_file
@@ -423,7 +428,17 @@ def unread_instructions(package: Path) -> dict[str, int]:
     Lists these folders only and opens no file. A link (a symbolic link or a Windows
     junction) is neither followed nor counted, wherever it points.
     """
+    return _unread_instruction_folders(package)[0]
+
+
+def _unread_instruction_folders(package: Path) -> tuple[dict[str, int], list[str]]:
+    """:func:`unread_instructions`, and the folders it could not read (5047455946).
+
+    A folder that can be listed but not searched raises from a stat; it is named, its
+    files are not counted, and the command goes on.
+    """
     unread: dict[str, int] = {}
+    unreadable: list[str] = []
     for base, patterns in (
         (".apm", DEPENDENCY_PRIMITIVE_PATTERNS),
         (".github", DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS),
@@ -439,21 +454,50 @@ def unread_instructions(package: Path) -> dict[str, int]:
             from ..compilation.inventory import CompileInventory
 
             inventory = CompileInventory.collect(folder, skip_links=True)
+            count = _count_unread(package, folder, inventory, read, unreadable)
         except (OSError, ValueError) as exc:  # a notice never fails the command
             logger.debug("Not listing %s: %s", folder, exc)
+            if isinstance(exc, OSError):
+                unreadable.append(_unreadable_folder(package, folder, exc))
             continue
-        count = sum(
-            1
-            for path in inventory.files_within(inventory.root)
-            if fnmatch.fnmatch(path.name, "*.instructions.md")
-            and not path.is_symlink()
-            and not _matches_any_pattern(
-                f"instructions/{relative_to(path, inventory.root).as_posix()}", read
-            )
-        )
         if count:
             unread[f"{base}/instructions"] = count
-    return unread
+    return unread, unreadable
+
+
+def _count_unread(
+    package: Path,
+    folder: Path,
+    inventory: CompileInventory,
+    read: list[str],
+    unreadable: list[str],
+) -> int:
+    """Nested instruction files under *folder* a flat read skips. A file it cannot stat
+    adds its folder to *unreadable* once; the readable files still count (5048093488)."""
+    count = 0
+    for path in inventory.files_within(inventory.root):
+        if not fnmatch.fnmatch(path.name, "*.instructions.md"):
+            continue
+        try:
+            if path.is_symlink():
+                continue
+        except OSError as exc:
+            if (named := _unreadable_folder(package, folder, exc)) not in unreadable:
+                unreadable.append(named)
+            continue
+        rel = relative_to(path, inventory.root).as_posix()
+        count += not _matches_any_pattern(f"instructions/{rel}", read)
+    return count
+
+
+def _unreadable_folder(package: Path, folder: Path, exc: OSError) -> str:
+    """The folder *exc* could not read, below *package*, as a printed path."""
+    named = Path(exc.filename) if isinstance(exc.filename, str) else folder
+    if named != folder and not named.is_relative_to(folder):
+        named = folder
+    if named.suffix == ".md":  # a file it could not stat: name the folder that holds it
+        named = named.parent
+    return relative_to(named, package).as_posix()
 
 
 def unread_instruction_notice(package: Path, name: str) -> str | None:
@@ -462,14 +506,19 @@ def unread_instruction_notice(package: Path, name: str) -> str | None:
     Project scope only: ``apm compile -g`` reads a package's sub-folders
     (``compilation/user_root_context.py``), so the line would be untrue there.
     """
-    unread = unread_instructions(package)
-    if not unread:
-        return None
-    return (
-        f"{printable_ascii_text(name)}: {sum(unread.values())} instruction file(s) in "
-        f"sub-folders of {' and '.join(unread)} were skipped; "
-        "dependency instructions are read from a flat layout"
-    )
+    unread, unreadable = _unread_instruction_folders(package)
+    shown = printable_ascii_text(name)
+    parts = []
+    if unread:
+        parts.append(
+            f"{shown}: {sum(unread.values())} instruction file(s) in "
+            f"sub-folders of {' and '.join(unread)} were skipped; "
+            "dependency instructions are read from a flat layout"
+        )
+    if unreadable:
+        folders = " and ".join(f"{shown}/{printable_ascii_text(f)}" for f in unreadable)
+        parts.append(f"could not read {folders}; its files were not counted")
+    return "; ".join(parts) or None
 
 
 class UnreadNotices:
@@ -605,7 +654,8 @@ def _scan_patterns(
     collection: PrimitiveCollection,
     source: str,
     inventory: CompileInventory | None = None,
-) -> None:
+    package_root: Path | None = None,
+) -> bool:
     """Walk *base_dir* once, match files against all patterns, parse and collect.
 
     Replaces the previous per-pattern ``glob.glob`` loop with a single
@@ -618,7 +668,8 @@ def _scan_patterns(
         source: Source identifier for discovered primitives.
     """
     if not base_dir.exists():
-        return
+        return False
+    shown_root = base_dir.name  # the package's own spelling, before any link resolves
     try:
         base_dir = base_dir.resolve()
     except OSError:
@@ -628,6 +679,7 @@ def _scan_patterns(
     all_patterns: list[str] = []
     for _primitive_type, type_patterns in patterns.items():
         all_patterns.extend(type_patterns)
+    instruction_patterns = patterns.get("instruction", [])
 
     if inventory is None:
         from ..compilation.inventory import CompileInventory
@@ -639,12 +691,86 @@ def _scan_patterns(
         rel_path = relative_to(file_path, base_dir).as_posix()
         if not _matches_any_pattern(rel_path, all_patterns):
             continue
+        if package_root is not None and _links_outside(file_path, package_root):
+            # Only a skipped instruction is named (#7535); any other link stays skipped.
+            if _matches_any_pattern(rel_path, instruction_patterns):
+                collection.outside_package_links.append((source, f"{shown_root}/{rel_path}"))
+            continue
         if not file_path.is_symlink() and file_path.is_file() and _is_readable(file_path):
             try:
                 primitive = parse_primitive_file(file_path, source=source)
                 collection.add_primitive(primitive)
             except Exception as e:
                 print(f"Warning: Failed to parse dependency primitive {file_path}: {e}")
+    return bool(files)  # whether the scan listed any file (#7535 root links)
+
+
+def _links_outside(file_path: Path, package_root: Path) -> bool:
+    """Whether *file_path* is a link whose target lies outside *package_root*.
+
+    Resolves the link's path only; the target is never opened. Containment is
+    path_security's filesystem-aware verdict; an undecidable one counts as outside.
+    """
+    try:
+        if not file_path.is_symlink():
+            return False
+        target = resolve_for_containment(file_path)
+    except (OSError, RuntimeError):  # unsearchable parent or looping link: left as main
+        return False
+    return filesystem_containment(target, resolve_for_containment(package_root)) is not True
+
+
+def _name_outside_roots(
+    base_dir: Path,
+    patterns: dict[str, list[str]],
+    package_root: Path,
+    collection: PrimitiveCollection,
+    read: bool,
+    source: str,
+) -> None:
+    """Record each instruction root of *base_dir* that is a link out of the package.
+
+    A root is ``base_dir`` itself, named only when its scan listed nothing (*read*
+    False: a root linking elsewhere in the project compiles as before), or the
+    first directory of an instruction pattern (``instructions``), which discovery
+    never enters as a link. Other primitive roots stay unnamed (#7535 names
+    skipped instructions only).
+    """
+    if not read and _links_outside(base_dir, package_root):
+        collection.outside_package_links.append((source, base_dir.name))
+        return
+    roots = sorted({pattern.split("/", 1)[0] for pattern in patterns.get("instruction", [])})
+    for root in roots:
+        if _links_outside(base_dir / root, package_root):
+            collection.outside_package_links.append((source, f"{base_dir.name}/{root}"))
+
+
+def outside_package_link_warnings(primitives: PrimitiveCollection) -> list[str]:
+    """One printable warning per package instruction skipped as a link out of its package.
+
+    Deduplicated on the raw (source, path) pair; both fields are shown with
+    control and non-ASCII characters replaced, so a file name cannot forge lines.
+    """
+    pairs = dict.fromkeys(getattr(primitives, "outside_package_links", ()))
+    return [
+        f"Skipped {printable_ascii_text(path)} from "
+        f"{printable_ascii_text(source.removeprefix('dependency:'))}: it is a link that "
+        "resolves outside the package, so it was not compiled"
+        for source, path in pairs
+    ]
+
+
+def report_outside_links(primitives: PrimitiveCollection, logger, warnings: list[str]) -> None:
+    """Name each package instruction skipped as a link out of its package (#7535).
+
+    Logged when a *logger* is attached; otherwise added to *warnings*, which the
+    initial ``apm compile --watch`` run (no logger) reports from the result.
+    """
+    for message in outside_package_link_warnings(primitives):
+        if logger:
+            logger.warning(message)
+        else:
+            warnings.append(message)
 
 
 def scan_directory_with_source(
@@ -662,27 +788,33 @@ def scan_directory_with_source(
     """
     # Scan .apm directory within the dependency
     apm_dir = directory / ".apm"
-    if apm_dir.exists():
-        _scan_patterns(
-            apm_dir,
-            DEPENDENCY_PRIMITIVE_PATTERNS,
-            collection,
-            source,
-            inventory=inventory,
-        )
+    apm_read = apm_dir.exists() and _scan_patterns(
+        apm_dir,
+        DEPENDENCY_PRIMITIVE_PATTERNS,
+        collection,
+        source,
+        inventory=inventory,
+        package_root=directory,
+    )
+    _name_outside_roots(
+        apm_dir, DEPENDENCY_PRIMITIVE_PATTERNS, directory, collection, apm_read, source
+    )
 
     # Also scan .github directory — some packages store primitives there instead of (or
     # in addition to) .apm/.  Without this, dependency instructions in .github/instructions/
     # are silently skipped in the normal compile path (issue #631).
     github_dir = directory / ".github"
-    if github_dir.exists():
-        _scan_patterns(
-            github_dir,
-            DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS,
-            collection,
-            source,
-            inventory=inventory,
-        )
+    github_read = github_dir.exists() and _scan_patterns(
+        github_dir,
+        DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS,
+        collection,
+        source,
+        inventory=inventory,
+        package_root=directory,
+    )
+    _name_outside_roots(
+        github_dir, DEPENDENCY_GITHUB_PRIMITIVE_PATTERNS, directory, collection, github_read, source
+    )
 
     # Check for SKILL.md in the dependency root
     _discover_skill_in_directory(

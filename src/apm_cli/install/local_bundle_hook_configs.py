@@ -126,12 +126,15 @@ def move_aside(
     (#5174): a linked ``.apm`` or component raises ``SymlinkedDeployError`` and
     nothing moves. A rename keeps the move atomic; a cross-device move copies
     and then unlinks. Each move gets its own stamp directory, created
-    exclusively, so an earlier move is never overwritten.
+    exclusively, so an earlier move is never overwritten. A *value* outside the
+    deploy root is absolute: it keeps its path below that directory.
     """
     from apm_cli.install.deployed_paths import refuse_symlinked_deploy
     from apm_cli.integration import write_seam
+    from apm_cli.utils.path_security import ensure_path_within
 
     rel = _relative(value, project_root).lstrip("/")
+    rel = rel[len(Path(rel).anchor) :]  # joining a drive (C:/) would replace the folder (#7838)
     user = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
     root = disabled_hooks_root(project_root, lock_dir, user)
     # Project scope checks every component below the project (.apm included);
@@ -141,6 +144,7 @@ def move_aside(
     refuse_symlinked_deploy(root / stamp, base)
     folder = _exclusive_dir(root, stamp)
     aside = folder / f"{rel}{DISABLED_SUFFIX}"
+    ensure_path_within(aside, folder)
     write_seam.mkdir(aside.parent, parents=True, exist_ok=True)
     refuse_symlinked_deploy(aside, base)
     try:

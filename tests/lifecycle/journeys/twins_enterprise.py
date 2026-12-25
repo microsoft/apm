@@ -58,6 +58,10 @@ RELEASE_METADATA_URL = f"https://{MIRROR_HOST}/generic/apm-releases/latest.json"
 # repository is published at version 1.0.0 as a flat archive of its v1.0.0 tag.
 REGISTRY_URL = f"https://{MIRROR_HOST}/registry/corp-main"
 REGISTRY_VERSION = "1.0.0"
+# A longer id is its own package, never a sub-path of the shorter one (#7758).
+REGISTRY_LONGER_IDS: Mapping[str, str] = {
+    "lifecycle/e-ado-skill/skills/e-ado-skill": "lifecycle/e-gitlab-skill"
+}
 _PUBLISHED_AT = "2026-01-01T00:00:00Z"
 
 
@@ -119,7 +123,8 @@ def _registry_response(services, path: str) -> ScriptedResponse:
     if len(parts) < 5 or parts[:2] != ["v1", "packages"] or parts[4] != "versions":
         return missing
     owner, repo = unquote(parts[2]), unquote(parts[3])
-    repository = services._repositories.get(f"{owner}/{repo}")
+    package = f"{owner}/{repo}"
+    repository = services._repositories.get(REGISTRY_LONGER_IDS.get(package, package))
     if repository is None:
         return missing
     content = _archive(repository, "refs/tags/v1.0.0", "")
@@ -128,7 +133,7 @@ def _registry_response(services, path: str) -> ScriptedResponse:
     if len(parts) == 5:
         digest = "sha256:" + hashlib.sha256(content).hexdigest()
         version = {"version": REGISTRY_VERSION, "digest": digest, "published_at": _PUBLISHED_AT}
-        return _json(200, {"package": f"{owner}/{repo}", "versions": [version]})
+        return _json(200, {"package": package, "versions": [version]})
     if parts[5:] == [REGISTRY_VERSION, "download"]:
         return ScriptedResponse(200, {"Content-Type": "application/zip"}, content)
     return missing

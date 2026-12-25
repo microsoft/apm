@@ -3659,6 +3659,37 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 7
+    cmd: rm apm.lock.yaml; apm approve --pending
+    argv:
+    - - apm
+      - approve
+      - --pending
+    kind: apm
+    exit: 0
+    key_lines:
+    - apm.lock.yaml is missing
+    forbidden_lines:
+    - All packages with executables are approved
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O5
+    - O3
+  - n: 8
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O6
+    - O8a
 - id: E03
   persona: enterprise
   title: Proxy-only and air-gapped
@@ -4003,6 +4034,36 @@ journeys:
     oracles:
     - O5
     - O8a
+  - n: 6
+    cmd: declare an id with a path whose longer id the registry also serves; apm experimental enable registries; apm install (warns)
+    argv:
+    - - apm
+      - experimental
+      - enable
+      - registries
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 7
+    cmd: declare the longer id as step 6 printed; apm install (installs the other package)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
 - id: E07
   persona: enterprise
   title: Consent covers deploy

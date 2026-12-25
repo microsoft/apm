@@ -3067,6 +3067,7 @@ def _materialized(dev) -> set[str]:
     return {Path(value).relative_to(root).as_posix() for value in data["destinations"].values()}
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("tracking", ["known", "unknown"])
 def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says(
     tmp_path: Path, tracking: str
@@ -4022,9 +4023,10 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
 ) -> None:
     # #6907 Copilot service_integration:104 (QL FOLD): team kiro, only a root MCP server
     # (a services-only install), and a hand-written file in the MCP write's governed
-    # directory. `--target claude --runtime claude` lands the MCP write on kiro like
-    # `--target claude` alone, so `unmanaged_files: deny` judges that landing the same
-    # way: the install refuses and kiro's MCP config is never written.
+    # directory. #7278: an explicit list is exact for MCP, so `--target claude` (with or
+    # without `--runtime claude`) writes no MCP config: nothing lands on kiro, the deny
+    # has nothing to refuse, and one [i] line names claude. Team control: a plain install
+    # lands the MCP write on kiro, so `unmanaged_files: deny` refuses it as before.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(
@@ -4052,8 +4054,14 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
     result = bob.apm("install", *flags)
 
     args = _args(bob, result)
-    assert result.returncode == 1, args
-    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert result.returncode == 0, args
+    assert "unmanaged_files" not in result.stdout + result.stderr, args
+    assert "run 'apm targets add claude'" in result.stdout, args
+    assert (mcp.read_bytes() if mcp.exists() else None) == before, args
+    team = bob.apm("install")
+    args = _args(bob, team)
+    assert team.returncode == 1, args
+    assert "unmanaged_files" in team.stdout + team.stderr, args
     assert (mcp.read_bytes() if mcp.exists() else None) == before, args
 
 
@@ -6173,6 +6181,7 @@ def _deployment_records_name(dev, rel: str) -> bool:
     return False
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later(
     tmp_path: Path,
 ) -> None:
@@ -6437,6 +6446,7 @@ def _tracked(dev, rel: str) -> bool:
     return dev.git("ls-files", "--error-unmatch", rel, check=False).returncode == 0
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("deleter", _DELETERS)
 @pytest.mark.parametrize("edited", [True, False], ids=["edited-same-bytes", "unedited-same-bytes"])
 def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
@@ -6555,6 +6565,7 @@ def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path:
     assert _tracked(bob, rel), args
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("deleter", _DELETERS)
 def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -> None:
     """J29 negative control per deleter: a team record's committed leftover the team
@@ -6568,6 +6579,7 @@ def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -
     assert _tracked(bob, skill), args
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 def test_install_retires_an_unedited_team_leftover_and_an_untracked_personal_copy(
     tmp_path: Path,
 ) -> None:
@@ -6619,6 +6631,7 @@ _TEAM_RETIREMENTS = {
 }
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("retirement", sorted(_TEAM_RETIREMENTS))
 def test_the_lock_wins_a_dual_claimed_tracked_render_a_team_retirement_drops(
     tmp_path: Path, retirement: str

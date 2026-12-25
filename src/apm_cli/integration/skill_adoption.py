@@ -101,12 +101,12 @@ def render_skill_markdown(
 
 
 def keeps_earlier_link_spelling(integrator, source: Path, destination: Path, member: str) -> bool:
-    """Whether a frozen user-scope install keeps *member* as an earlier link spelling
+    """Whether a frozen install keeps *member* as an earlier link spelling
     wrote it (#7410): renders it only then, and the proof writes nothing."""
     from apm_cli.core.scope import link_paths_cache
-    from apm_cli.install.retired_renders import frozen_user_scope, keeps_link_spelling
+    from apm_cli.install.retired_renders import frozen_scope_active, keeps_link_spelling
 
-    if not frozen_user_scope() or getattr(integrator, "link_resolver", None) is None:
+    if not frozen_scope_active() or getattr(integrator, "link_resolver", None) is None:
         return False
     target, origin = destination / member, source / member
     try:  # an admitted member; the proof itself checks the deployed file
@@ -230,6 +230,7 @@ def adoptable_skill_members(
     resolve_links: ResolveLinks,
     trusted: Callable[[Path], str | None] | None = None,
     earlier_spellings: bool = False,
+    locked: Callable[[Path], str | None] | None = None,
 ) -> frozenset[Path]:
     """Return destination members when the tree equals this install's output, else empty.
 
@@ -260,7 +261,7 @@ def adoptable_skill_members(
             deployed = target.read_bytes()
             rendered = _expected_bytes(resolve_links, member, target, source)
             if deployed != rendered and not (
-                earlier_spellings and _earlier_spelling(rendered, deployed, target)
+                earlier_spellings and _earlier_spelling(rendered, deployed, target, locked)
             ):
                 return frozenset()
     except (OSError, UnicodeError):
@@ -268,13 +269,22 @@ def adoptable_skill_members(
     return frozenset(expected)
 
 
-def _earlier_spelling(rendered: bytes, deployed: bytes, target: Path) -> bool:
-    """*deployed* is *rendered* with an earlier link spelling (#7410)."""
+def _earlier_spelling(
+    rendered: bytes,
+    deployed: bytes,
+    target: Path,
+    locked: Callable[[Path], str | None] | None,
+) -> bool:
+    """*deployed* is *rendered* with an earlier link spelling (#7410); *locked* gives the
+    lock's hash for *target*, which a parenthesised earlier render must hold (#7928)."""
     from apm_cli.install.retired_renders import trusts_earlier_spelling
 
     if target.suffix != ".md":
         return False
-    return trusts_earlier_spelling(rendered.decode("utf-8"), deployed, target)
+    recorded = locked(target) if locked is not None else None
+    return trusts_earlier_spelling(
+        rendered.decode("utf-8"), deployed, target, locked=[recorded] if recorded else []
+    )
 
 
 def tree_equals_install_output(
@@ -359,6 +369,7 @@ def adoption_baselines(
     owned: Callable[[Path], bool],
     trusted: Callable[[Path], str | None] | None = None,
     earlier_spellings: bool = False,
+    locked: Callable[[Path], str | None] | None = None,
 ) -> dict[Path, str]:
     """Map adoptable members to verified on-disk hashes when every member is claimed.
 
@@ -374,6 +385,7 @@ def adoption_baselines(
         resolve_links=resolve_links,
         trusted=trusted,
         earlier_spellings=earlier_spellings,
+        locked=locked,
     )
     if not all(owned(path) for path in members):
         return {}
@@ -689,12 +701,20 @@ def _render_baselines(
 ) -> dict[Path, str]:
     """Whole-tree adoption against the current render, then the locked source's."""
     session = integrator._materialization_session
+    lock_hashes: list[Mapping[str, str]] = []
+
+    def locked(path: Path) -> str | None:
+        if not lock_hashes:  # read once, only when a member differs from the render
+            lock_hashes.append(_scope_lock_hashes(integrator, session))
+        return lock_hashes[0].get(integrator._skill_path_entry(path, session.root))
+
     compare = partial(
         adoption_baselines,
         walk_source=integrator.walk_source_tree,
         owned=owned,
         trusted=trusted,
         earlier_spellings=integrator.install_user_scope(),
+        locked=locked,
     )
     adopted = compare(source, destination, ignore=ignore, resolve_links=integrator.resolve_links)
     legacy = integrator.legacy_resolve_links()
@@ -886,6 +906,24 @@ def report_stale_kept_copies(
                 remedy,
             )
         )
+
+
+def _scope_lock_hashes(integrator: Any, session: Any) -> Mapping[str, str]:
+    """The lock's recorded hash of each file the session's scope deployed, read once per
+    command through the integrator's snapshot; empty when the lock cannot be read."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.scope import get_apm_dir
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+
+    root = get_apm_dir(session.scope)
+    snapshots = integrator._hash_snapshots if integrator._hash_snapshots is not None else {}
+    if root not in snapshots:
+        try:
+            lockfile = LockFile.read(get_lockfile_path(root))
+        except (OSError, ValueError):
+            return {}
+        snapshots[root] = DeploymentLedgerCodec.deployed_file_hashes(lockfile) if lockfile else {}
+    return snapshots[root]
 
 
 def _holds_edits(project_root: Path, values: list[str], recorded: Mapping[str, str]) -> bool:

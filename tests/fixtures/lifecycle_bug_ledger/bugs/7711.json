@@ -1,0 +1,37 @@
+{
+  "issue": 7711,
+  "pr": 7736,
+  "fixed_in": "Unreleased",
+  "summary": "On macOS and Linux, apm install -g wrote each user-scope hook command as $HOME/<relative> or the bare absolute path (targets.UserHookHomeReference.anchor, targets.py:156-171 at 0bed940a and 9e2e36cb). When HOME, CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME held a space, the hook shell split the path into two words and exited 127, so a SessionStart or PreToolUse guard never ran on Claude Code, Copilot CLI, Cursor, Codex, Gemini CLI or Kiro. The same owner now spells each POSIX shell field as one shell word: shell characters are backslash-escaped and $HOME is written \"$HOME\" only when the home path needs it, so plain paths keep their bytes. Cursor and Codex carry the capability with reference None (no home anchoring). Earlier spellings are re-rendered from the package source (hook_script_operands.EarlierHomeSpelling, read by hook_ownership._leaf_render: only the paths APM wrote change spelling, an author literal keeps its bytes), so an install over 1.0.0 or 1.0.1 replaces each entry in place, including a tool root with a space inside home; a script an edited entry still runs stays deployed (hook_merge_keeps.kept_script_claims reads each command as the shell does, targets.posix_shell_words, splitting a shell operator glued to the path into its own word through hook_script_operands.shell_words).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_user_hook_under_a_spaced_folder_runs_its_script[claude-spaced-home]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_user_hook_under_a_spaced_folder_runs_its_script[codex-moved-spaced]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_user_hook_under_a_spaced_folder_runs_its_script[copilot-moved-spaced]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_install_over_the_1_0_1_spelling_leaves_one_entry_per_hook[kiro-spaced-home]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_user_hook_under_a_plain_folder_keeps_its_bytes[codex-moved-plain]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_1_0_1_entry_is_kept_and_named_once[codex]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_plain_folder_install_is_byte_equal_to_the_1_0_1_render[claude-plain-home]",
+    "tests/unit/integration/test_user_hook_home_reference_logic.py::test_a_spaced_home_command_is_one_shell_word",
+    "tests/unit/integration/test_hook_ownership_lock_owner.py::test_an_entry_in_the_1_0_1_spelling_under_a_spaced_home_is_still_proven",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_entry_keeps_its_script_when_the_package_drops_its_hook[codex-flag]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_entry_keeps_its_script_when_the_package_drops_its_hook[codex-comment-with-apostrophe]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_entry_keeps_its_script_when_the_package_drops_its_hook[codex-unbalanced-quote]",
+    "tests/unit/integration/test_hook_ownership_lock_owner.py::test_an_entry_in_the_1_0_1_spelling_of_a_spaced_root_inside_home_is_still_proven",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_authored_spelling_under_a_spaced_folder_runs_its_script[copilot-spaced-home-sh-argument]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_authored_spelling_under_a_spaced_folder_runs_its_script[claude-moved-spaced-sh-argument]",
+    "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_a_hash_inside_a_word_is_not_a_comment_when_a_later_comment_holds_a_quote",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_compound_entry_keeps_its_script_when_the_package_drops_its_hook[and]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_compound_entry_keeps_its_script_when_the_package_drops_its_hook[pipe]",
+    "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_an_operator_glued_to_the_script_path_still_claims_the_script[semicolon-before-home-anchored]",
+    "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_an_operator_glued_to_the_script_path_still_claims_the_script[unbalanced-escaped-absolute]",
+    "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_script[quoted-absolute]"
+  ],
+  "why_missed": "The #6694 home-reference cells and every lifecycle world used a home path with no space, and they asserted the written bytes, never that a shell runs the command; no cell moved CLAUDE_CONFIG_DIR, CODEX_HOME or COPILOT_HOME to a spaced path.",
+  "negative_control": "At 9e2e36cb src the 18 spaced cells of test_user_hook_one_shell_word.py fail with rc=127 (for example '$HOME/.claude/hooks/spaced/scripts/start.sh' -> rc=127) and the 9 plain-folder controls pass; the edited-1.0.1-entry cells fail there too, their deployed entry exiting 127. Dropping the \"$HOME\" quoting or Cursor's capability at the fix head turns 13 and 3 cells red, and making needs_posix_escape always true turns the 4 anchored plain-home byte-equal cells red. At f9a8d69d src the 4 edited-entry-keeps-its-script cells fail with (127, '') because the script the kept entry runs was removed, and the spaced-root-inside-home unit cell fails for claude (KEEP_AND_NAME, not PROVEN). At 9e2e36cb src the 9 sh-argument cells fail (for example 'sh $HOME/.copilot/hooks/scripts/spaced/scripts/start.sh' -> rc=2) and the 9 author-quoted controls pass. At eddfe3d7 src the 4 comment-with-apostrophe and 4 unbalanced-quote edited-entry cells fail (the script the kept entry runs is removed, because shlex rejects the lone quote) and the 4 flag cells pass; retrying with shlex comments=True instead of hook_script_operands.strip_comments turns the a#b control red, and dropping the fail-safe in kept_script_claims turns the 2 unbalanced-quote claim cells red. At 6255b3ef src the 4 edited-compound-entry cells fail (true&&, false||, true; and true| glued before the script: install keeps the edited entry but removes the script it runs), the 8 operator-before claim rows fail (the script is not claimed), and the 2 quoted or escaped controls fail only on the word split (the operator after the closing quote stays glued); the 8 operator-after rows and the 2 unbalanced-quote fail-safe rows pass there."
+}
