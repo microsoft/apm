@@ -7742,6 +7742,24 @@ REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# #7884: HookRecordReplay must route marker disambiguation through hook_source_markers.
+HOOK_SOURCE_MARKER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="hooks-integrations-neutral-hook-contract",
+        rule_id="mutation_writes.neutral_hook_contract",
+        path="src/apm_cli/install/drift_replay_support.py",
+        old="        from apm_cli.integration.hook_source_markers import (\n",
+        new=(
+            "        from apm_cli.integration.hook_source_markers import (\n"
+            "            _leaf_identities,\n"
+        ),
+        intent=(
+            "HookRecordReplay reimplements legacy marker disambiguation "
+            "instead of calling hook_source_markers."
+        ),
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + REMEDIATION_PROSE_EDGE_MUTATIONS
@@ -7754,6 +7772,7 @@ _EDGE_MUTATIONS = (
     + PACK_LOCK_EXPORTER_EDGE_MUTATIONS
     + SKILL_ADOPTION_TRUST_EDGE_MUTATIONS
     + LOCAL_BUNDLE_NAME_RULE_EDGE_MUTATIONS
+    + HOOK_SOURCE_MARKER_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
