@@ -16,7 +16,7 @@ import contextlib
 import os
 import time
 from collections.abc import Callable, Collection
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 DISABLED_HOOKS_DIR = "disabled-hooks"
 DISABLED_SUFFIX = ".disabled"
@@ -182,7 +182,7 @@ def move_aside(
     from apm_cli.utils.path_security import ensure_path_within
 
     rel = _relative(value, project_root).lstrip("/")
-    rel = rel[len(Path(rel).anchor) :]  # joining a drive (C:/) would replace the folder (#7838)
+    rel = rel[len(PureWindowsPath(rel).anchor) :]  # drop drive (C:/) so it stays inside (#7838)
     user = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
     root = disabled_hooks_root(project_root, lock_dir, user)
     # Project scope checks every component below the project (.apm included);
@@ -441,7 +441,7 @@ def settle_edited_configs(
     (no recorded hash) is moved aside on either path (R156); one it cannot move stays
     in place with its claim and the caller reports the retirement incomplete.
     """
-    from apm_cli.utils.path_security import SymlinkedDeployError
+    from apm_cli.utils.path_security import PathTraversalError
 
     # One config can be recorded in several spellings (relative, absolute, through a
     # user link): act once per file, keyed by its canonical path.
@@ -475,7 +475,7 @@ def settle_edited_configs(
         path = bundle_config_path(project_root, value, targets)
         try:
             aside = move_aside(project_root, path, value, lock_dir=lock_dir, user_scope=user_scope)
-        except SymlinkedDeployError as exc:
+        except PathTraversalError as exc:
             unmoved.update(forms)
             notices.append(f"Cannot move hook config {_relative(value, project_root)} aside: {exc}")
             continue
@@ -688,6 +688,7 @@ def set_aside_edited_scripts(
     from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
     from apm_cli.install.local_bundle_hook_trust import _script_path
     from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.path_security import PathTraversalError, SymlinkedDeployError
 
     slug, reason, diagnostics, logger, user_scope = report
     failed: set[str] = set()
@@ -709,7 +710,9 @@ def set_aside_edited_scripts(
             aside = move_aside(
                 project_root, found[0], value, lock_dir=lock_dir, user_scope=user_scope
             )
-        except OSError as exc:
+        except SymlinkedDeployError:
+            raise
+        except (OSError, PathTraversalError) as exc:
             failed.add(value)
             _report(diagnostics, logger, slug, f"Cannot move hook script {value} aside: {exc}")
             continue

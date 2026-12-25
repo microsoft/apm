@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 864,
+  "unmapped_ceiling": 859,
   "ceiling_history": [
     {
       "from": 848,
@@ -568,13 +568,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/commands/approve.py::_list_decisions | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/approve.py::_record_and_save | apm approve {...}{...}",
       "command": "apm approve {...}{...}",
       "placeholders": [
@@ -610,16 +603,6 @@
       ],
       "catalog": [
         "executables-unapproved"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/approve.py::_show_pending_bundles | apm install <bundle>",
-      "command": "apm install <bundle>",
-      "placeholders": [
-        "<bundle>"
-      ],
-      "catalog": [
-        "bundle-executables-allow"
       ]
     },
     {
@@ -2355,6 +2338,18 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::local_bundle_truth | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-slot-move"
+      ],
+      "step": "J11:29",
+      "outcome": "once ./nb-inst is moved aside, the printed apm uninstall nb-inst removes slot nb-inst's hooks: .github/hooks/nb-inst-hooks.json is gone and the bundle installed as 'other' keeps its hooks"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::select_local_bundles | apm uninstall -g <bundle>",
       "command": "apm uninstall -g <bundle>",
       "placeholders": [
@@ -3937,6 +3932,18 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/local_bundle_flags.py::without_flags_remedy | apm install {args}",
+      "command": "apm install {args}",
+      "placeholders": [
+        "{args}"
+      ],
+      "catalog": [
+        "local-bundle-without-flags"
+      ],
+      "step": "J11:31",
+      "outcome": "the printed local bundle install without the rejected --skill, run as printed, deploys the bundle's skills to .claude/skills"
+    },
+    {
       "id": "src/apm_cli/install/local_bundle_handler.py::_warn_staged_instructions | apm compile",
       "command": "apm compile",
       "placeholders": [],
@@ -4058,6 +4065,16 @@
       "id": "src/apm_cli/install/local_bundle_paths.py::bundle_deploy_skip_warning | apm policy explain",
       "command": "apm policy explain",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/install/local_content_verdict.py::frozen_local_reasons | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "frozen-local-special-file"
+      ],
+      "step": "J42:8",
+      "outcome": "the frozen install finishes with the skill file deployed, and apm audit --ci exits 0"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm export-patch",
@@ -4245,7 +4262,9 @@
       "placeholders": [],
       "catalog": [
         "interrupted-update-retry"
-      ]
+      ],
+      "step": "J33:8",
+      "outcome": "The printed update advances the manifest and lock to the new pin and deploys the triage skill."
     },
     {
       "id": "src/apm_cli/install/mcp/command.py::user_manifest_bootstrap_config | apm install -g",
@@ -6602,25 +6621,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve --recommended",
-      "command": "apm approve --recommended",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve {pkg}",
-      "command": "apm approve {pkg}",
-      "placeholders": [
-        "{pkg}"
-      ]
-    },
-    {
       "id": "src/apm_cli/policy/policy_checks.py::_check_required_packages_deployed | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -6717,6 +6717,19 @@
       "catalog": [
         "llm-tls-bootstrap-missing"
       ]
+    },
+    {
+      "id": "src/apm_cli/security/approve_remedy.py::approve_blocker | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "installed-files-differ"
+      ]
+    },
+    {
+      "id": "src/apm_cli/security/approve_remedy.py::untrusted_remedy | apm approve --recommended",
+      "command": "apm approve --recommended",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/security/audit_report.py::findings_to_markdown | apm audit --strip",
@@ -6916,13 +6929,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/security/trust.py::warn_content_blind_grants_once | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
-    },
-    {
       "id": "src/apm_cli/security/trust.py::warn_one_off_trust | apm approve {first_package}",
       "command": "apm approve {first_package}",
       "placeholders": [
@@ -6949,6 +6955,17 @@
       "id": "src/apm_cli/utils/diagnostics.py::DiagnosticCollector._render_security_group | apm audit",
       "command": "apm audit",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/utils/file_ops.py::special_file_message | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "deployed-path-not-regular",
+        "linked-file-not-regular"
+      ],
+      "step": "J42:4",
+      "outcome": "the skill file is deployed again where the named pipe was, and apm audit --ci exits 0"
     },
     {
       "id": "src/apm_cli/utils/github_host.py::format_github_gitlab_host_conflict_error | apm install <package>",

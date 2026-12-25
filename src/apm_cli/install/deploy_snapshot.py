@@ -48,6 +48,7 @@ from apm_cli.install.deploy_state import ABSENT as _ABSENT
 from apm_cli.install.deploy_state import _absent_ancestors
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.install.deploy_state import snapshot_kind as _snapshot_kind
 from apm_cli.install.deploy_state import tree_hashes as _tree_hashes
 from apm_cli.install.deploy_state import valid_state as _valid_state
 from apm_cli.utils.content_hash import compute_file_hash
@@ -221,22 +222,21 @@ class DeployJournal:
                 # A later write to a journaled path: APM is about to change it.
                 self._event("pending", path, expected, size)
                 return
-            exists = os.path.lexists(path)
-            if exists and not contents:
+            kind = _snapshot_kind(path)  # one lstat: a FIFO, socket or device is refused (#7338)
+            if kind != "absent" and not contents:
                 return
             ancestors = _absent_ancestors(path)
-            if not exists:
+            if kind == "absent":
                 unit = _Unit(path, "absent", None, None, ancestors)
-            elif path.is_symlink():
+            elif kind == "symlink":
                 unit = _Unit(path, "symlink", None, os.readlink(path), ancestors)
             else:
                 copy = self._store() / str(len(self._units))
-                if path.is_dir():
+                if kind == "dir":
                     shutil.copytree(path, copy, symlinks=True)
-                    unit = _Unit(path, "dir", copy, None, ancestors)
                 else:
                     shutil.copy2(path, copy)
-                    unit = _Unit(path, "file", copy, None, ancestors)
+                unit = _Unit(path, kind, copy, None, ancestors)
             self._persist(unit, expected, size)
             self._recorded[path] = len(self._units)
             self._units.append(_links.resolved_unit(unit, self.root))

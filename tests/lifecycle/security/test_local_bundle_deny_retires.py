@@ -404,7 +404,7 @@ def test_a_user_store_deny_prints_commands_that_keep_to_the_user_store(
 
 _APPROVE_ANY_SCOPE = re.compile(r"(apm approve (?:-g )?'[^']+')")
 _DENIED = re.compile(r"Denied (\S+#\S+?)[.,;:]?(?:\s|$)")
-_REDEPLOY = re.compile(r"Rerun '(apm install(?: -g)?) <bundle>' to deploy\.")
+_REDEPLOY = "Rerun the same install command you used for each bundle to deploy it."
 
 
 def _typed_bundle(world: World, form: str) -> tuple[str, str]:
@@ -496,9 +496,8 @@ def test_a_deny_by_the_typed_path_and_an_approve_by_the_printed_key_round_trip(
 
     lifted = _run(world, "approve", *flag, key.group(1))
     assert lifted.returncode == 0, _output(lifted)
-    redeploy = _REDEPLOY.search(" ".join(_output(lifted).split()))
-    assert redeploy is not None, _output(lifted)
-    assert shlex.split(redeploy.group(1)) == ["apm", "install", *flag], _output(lifted)
-    rewired = _run(world, *shlex.split(redeploy.group(1))[1:], install_arg)
+    # #7393: the approve step names no template; the same install command redeploys.
+    assert _REDEPLOY in " ".join(_output(lifted).split()), _output(lifted)
+    rewired = _run(world, "install", *flag, install_arg)
     assert rewired.returncode == 0, _output(rewired)
     assert _scope_hooks(world, scope) == hooks, _output(rewired)

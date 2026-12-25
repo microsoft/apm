@@ -969,6 +969,7 @@ def lockfile_dependency_identities(
     """Return install path and hook marker from a readable lockfile."""
     try:
         from apm_cli.deps.lockfile import LEGACY_LOCKFILE_NAME, LockFile, get_lockfile_path
+        from apm_cli.integration.hook_source_markers import _lockfile_identities
 
         lockfile_path = get_lockfile_path(project_root)
         if not lockfile_exists(lockfile_path):
@@ -980,17 +981,7 @@ def lockfile_dependency_identities(
         lockfile = LockFile.read(lockfile_path)
         if lockfile is None:
             return [], False
-        identities: list[tuple[str, str]] = []
-        apm_modules = project_root / "apm_modules"
-        for locked_dependency in lockfile.get_all_dependencies():
-            dependency = locked_dependency.to_dependency_ref()
-            identities.append(
-                (
-                    dependency.get_install_path(apm_modules).relative_to(apm_modules).as_posix(),
-                    dependency_hook_source_marker(dependency),
-                )
-            )
-        return identities, True
+        return _lockfile_identities(lockfile, project_root / "apm_modules"), True
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return [], False
 
@@ -1017,51 +1008,24 @@ def dependency_hook_sources(project_root: Path) -> set[str]:
     return bounded_dependency_hook_sources(apm_modules)
 
 
-def _lock_root_holding(package_info, dependency_ref, project_root: Path) -> Path:
-    """The lockfile directory whose ``apm_modules`` holds the package: *project_root*,
-    or ``$APM_HOME`` at user scope, where files deploy under HOME instead."""
-    from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.core.scope import InstallScope, get_apm_dir
-
-    install_path = getattr(package_info, "install_path", None)
-    if install_path is None:
-        return project_root
-    try:
-        for root in (project_root, get_apm_dir(InstallScope.USER)):
-            expected = dependency_ref.get_install_path(root / APM_MODULES_DIR)
-            if os.path.realpath(expected) == os.path.realpath(install_path):
-                return root
-    except (AttributeError, OSError, TypeError, ValueError):
-        pass
-    return project_root
-
-
 def legacy_source_marker_is_unambiguous(
     package_info,
     project_root: Path,
     legacy_marker: str,
 ) -> bool:
     """Return True when an old leaf marker names only this dependency."""
+    from apm_cli.integration.hook_source_markers import _dependency_legacy_marker_is_unambiguous
+
     try:
         dependency_ref = vars(package_info).get("dependency_ref")
     except TypeError:
         dependency_ref = None
-    if dependency_ref is None:
-        return False
-    lock_root = _lock_root_holding(package_info, dependency_ref, project_root)
-    matching, lockfile_readable = _leaf_identities(lock_root, legacy_marker)
-    if not lockfile_readable or matching != {dependency_hook_source_marker(dependency_ref)}:
-        return False
-    if lock_root == project_root:
-        return True
-    if legacy_marker == "_local":
-        return False  # the user's own root hooks there, never a dependency's (as before)
-    # A project rooted at HOME shares the user-scope config files; a leaf its own
-    # lock also names may be that project's record, so it stays unattributed.
-    shared, shared_readable = _leaf_identities(project_root, legacy_marker)
-    if shared_readable:
-        return not shared
-    return _no_lock(project_root)
+    return _dependency_legacy_marker_is_unambiguous(
+        dependency_ref,
+        project_root,
+        legacy_marker,
+        package_info=package_info,
+    )
 
 
 def _no_lock(root: Path) -> bool:
@@ -1070,16 +1034,6 @@ def _no_lock(root: Path) -> bool:
     return not (
         lockfile_exists(lock.get_lockfile_path(root)) or (root / lock.LEGACY_LOCKFILE_NAME).exists()
     )
-
-
-def _leaf_identities(lock_root: Path, legacy_marker: str) -> tuple[set[str], bool]:
-    identities, lockfile_readable = lockfile_dependency_identities(lock_root)
-    matching = {
-        canonical_identity
-        for relative_path, canonical_identity in identities
-        if Path(relative_path).name == legacy_marker
-    }
-    return matching, lockfile_readable
 
 
 class Leaf(Enum):  # per entry: is what the package installs now, kept and named, not judged,
@@ -1338,10 +1292,19 @@ def write_hook_sidecar(
         if project_root is not None
         else provenance.recorded_config_write(path)
     )
+    from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
+
     _forget_sidecar(path)
-    with record:
-        text = json.dumps(data, indent=2) + "\n"
-        write_seam.atomic_write_text(path, text)
+    try:
+        with record:
+            text = json.dumps(data, indent=2) + "\n"
+            write_seam.atomic_write_text(path, text)
+    except CompiledOutputSpecialFileError:
+        # The snapshot refused a FIFO, socket or device here: name the hook-config remedy (#7338).
+        root = project_root if project_root is not None else path.parent
+        raise PathTraversalError(
+            special_hook_config_refusal(path, root, user_scope=user_scope)
+        ) from None
     return text
 
 

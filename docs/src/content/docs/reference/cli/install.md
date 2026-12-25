@@ -598,6 +598,11 @@ does not exist yet gets it, as a package install does: with `-g`, `~/.codex`
 (or a missing `$CODEX_HOME`), `~/.cursor`, `~/.gemini` or `~/.kiro` is created
 and the bundle's approved hooks are written there. `--dry-run` lists those files.
 
+Flags for the dependency resolver, such as `--skill`, `--update` or `--runtime`,
+do not apply to a bundle. The install exits `2`, changes nothing and names the
+same command without them. To install only some skills, declare the package in
+`apm.yml` with a `skills:` selection.
+
 :::note[Claude bundles only]
 This imperative route deploys Claude plugin bundles (the default `apm pack`
 output). The bundle's `hooks.json` and `hooks/` scripts are registered through

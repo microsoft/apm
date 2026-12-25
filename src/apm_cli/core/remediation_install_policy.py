@@ -36,6 +36,20 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A named pipe, socket or device at a path install reads or writes (#7554).
+DEPLOYED_PATH_NOT_REGULAR = _entry(
+    "deployed-path-not-regular",
+    "apm install",
+    "finish the install",
+    before="move it aside",
+)
+# The same, where links in the package lead to it: moved aside, it leaves them dangling (#7554).
+LINKED_FILE_NOT_REGULAR = _entry(
+    "linked-file-not-regular",
+    "apm install",
+    "finish the install",
+    before="replace {path} with a regular file",
+)
 # apm audit's ref-consistency: a newly declared dependency locks on install; a
 # rewritten identity re-resolves everything (#7471).
 REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")
@@ -227,6 +241,14 @@ FROZEN_LOCAL_CONTENT_CHANGED = _entry(
     "frozen-local-content-changed",
     "apm install --no-frozen",
     "accept and record the local content change",
+)
+# A frozen install meets a special file in a local package's source: moved aside or
+# replaced, it leaves content the same frozen check refuses again (#7554).
+FROZEN_LOCAL_SPECIAL_FILE = _entry(
+    "frozen-local-special-file",
+    "apm install",
+    "finish the install",
+    before="restore the locked local content",
 )
 FROZEN_TARGET_DROPPED = _entry(
     "frozen-target-dropped",
@@ -841,8 +863,8 @@ def personal_kept_notice(
     """
     from pathlib import Path
 
+    from apm_cli.core.remediation import bound_root_word
     from apm_cli.core.scope import get_source_root_override
-    from apm_cli.install.manifest_journal import shell_words
 
     root = Path.cwd() if get_source_root_override() is not None else None
     files = sorted({path for path, _ in entries})
@@ -850,7 +872,8 @@ def personal_kept_notice(
     if root is not None:
         aside = [(root / a).as_posix() + ("/" if a.endswith("/") else "") for a in aside]
     flags = " --legacy-skill-paths" if legacy else ""
-    flags += f" --root {shell_words([root.as_posix()])}" if root is not None else ""
+    # The redirect's bound word: one that survives the shell, or a placeholder and its step.
+    flags += f" --root {bound_root_word()}" if root is not None and bound_root_word() else ""
     way = PERSONAL_KEPT_REPLACE.bind(
         harness=harness,
         them="it" if len(aside) == 1 else "them",
@@ -866,5 +889,9 @@ def personal_kept_notice(
     return f"Not deploying your {harness}: {kept}. {way.sentence()} {team}", details
 
 
+# A local bundle install refused for flags it does not take: the same line without them (#7538).
+LOCAL_BUNDLE_WITHOUT_FLAGS = _entry(
+    "local-bundle-without-flags", "apm install {args}", "install the bundle without {flags}"
+)
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------

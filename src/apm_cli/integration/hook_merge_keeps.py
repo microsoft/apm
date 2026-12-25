@@ -504,7 +504,7 @@ def name_merge_kept_entries(
     if _has_twin(hooks, marker):
         claims = (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
         pattern = adoption_pattern(
-            _recorded(json_path, markers), claims, name, target, project_root, user_scope
+            json_path, markers, claims, name, target, project_root, user_scope
         )
         if pattern is not None:
             adopted = _adopt_identical_twins(hooks, marker, pattern)
@@ -537,18 +537,19 @@ def name_merge_kept_entries(
 
 
 def adoption_pattern(
-    recorded: bool, claims, name: str, target, project_root: Path, user_scope: bool
+    json_path: Path, markers, claims, name: str, target, project_root: Path, user_scope: bool
 ) -> re.Pattern[str] | None:
     """The scripts an exact twin must run for APM to adopt it, or None to adopt nothing.
 
     The one adoption rule, for install and for the audit replay. A readable
-    record of the package already proved its entry (*recorded*, R163), so a twin
-    beside it is the user's. An unrecorded twin is adopted only when it runs an
-    exact script file *claims* holds for the package *name* (R135).
+    record of the package under any of *markers* (R163) already proved its
+    entry, so a twin beside it is the user's. An unrecorded twin is adopted
+    only when it runs an exact script file *claims* holds for the package
+    *name* (R135).
     """
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
-    if recorded:
+    if _recorded(json_path, markers):
         return None
     scripts = f"{hook_scripts_parent(target.name, target.root_dir)}{name}/"
     claimed = {path for path in claims if path.startswith(scripts)}

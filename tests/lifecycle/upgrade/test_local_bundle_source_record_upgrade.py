@@ -152,7 +152,10 @@ def test_the_candidate_reads_a_1_0_1_record_with_only_the_resolved_source(
     _run(candidate, env, project, "install")
     assert not list((project / _HOOKS).rglob("*.json"))
     approved = _run(candidate, env, project, "approve", key_b)
-    assert "Rerun 'apm install <bundle>' to deploy." in approved, approved
+    # #7393: the approve step names no template; it asks for the install command used.
+    assert "Rerun the same install command you used for each bundle to deploy it." in approved, (
+        approved
+    )
     _run(candidate, env, project, "install", typed_b)
     after = _state(project)
     assert {k: v for k, v in after.items() if k.startswith(_HOOKS.as_posix())} == hooks
