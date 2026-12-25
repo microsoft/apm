@@ -367,3 +367,50 @@ def test_overlapping_invocations_never_read_each_other_s_ssh_source(_fresh_ssh_s
         with invocation_scope():  # a second invocation overlaps the first
             assert noted_ssh_user("github.com", None, "o/r") is None
             assert initial_transport_scheme(shorthand, ProtocolPreference.HTTPS) == "https"
+
+
+def test_a_read_racing_a_new_overlapping_invocation_returns_no_ssh_user(
+    _fresh_ssh_sources,
+) -> None:
+    """#7546 review: a reader past the overlap check, waiting for the notes' lock while a
+    second invocation starts and notes another user, reads nothing once it gets the
+    lock: the overlap is checked again after the copy."""
+    import inspect
+    import sys
+    import threading
+    import time
+
+    from apm_cli.core import ssh_origins
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+
+    lines, first = inspect.getsourcelines(noted_ssh_user)
+    lock_line = first + next(i for i, line in enumerate(lines) if "with _LOCK" in line)
+    read: list[str | None] = []
+    with invocation_scope():
+        note_ssh_source(DependencyReference.parse("ssh://alice@github.com/o/r.git"))
+        with ssh_origins._LOCK:
+            reader = threading.Thread(
+                target=lambda: read.append(noted_ssh_user("github.com", None, "o/r"))
+            )
+            reader.start()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:  # the reader waits on the lock
+                frame = sys._current_frames().get(reader.ident)
+                while frame is not None and frame.f_code is not noted_ssh_user.__code__:
+                    frame = frame.f_back
+                if frame is not None and frame.f_lineno == lock_line:
+                    break
+                time.sleep(0.001)
+            else:
+                pytest.fail("the reader never reached the notes' lock")
+            with invocation_scope():  # a second invocation overlaps, noting bob
+                key = next(iter(ssh_origins._SSH_SOURCES))
+                ssh_origins._SSH_SOURCES[key] = "bob"
+                ssh_origins._LOCK.release()
+                try:
+                    reader.join(timeout=10)
+                finally:
+                    ssh_origins._LOCK.acquire()
+
+    assert read == [None], read
