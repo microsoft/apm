@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from apm_cli.install import registry_wiring
+from apm_cli.install import skill_exclusion as exclusion
 from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
 from apm_cli.models.dependency.reference_support import (
     WebSourceUrl,
@@ -59,8 +60,7 @@ def dependency_reference_to_yaml_entry(dep_ref: Any) -> dict:
         entry["ref"] = dep_ref.reference
     if dep_ref.alias:
         entry["alias"] = dep_ref.alias
-    if getattr(dep_ref, "skill_subset", None):
-        entry["skills"] = sorted(dep_ref.skill_subset)
+    entry |= exclusion.skills_entry(dep_ref)
     if getattr(dep_ref, "target_subset", None):
         entry["targets"] = sorted(dep_ref.target_subset)
     if getattr(dep_ref, "is_insecure", False):
@@ -500,6 +500,7 @@ def effective_dependency_selection(
     ctx: Any | None = None,
     *,
     package_root: Any | None = None,
+    package_info: Any | None = None,
 ) -> EffectiveDependencySelection:
     """Return the effective deploy selection for one dependency (#3760).
 
@@ -517,6 +518,7 @@ def effective_dependency_selection(
         return EffectiveDependencySelection(None, None)
     if not receives_cli_skill_overlay(dep_ref, ctx):
         ctx = None  # the CLI --skill overlay targets the named packages only
+    exclusion.settle_exclusion(dep_ref, ctx, package_info)
     skill_subset = effective_deploy_skill_subset(
         skill_subset_from_cli=bool(getattr(ctx, "skill_subset_from_cli", False)),
         cli_subset=getattr(ctx, "skill_subset", None),
@@ -571,7 +573,8 @@ def apply_cli_skill_pin(
     from apm_cli.core.remediation import scoped_command
     from apm_cli.install import skill_pin_identity as pins
 
-    identity = dep_ref.get_identity()
+    identity, cls = dep_ref.get_identity(), dependency_reference_cls
+    exclusion.reject_cli_pin(cli_subset, skill_subset_from_cli, current_deps, identity, cls)
     if cli_subset:
         registry_wiring.route_skill_pin_to_default_registry(
             dep_ref,

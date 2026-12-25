@@ -14,7 +14,7 @@ from typing import Any
 from ...utils.github_host import default_host
 from ...utils.path_security import validate_path_segments
 from .object_fields import parse_alias_override
-from .subsets import parse_skill_subset, parse_target_subset
+from .subsets import parse_skills_field, parse_target_subset, reject_exclude_with_targets
 
 _ID_SEGMENT_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
 
@@ -76,9 +76,12 @@ def parse_registry_object_entry(dependency_reference_cls: Any, entry: dict) -> A
     alias = parse_alias_override(entry.get("alias"))
 
     skills_raw = entry.get("skills")
-    skill_subset = parse_skill_subset(skills_raw) if skills_raw is not None else None
+    skill_subset, skill_exclude = (
+        parse_skills_field(skills_raw) if skills_raw is not None else (None, None)
+    )
 
     targets_raw = entry.get("targets")  # architecture-authority-exempt: dependency-target-subset
+    reject_exclude_with_targets(skill_exclude, targets_raw)
     target_subset = parse_target_subset(targets_raw) if targets_raw is not None else None
 
     # Reject any unknown keys to catch typos early.
@@ -108,5 +111,6 @@ def parse_registry_object_entry(dependency_reference_cls: Any, entry: dict) -> A
         source="registry",
         registry_name=registry_name,
         skill_subset=skill_subset,
+        skill_exclude=skill_exclude,
         target_subset=target_subset,
     )

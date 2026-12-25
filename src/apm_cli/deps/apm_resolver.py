@@ -88,6 +88,14 @@ def _alias_divergence_warning(dep_ref: DependencyReference, selection) -> str:
 
 def _with_node_selection(dep_ref: DependencyReference, selection) -> DependencyReference:
     """Return *dep_ref* carrying the merged selection; keep it when nothing changes."""
+    if selection.mode == "exclude":
+        # The kept list is resolved against the package at install; only the
+        # edges and alias merge here (an exclusion carries no target subset).
+        return replace(
+            dep_ref,
+            allow_insecure=selection.allow_insecure,
+            selection_contributors=selection.contributors,
+        )
     skills = None if selection.skill_subset is None else list(selection.skill_subset)
     targets = None if selection.target_subset is None else list(selection.target_subset)
     if (

@@ -94,6 +94,8 @@ DEPENDENCY_FIELDS: Mapping[str, str] = MappingProxyType(
         "is_insecure": _A,
         "allow_insecure": _A,
         "skill_subset": _A,
+        # ``skills: {exclude: [...]}`` intent (#3203); skill_subset is the resolved set.
+        "skill_exclude": _A,
         "target_subset": _A,
         "subset_pairings": _A,
         # Written only when the discovered skills differ from the legacy lookup (#5990).
