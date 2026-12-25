@@ -11,6 +11,7 @@
     "J|J03|6|O8a": "#5510 close-out: the step runs the remedy of its red step (remediate_from); O8a is witnessed on the red step, J|J03|4|O8a (required), which runs the printed advice in a copy of its state",
     "J|J03|7|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|J03|7|O8a (O8a, required)",
     "J|J04|3|O8": "#4571: oracle O8 split into O8a (remediation hint) and O8b (diagnostic advice); this step is witnessed as J|J04|3|O8a (O8a, required)",
+    "J|J05|3|O2": "#7957 (#7965): quickstart.mdx's output block is the copilot,claude project's, which J05's Claude-only project cannot print; witnessed as J|J43|3|O2 (O2, required), cell tests/lifecycle/journeys/test_journeys.py::test_journey[J43]",
     "J|J09|2|O2": "#6511: no page this journey cites (reference/cli/compile.md, reference/cli/targets.md, reference/targets-matrix.md) shows an 'apm install' output block for a target switch",
     "J|J10|4|O6": "#5510 close-out (QL ruling): a user-scope (-g) step earns no derived O6/O9; both compare the project snapshots only, so a write under HOME would pass unseen (effective.mutating_step)",
     "J|J10|4|O9": "#5510 close-out (QL ruling): a user-scope (-g) step earns no derived O6/O9; both compare the project snapshots only, so a write under HOME would pass unseen (effective.mutating_step)",
