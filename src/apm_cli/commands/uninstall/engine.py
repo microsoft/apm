@@ -26,6 +26,7 @@ from ...models.apm_package import DependencyReference
 from ...models.dependency.selection import (
     DependencySelection,
     DependencySelectionStatus,
+    local_key_known,
     manifest_declarations_of,
     select_manifest_dependency,
     select_marketplace_declaration,
@@ -42,6 +43,7 @@ from .hook_keeps import (
     _warn_emptied_hook_files_kept,
     note_kept_hook_path,
 )
+from .local_bundle import _local_keys_only, absent_package_line, local_bundle_truth
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -672,6 +674,7 @@ def _validate_uninstall_packages(
                 logger.error(
                     _mcp_server_hint(package, lockfile)
                     # A bare name: an installed local bundle was selected before this.
+                    or local_bundle_truth(package)
                     or f"{package} is not installed: no apm.yml dependency or local bundle "
                     "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
                     "path, or a key copied from 'apm deps list'."
@@ -724,7 +727,12 @@ def _validate_uninstall_packages(
                 )
         else:
             packages_not_found.append(package)
-            if canonical_for_match.startswith("_local/"):
+            if _local_keys_only([canonical_for_match]) and not local_key_known(
+                canonical_for_match, current_deps, lockfile
+            ):
+                # Neither apm.yml nor the lockfile has it: nothing to map or repair (#7534).
+                logger.error(absent_package_line(display_label))
+            elif canonical_for_match.startswith("_local/"):
                 logger.error(
                     f"{display_label} could not be mapped to one declared local dependency. "
                     f"{LOCAL_DEPENDENCY_UNMAPPED.sentence()[:-1]}, or use one exact "
@@ -1195,16 +1203,43 @@ def _preflight_uninstall_survivors(
     else:
         refs = [_parse_dependency_entry(entry) for entry in surviving_dependencies]
 
+    def hook_sources():
+        from ...core.scope import invocation_user_scope, manifest_file
+        from ...integration.hook_ownership import merged_hook_sources
+        from .recorded_targets import InvalidUninstallManifest, uninstall_hook_targets
+
+        if source_root is None:
+            return
+        user_scope = invocation_user_scope()
+        root = Path.home() if user_scope else source_root
+        try:
+            targets = uninstall_hook_targets(
+                root,
+                manifest_file(source_root),
+                lockfile,
+                user_scope=user_scope,
+                create_config=False,
+            )
+        except InvalidUninstallManifest:
+            return  # refuse_refused_hook_cleanup owns the invalid-manifest decision.
+        yield from merged_hook_sources(root, targets)
+
     installed_refs = [
         dep_ref
         for dep_ref in refs
         if dep_ref.get_unique_key() not in excluded
-        and not (source_root is not None and dep_ref.is_local and dep_ref.replacement is None)
+        and not (
+            source_root is not None
+            and dep_ref.is_local
+            and dep_ref.replacement is None
+            and dep_ref.get_install_path(modules_dir).exists()
+        )
     ]
     return preflight_reintegration_survivors(
         installed_refs,
         modules_dir,
         require_valid_installed=require_valid_installed,
+        hook_sources=hook_sources(),
     )
 
 

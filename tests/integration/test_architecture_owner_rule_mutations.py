@@ -3385,11 +3385,11 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/commands/approve.py",
         old=(
             "    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))\n"
-            "    allow, deny = _load_store(manifest, user_scope)"
+            "    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)"
         ),
         new=(
             "    packages = _bundle_paths_as_keys(manifest, packages, user_scope)\n"
-            "    allow, deny = _load_store(manifest, user_scope)"
+            "    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)"
         ),
         intent="apm deny keys the store by the raw install spec instead of the package identity.",
     ),
@@ -6064,6 +6064,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A directory entry is copied with its links without dropping proofs at the destination.",
     ),
     MutationCase(
+        guard_id="transport-platform-logical-home-rebase",
+        rule_id="transport-platform-logical-home-rebase",
+        path="src/apm_cli/core/_deployment_queries.py",
+        old="        logical_root = logical_home_path(root)\n",
+        new="        logical_root = None\n",
+        intent="Receipt lookup stops retrying a missed root under the configured HOME spelling.",
+    ),
+    MutationCase(
         guard_id="transport-platform-ls-remote-tag-commits",
         rule_id="transport-platform-ls-remote-tag-commits",
         path="src/apm_cli/marketplace/ref_resolver.py",
@@ -7573,14 +7581,53 @@ SSH_ORIGIN_SEND_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# #7558 T1: an exporter that loads the lock itself bypasses the pack-lock owner.
+PACK_LOCK_EXPORTER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-read",
+        rule_id="contracts-tooling-lockfile-read",
+        path="src/apm_cli/bundle/plugin_exporter.py",
+        old="    lockfile = read_pack_lockfile(\n",
+        new="    lockfile = LockFile.read(project_root / 'apm.lock.yaml') or read_pack_lockfile(\n",
+        intent="The claude-plugin exporter loads the lock itself, bypassing the pack-lock owner.",
+    ),
+)
+
+# Catalog prose with no 'apm' command in it, routed by an owned-prose needle.
+REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-remediation-advice",
+        rule_id="contracts-tooling-remediation-advice",
+        path="src/apm_cli/install/drift_render.py",
+        old="{edited_bundle_sentence()}",
+        new="Move the edited bundle files aside, then rerun the install command.",
+        intent="The bundle restore step is spelled outside the catalog owner (#7522).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-remediation-advice",
+        rule_id="contracts-tooling-remediation-advice",
+        path="src/apm_cli/install/drift_render.py",
+        old="lines.append(f\"  {STATUS_SYMBOLS['info']} {edited_bundle_sentence()}\")",
+        new=(
+            "lines.append(\n"
+            '                    "  Move the edited bundle "\n'
+            '                    "files aside, then rerun the install command."\n'
+            "                )"
+        ),
+        intent="The bundle restore step is split across implicitly joined literals (#7522).",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
+    + REMEDIATION_PROSE_EDGE_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
     + INIT_PIN_EDGE_MUTATIONS
     + REPLACING_POLICY_EDGE_MUTATIONS
     + BUNDLE_SERVER_NAME_EDGE_MUTATIONS
     + POLICY_ORIGIN_EDGE_MUTATIONS
     + SSH_ORIGIN_SEND_EDGE_MUTATIONS
+    + PACK_LOCK_EXPORTER_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)

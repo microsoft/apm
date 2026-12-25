@@ -485,6 +485,15 @@ def _replays_lock(dep_ref, locked_dep) -> bool:
     return isinstance(pick, str) and pick == version and bool(commit) and sha == commit
 
 
+def splits_id_alike(dep_ref: DependencyReference, locked: Any) -> bool:
+    """Whether a registry *dep_ref* and the row under its key name one package.
+
+    ``acme/team`` plus ``path: skills`` shares its key with ``acme/team/skills``,
+    which is another package (#7758).
+    """
+    return (dep_ref.virtual_path or "") == (getattr(locked, "virtual_path", None) or "")
+
+
 def detect_ref_change(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,
@@ -536,7 +545,9 @@ def detect_ref_change(
     # Note: source=None and source="git" are equivalent (legacy default).
     manifest_source = _normalize_dep_source(dep_ref)
     locked_source = _normalize_dep_source(selected_locked)
-    if manifest_source != locked_source:
+    if manifest_source != locked_source or (
+        manifest_source == "registry" and not splits_id_alike(dep_ref, selected_locked)
+    ):
         return True
 
     # Compare effective providers, not raw host_type: explicit and inferred

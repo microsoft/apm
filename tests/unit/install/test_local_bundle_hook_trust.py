@@ -644,6 +644,75 @@ def test_the_audit_reads_each_hook_config_and_record_once(
     assert max(read.values()) == 1, read
 
 
+def _frozen_check(root: Path):
+    """The --frozen admission verdict for *root* with an empty lock (#7605)."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.ci_checks import _check_local_bundle_hooks
+
+    return _check_local_bundle_hooks(
+        root,
+        LockFile(),
+        APMPackage(name="p", version="1.0.0"),
+        [KNOWN_TARGETS["claude"], KNOWN_TARGETS["copilot"]],
+        user_scope=False,
+        no_policy=True,
+        ownership=False,
+    )
+
+
+def test_frozen_reads_no_hook_config_without_a_locked_bundle_or_a_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7605: no local bundle in the lock and no sidecar: a stat per sidecar, no read."""
+    import os
+
+    from apm_cli.install import local_bundle_hook_trust
+
+    root, _targets = _project(tmp_path, local_bundle_hook_source_marker("hookpkg", _KEY))
+    (root / ".claude" / "apm-hooks.json").unlink()  # the user's own settings hooks only
+    reads: list[str] = []
+    stats: list[str] = []
+    real_read_text = Path.read_text
+    real_lexists = os.path.lexists
+
+    def counting(self: Path, *args, **kwargs):
+        reads.append(str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    def stat(path) -> bool:
+        stats.append(str(path))
+        return real_lexists(path)
+
+    def no_states(*_args, **_kwargs):
+        raise AssertionError("bundle hook states read without a local bundle")
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    monkeypatch.setattr(os.path, "lexists", stat)
+    monkeypatch.setattr(local_bundle_hook_trust, "read_bundle_hook_states", no_states)
+
+    result = _frozen_check(root)
+
+    assert result.passed, result.message
+    assert reads == []
+    assert stats and {Path(path).name for path in stats} == {"apm-hooks.json"}
+
+
+def test_frozen_judges_a_bundle_only_its_sidecar_names(tmp_path: Path) -> None:
+    """#7605: merged-only hooks claim no lock row; the sidecar alone names the bundle."""
+    root, _targets = _project(tmp_path, local_bundle_hook_source_marker("hookpkg", _KEY))
+    (root / "apm.yml").write_text(
+        f"name: p\nversion: 1.0.0\nexecutables:\n  deny:\n    '{_KEY}':\n      hooks: true\n",
+        encoding="ascii",
+    )
+
+    result = _frozen_check(root)
+
+    assert not result.passed
+    assert any(REASON_NOT_GRANTED in detail for detail in result.details), result.details
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged directory symlink")
 def test_resolves_to_script_follows_links_and_ignores_lookalikes(tmp_path: Path) -> None:
     """#5667: a revoked entry moves only when its command certainly resolves to a bundle script."""

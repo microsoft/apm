@@ -973,6 +973,7 @@ transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
 transport-platform-inherited-stdio-children
 transport-platform-link-copy-release
+transport-platform-logical-home-rebase
 transport-platform-ls-remote-tag-commits
 transport-platform-marketplace-catalog-credentials
 transport-platform-marketplace-package-remote

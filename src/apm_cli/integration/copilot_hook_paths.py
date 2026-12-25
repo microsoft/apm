@@ -7,8 +7,11 @@ find files at a withheld package's hook path (:mod:`apm_cli.install.exec_gate`).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
+
+from apm_cli.utils.paths import portable_relpath
 
 
 def copilot_hook_target(hooks_dir: Path, package_name: str, hook_file: Any) -> Path:
@@ -30,6 +33,72 @@ def copilot_hook_destinations(
     ).descriptors_for("copilot")
     hooks_dir = project_root / (target.root_dir if target else ".github") / "hooks"
     return [copilot_hook_target(hooks_dir, package_name, f) for f in hook_files]
+
+
+def plan_copilot_hooks(
+    integrator: Any,
+    package_info: Any,
+    project_root: Path,
+    target: Any,
+    *,
+    force: bool,
+    managed_files: set | None,
+    diagnostics: Any,
+    user_scope: bool,
+    source_plan: Any,
+) -> None:
+    """Judge each Copilot hook file a package would write, and write nothing (#7793).
+
+    Renders as ``HookIntegrator.integrate_package_hooks`` does and asks the same
+    overwrite gate, which records a file it would keep on the integrator's plan.
+    The run itself reports a source or payload it cannot use.
+    """
+    from apm_cli.install.retired_renders import keeps_stale_render, note_render_inputs
+    from apm_cli.integration.hook_config_io import read_per_file_hook
+    from apm_cli.integration.hook_integrator import _HOOK_EVENT_MAP
+    from apm_cli.integration.hook_native_formats import (
+        copilot_hook_text,
+        representable_hooks,
+        validate_copilot_payload,
+    )
+
+    event_map = _HOOK_EVENT_MAP.get("copilot", {})
+    package_name = integrator._get_package_name(package_info, project_root)
+    root_dir = target.root_dir if target else ".github"
+    for hook_file in integrator.select_hook_sources_for_target(
+        package_info, "copilot", source_plan=source_plan
+    ).descriptors_for("copilot"):
+        data = integrator._parse_hook_json(hook_file)
+        if data is None:
+            continue
+        payload, _scripts = integrator._rewrite_hooks_data(
+            data,
+            package_info.install_path,
+            package_name,
+            "vscode",
+            hook_file_dir=hook_file.parent,
+            root_dir=root_dir,
+            deploy_root=integrator._deploy_root_for_hook_rewrite(project_root, user_scope),
+            home_reference=integrator._home_reference_for_hook_rewrite(target, user_scope),
+        )
+        target_path = copilot_hook_target(
+            project_root / root_dir / "hooks", package_name, hook_file
+        )
+        rel_path = portable_relpath(target_path, project_root)
+        read_per_file_hook(target_path, project_root, user_scope=user_scope)
+        rendered = copilot_hook_text(payload, event_map)
+        if validate_copilot_payload(json.loads(rendered)) or integrator.check_collision(
+            target_path, rel_path, managed_files, force, diagnostics=diagnostics
+        ):
+            continue
+        hooks, _ = representable_hooks(payload, "copilot", event_map)
+        note_render_inputs(
+            "copilot", "hooks", target_path, payload=dict(payload), hooks=hooks, event_map=event_map
+        )
+        if not keeps_stale_render(target_path, rendered, record=False):
+            integrator.keeps_edited_output(
+                target_path, hook_file, rel_path, force, diagnostics, [], expected_content=rendered
+            )
 
 
 def kept_unmanaged_hook_file(

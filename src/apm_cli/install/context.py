@@ -349,6 +349,7 @@ class InstallContext:
     skill_subset: tuple[str, ...] | None = None  # --skill filter for SKILL_BUNDLE packages
     skill_subset_from_cli: bool = False  # True when user passed --skill (even --skill '*')
     early_lockfile: Any = None  # LockFile read before pipeline phases (avoids re-read)
+    final_lockfile: Any = None  # LockFile this install wrote (pipeline, read by finalize)
     direct_mcp_deps: list[Any] | None = None  # Direct MCP deps from apm.yml for policy gate
     direct_lsp_deps: list[Any] | None = None  # Direct LSP deps from apm.yml for LSP integration
 

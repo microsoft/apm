@@ -15,12 +15,9 @@ from apm_cli.agent_plugins.errors import (
     enforce_agent_plugin_deployment_boundary,
 )
 from apm_cli.core.remediation import (
-    BUNDLE_REPACK_PLUGIN,
     FROZEN_UPDATE_CONFLICT,
-    LEGACY_BUNDLE_UNPACK,
     PROJECT_MANIFEST_BOOTSTRAP,
     PROJECT_MANIFEST_MISSING,
-    REGISTRY_PACKAGE_INSTALL,
     USER_MANIFEST_MISSING,
     either_sentence,
 )
@@ -55,6 +52,7 @@ from apm_cli.install.errors import (
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
+    refuse_non_bundle_archive,
     reject_manifest_before_write,
     render_apm_dependency_failure,
 )
@@ -130,6 +128,7 @@ from apm_cli.install.phases.lockfile import compute_deployed_hashes as _hash_dep
 from apm_cli.install.pipeline_entry import install_pipeline_options, pipeline_preview
 from apm_cli.install.reference_support import _reject, _scoped_lockfile
 from apm_cli.install.repository_access import probe_failure_reason
+from apm_cli.install.scope_guards import refuse_project_install_in_apm_home
 
 # Re-export DI-seam helpers from the install services module so that test
 # patches against ``apm_cli.commands.install._integrate_*`` keep working.
@@ -231,6 +230,13 @@ try:
 except ImportError as e:
     _APM_IMPORT_ERROR = str(e)
     _ScopedInstallDependencyResolver = None  # type: ignore[misc,assignment]
+
+
+def _git_package_accessible(package, *, dep_ref, **probe):
+    """Whether Git serves *dep_ref*; a semver range is left to tag resolution."""
+    return is_git_semver_resolution_eligible(dep_ref) or _validate_package_exists(
+        package, dep_ref=dep_ref, **probe
+    )
 
 
 def _resolve_package_references(
@@ -364,19 +370,20 @@ def _resolve_package_references(
                 logger=logger,
                 allow_insecure=allow_insecure,
             )
+            from apm_cli.install import skill_pin_identity as declared_pins
+
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             # A catalog names its own source, structured or not: never the default registry.
             catalog_source = explicit_source or marketplace_provenance is not None
-            if skill_subset and not catalog_source:
-                from apm_cli.install.skill_pin_identity import skill_pin_identity
-
-                identity = skill_pin_identity(
+            if not catalog_source:
+                identity = declared_pins.skill_pin_identity(
                     dep_ref,
                     current_deps,
                     default_registry,
                     dependency_reference_cls=DependencyReference,
+                    folds_casing=bool(skill_subset) or not dep_ref.reference,
                 )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
@@ -384,6 +391,15 @@ def _resolve_package_references(
                 identity,
                 dependency_reference_cls=DependencyReference,
                 logger=logger,
+            )
+            declared_ref = declared_pins.adopt_declared_version(
+                dep_ref,
+                current_deps,
+                identity,
+                default_registry,
+                catalog_source=catalog_source,
+                selecting=skill_subset_from_cli,
+                dependency_reference_cls=DependencyReference,
             )
             kept_declaration = apply_cli_skill_pin(
                 dep_ref,
@@ -395,7 +411,12 @@ def _resolve_package_references(
                 default_registry=None if catalog_source else default_registry,
                 logger=logger,
             )
-            if skill_subset and dep_ref.source == "registry":
+            declared_pins.refuse_unrouted_skill_pin(dep_ref, declared_ref)
+            if (
+                existing_source_is_registry
+                or declared_ref is not None
+                or (skill_subset and dep_ref.source == "registry")
+            ):
                 # Routing can fold the casing; the install selects by this key.
                 canonical = dep_ref.to_canonical()
                 routed_identity = dep_ref.get_identity()
@@ -450,27 +471,28 @@ def _resolve_package_references(
             or existing_source_is_registry
             or should_skip_github_probe_for_dep(dep_ref, default_registry)
         ):
-            ref_ok, ref_err = validate_registry_ref(dep_ref)
+            ref_ok, ref_err = validate_registry_ref(declared_ref or dep_ref)
             if not ref_ok:
                 _reject(invalid_outcomes, logger, package, ref_err)
                 continue
             package_accessible = True
-        elif denied or is_git_semver_resolution_eligible(dep_ref):
+        elif denied:
             package_accessible = True
         else:
+            from ..install.errors import SshProbeConnectionError
             from ..utils.git_env import GitUrlRewriteError, GitUrlRewriteProbeError
 
             try:
-                package_accessible = _validate_package_exists(
+                package_accessible = _git_package_accessible(
                     package,
                     verbose=verbose,
                     auth_resolver=auth_resolver,
                     logger=logger,
-                    dep_ref=dep_ref,
+                    dep_ref=declared_pins.probe_reference(dep_ref, declared_ref),
                     protocol_pref=protocol_pref,
                     allow_protocol_fallback=allow_protocol_fallback,
                 )
-            except (GitUrlRewriteError, GitUrlRewriteProbeError) as exc:
+            except (GitUrlRewriteError, GitUrlRewriteProbeError, SshProbeConnectionError) as exc:
                 reason = str(exc)
                 _reject(invalid_outcomes, logger, package, reason)
                 continue
@@ -495,7 +517,8 @@ def _resolve_package_references(
                 continue
             _apm_yml_entries.update(requested_entries)
             _apm_yml_entries.setdefault(canonical, dep_ref.to_apm_yml_entry())
-            valid_outcomes.append((canonical, already_in_deps))
+            selector = declared_pins.install_selector(dep_ref, declared_ref, canonical)
+            valid_outcomes.append((selector, already_in_deps))
             if logger:
                 logger.validation_pass(canonical, already_in_deps, updates_existing_entry, dry_run)
             if not already_in_deps:
@@ -593,16 +616,15 @@ def _validate_and_add_packages_to_apm_yml(
     # ``default_host:``, and new entries strip only that host (req-mf-019).
     with manifest_host, project_marketplaces:
         dep_section, current_deps, other_deps = dependency_sections(data, dev=dev)
-        declared_requests = packages
-        if skill_subset:
-            from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
+        from apm_cli.install.skill_pin_identity import declared_skill_pin_requests
 
-            declared_requests = declared_skill_pin_requests(
-                packages,
-                other_deps,
-                _default_registry_for_cli,
-                dependency_reference_cls=DependencyReference,
-            )
+        declared_requests = declared_skill_pin_requests(
+            packages,
+            other_deps,
+            _default_registry_for_cli,
+            selecting=bool(skill_subset),
+            dependency_reference_cls=DependencyReference,
+        )
         cross_section = borrow_cross_section_declarations(
             declared_requests, current_deps, other_deps, dev=dev
         )
@@ -1071,6 +1093,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 )
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
+@refuse_project_install_in_apm_home
 @serialized_lifecycle_unless_fresh_preview("dry_run")
 @keeps_generated_marking(defer_to_frozen=True)
 def install(  # noqa: PLR0913
@@ -1151,6 +1174,7 @@ def install(  # noqa: PLR0913
     # even if logger init itself raised.
     install_started_at = time.perf_counter()
     summary_rendered = False
+    usage_refusal = False
     logger = dry_run_manifest_tmp = None
     command_result: InstallResult | None = None
     transaction: InstallTransaction | None = None
@@ -1346,30 +1370,7 @@ def install(  # noqa: PLR0913
                 # The local-bundle handler renders its own success summary.
                 summary_rendered = True
                 return
-            # IM7: path exists but isn't a recognised bundle.  For archive
-            # extensions (.zip / .tar.gz / .tgz) raise a targeted UsageError
-            # instead of falling through to the registry clone path.
-            # For bare directories we still fall through, because
-            # ``apm install ./packages/source-pkg`` is a supported local-path
-            # install that goes through the dependency-resolver pipeline.
-            _suffix = _probe.name.lower()
-            if _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
-                # Distinguish legacy --format apm bundles (apm.lock.yaml
-                # present, plugin.json absent) from arbitrary tarballs so
-                # the error message guides the user to the right next step.
-                from ..bundle.local_bundle import _looks_like_legacy_apm_bundle
-
-                if _looks_like_legacy_apm_bundle(_probe):
-                    raise click.UsageError(
-                        f"'{packages[0]}' was packed with '--format apm' (legacy format). "
-                        "'apm install <bundle>' requires the plugin format. "
-                        f"{either_sentence(BUNDLE_REPACK_PLUGIN, LEGACY_BUNDLE_UNPACK)}"
-                    )
-                raise click.UsageError(
-                    f"'{packages[0]}' is not a valid APM bundle archive "
-                    "(no plugin.json found at the bundle root). "
-                    f"{either_sentence(REGISTRY_PACKAGE_INSTALL, BUNDLE_REPACK_PLUGIN)}"
-                )
+            refuse_non_bundle_archive(_probe, packages)
         # IM8: --as is only meaningful for local-bundle installs.  If we get
         # here, no local bundle was detected, so reject --as instead of
         # silently ignoring it.
@@ -1679,6 +1680,8 @@ def install(  # noqa: PLR0913
     except click.UsageError:
         # Conflict matrix / argv parser raises UsageError -- let Click
         # render with exit code 2 and the standard "Usage: ..." prefix.
+        # A refusal is not an interruption (#6986).
+        usage_refusal = True
         raise
     except Exception as e:
         failure_logger = logger or InstallLogger(verbose=verbose, dry_run=dry_run)
@@ -1704,6 +1707,8 @@ def install(  # noqa: PLR0913
                     and command_result.disposition is InstallDisposition.FAILED
                 ):
                     logger.install_failed(elapsed_seconds=elapsed)
+                elif usage_refusal:
+                    logger.install_refused(elapsed_seconds=elapsed)
                 else:
                     logger.install_interrupted(elapsed_seconds=elapsed)
         # HACK(#852) cleanup: restore APM_VERBOSE so it stays scoped to this call.

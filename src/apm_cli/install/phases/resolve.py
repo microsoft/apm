@@ -22,6 +22,7 @@ from apm_cli.install.helpers.ref_reuse import (
 from apm_cli.install.helpers.ref_seed import seed_ref_resolver_from_lockfile
 from apm_cli.install.pipeline_entry import record_preview_resolution
 from apm_cli.install.presentation.resolution import report_resolved_dependencies
+from apm_cli.install.registry_wiring import replay_registry_selection
 from apm_cli.install.repository_access import not_found_next_step
 from apm_cli.install.source_helpers import (
     download_registry_package,
@@ -560,12 +561,8 @@ def _resolve_dependencies(
                     from apm_cli.drift import detect_ref_change as _detect_ref_change
 
                     if not _detect_ref_change(dep_ref, _locked_reg, update_refs=False):
-                        registry_resolver.download_from_lockfile(
-                            dep_ref,
-                            replacement_path,
-                            resolved_url=_locked_reg.resolved_url,
-                            resolved_hash=_locked_reg.resolved_hash,
-                            version=_locked_reg.version,
+                        replay_registry_selection(
+                            ctx, registry_resolver, dep_ref, replacement_path, _locked_reg
                         )
                         with callback_lock:
                             pending_callback_downloads[replacement_path] = (
