@@ -249,7 +249,10 @@ def keep_bundle_source(
     if source is None:
         del bundles[slug]
     else:
-        bundles[slug] = {"source": source.resolved, "source_typed": source.typed}
+        entry = {"source": source.resolved, "source_typed": source.typed}
+        if bundles.get(slug) == entry:
+            return True  # already kept as is: a reinstall from the same source writes nothing
+        bundles[slug] = entry
     try:
         written = _write_sources(state_root, workspace, bundles)
     except (OSError, ValueError):
@@ -516,19 +519,24 @@ class BundleRecordStage:
     committed: bool = False
     source_kept: bool = True
 
-    def replaced_source_blocker(self, *, user_scope: bool) -> str | None:
+    def _replaces_kept_source(self) -> bool:
+        """Keeping no keyed source, this install replaces another bundle's kept source
+        in this slot; a keyed entry's source wins, so it leaves nothing to forget."""
+        if self.state_root is None or (self.exec_types and self.approval_key):
+            return False
+        kept = _read_sources(self.state_root, self.scope_dir).get(self.slug)
+        return isinstance(kept, dict) and (
+            self.source is None or kept.get("source") != self.source.resolved
+        )
+
+    def replaced_source_blocker(self, *, user_scope: bool, failed: str | None = None) -> str | None:
         """Why this install must not start: keeping no keyed source, it would leave the
         kept source of the bundle it replaces in this slot, and that record cannot be
-        updated, so a path uninstall of the old bundle would select this one (#7277).
-        Checked before anything is written; ``None`` when the install may go on."""
-        if self.state_root is None or (self.exec_types and self.approval_key):
-            return None  # nothing kept, or the keyed entry's source wins
-        kept = _read_sources(self.state_root, self.scope_dir).get(self.slug)
-        if not isinstance(kept, dict) or (
-            self.source is not None and kept.get("source") == self.source.resolved
-        ):
+        updated (*failed* says why the update just failed), so a path uninstall of the
+        old bundle would select this one (#7277). ``None`` when the install may go on."""
+        if not self._replaces_kept_source():
             return None
-        why = _sources_blocker(self.state_root)
+        why = failed or _sources_blocker(self.state_root)
         if why is None:
             return None
         from ..core.deployment_ledger import LOCAL_STATE_DIR
@@ -541,14 +549,29 @@ class BundleRecordStage:
             "were made. Fix that file, then run the same command again."
         )
 
-    def refuse_replaced_source(self, logger: Any, *, user_scope: bool) -> None:
+    def refuse_replaced_source(
+        self, logger: Any, *, user_scope: bool, failed: str | None = None
+    ) -> None:
         """Stop the install before anything is written when :meth:`replaced_source_blocker`
         names a reason (#7277): log it once and raise the already-rendered failure."""
-        if why := self.replaced_source_blocker(user_scope=user_scope):
+        if why := self.replaced_source_blocker(user_scope=user_scope, failed=failed):
             from .errors import InstallFailureAlreadyRendered
 
             logger.error(why)
             raise InstallFailureAlreadyRendered("local bundle source record not updatable")
+
+    def forget_replaced_source(self, logger: Any, *, user_scope: bool) -> None:
+        """Write ahead (#7277, #7860): forget the kept source of the bundle this install
+        replaces before the first deploy write, so a path uninstall of that bundle never
+        selects this one; refuse with nothing changed when it cannot be forgotten. The
+        forget is a journaled write: a deploy put back puts it back too."""
+        if not self._replaces_kept_source():
+            return
+        try:
+            forget_bundle_source(self.state_root, self.scope_dir, self.slug)
+        except (OSError, ValueError) as exc:
+            failed = getattr(exc, "strerror", None) or str(exc)
+            self.refuse_replaced_source(logger, user_scope=user_scope, failed=failed)
 
     def commit(self) -> None:
         """Persist the staged entry once; later calls are no-ops."""

@@ -299,7 +299,8 @@ def install_local_bundle(  # noqa: PLR0913
         )
         if dry_run and refused_preview(logger):
             return  # under a block verdict the dry run shows only the refusal (#7426)
-        before_deploy()  # validated and admitted: only now may the scope re-check write
+        # Validated and admitted: only now may the kept sources and the scope re-check write.
+        _before_first_deploy_write(bundle_record, before_deploy, logger, user_scope=global_)
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
         result = deploy_with_selected_roots(
             deploy, targets, project_root, explicit, dry_run, logger, create_config
@@ -473,6 +474,14 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _before_first_deploy_write(bundle_record, before_deploy, logger, *, user_scope: bool) -> None:
+    """Write ahead (#7277, #7860): the replaced bundle's kept source is forgotten before
+    any deploy write, then the scope re-check runs."""
+    if bundle_record is not None:
+        bundle_record.forget_replaced_source(logger, user_scope=user_scope)
+    before_deploy()
 
 
 def _commit_bundle_record(bundle_record, logger, *, user_scope: bool) -> None:

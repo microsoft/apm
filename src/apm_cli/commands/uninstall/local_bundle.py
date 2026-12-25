@@ -23,7 +23,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from ...bundle.local_bundle import detect_local_bundle
 from ...install.local_bundle_selection import is_bare_name as _is_bare_name
@@ -1535,19 +1535,34 @@ def uninstall_local_bundles(
         )
         sys.exit(1)
     unconfirmed: dict[str, tuple[str, ...]] = {}
-    for slug in slugs:
-        if slug not in deployed:
-            continue
-        retired = retire_bundle_hooks(
-            root, targets, slug, lock_dir=lock_dir, reason=None, logger=logger
-        )
-        if retired.failed_paths:
-            unconfirmed[slug] = retired.failed_paths
-    if released and not unconfirmed:
-        # The kept scripts no bundle runs become the user's (#7387): no lock row claims them.
-        from ...install.local_bundle_hook_trust import _drop_lock_rows
+    gone: list[str] = []
+    try:
+        for slug in slugs:
+            if slug not in deployed:
+                continue
+            retired = retire_bundle_hooks(
+                root, targets, slug, lock_dir=lock_dir, reason=None, logger=logger
+            )
+            if retired.failed_paths:
+                unconfirmed[slug] = retired.failed_paths
+            else:
+                gone.append(slug)
+        if released and not unconfirmed:
+            # The kept scripts no bundle runs become the user's (#7387): no lock row claims them.
+            from ...install.local_bundle_hook_trust import _drop_lock_rows
 
-        _drop_lock_rows(lock_dir, released)
+            _drop_lock_rows(lock_dir, released)
+    except (OSError, ValueError) as exc:
+        _stop_after_failed_retirement(
+            exc,
+            slugs,
+            gone,
+            forgotten,
+            bundle_scope,
+            installed=installed,
+            scope=scope,
+            logger=logger,
+        )
     left = _owned(bundle_scope)
     for slug, paths in unconfirmed.items():
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))
@@ -1571,6 +1586,39 @@ def uninstall_local_bundles(
     _restore_or_report(failed, forgotten, bundle_scope, user, logger, "their files are repaired")
     if failed:
         sys.exit(1)
+
+
+def _stop_after_failed_retirement(
+    exc: Exception,
+    slugs: list[str],
+    gone: list[str],
+    forgotten: dict[str, dict],
+    bundle_scope: _BundleScope,
+    *,
+    installed: set[str],
+    scope: Any,
+    logger: Any,
+) -> NoReturn:
+    """Exit 1 after a retirement step raised before the lockfile write staged (#7277).
+
+    The bundles in *gone* are removed, their lockfile rows included, so their records
+    finish; every other forgotten source is kept again, and the step printed selects
+    just those bundles, by name where the name selects them, else by the same paths.
+    """
+    from ...core.scope import is_user_scope
+
+    user = is_user_scope(scope)
+    _finish_records(gone, bundle_scope, scope=scope, logger=logger)
+    left = [slug for slug in slugs if slug not in gone]
+    cause = f"Local bundle hooks were not all removed ({exc})."
+    if not left:
+        logger.error(cause)
+    elif _restore_or_report(
+        left, forgotten, bundle_scope, user, logger, "it is fixed", installed, cause=cause
+    ):
+        then = _retry(left, bundle_scope, user, restored=True, installed=installed - set(gone))
+        logger.error(f"{cause} Fix that{then}")
+    sys.exit(1)
 
 
 def _complete_once_committed(
@@ -1619,20 +1667,26 @@ def _restore_or_report(
     logger: Any,
     once: str,
     installed: set[str] | None = None,
-) -> None:
+    *,
+    cause: str = "",
+) -> bool:
     """Keep again the forgotten sources of *slugs*; when that fails too, name the file
-    and the step that still selects them, *once* the first failure is fixed (#7277).
-    *installed* is what the retry finds when the staged lockfile never lands."""
+    and the step that still selects them, *once* the first failure (*cause*, said
+    first) is fixed, and return False (#7277). *installed* is what the retry finds
+    when the staged lockfile never lands."""
     from ...install.local_bundle_pending import restore_bundle_sources
 
     root = bundle_scope.root
     kept = {slug: forgotten[slug] for slug in slugs if slug in forgotten}
-    if not restore_bundle_sources(root, bundle_scope.lock_dir, kept):
-        logger.error(
-            f"{_shown_state_path(root / _SOURCES_RECORD, bundle_scope, user)} could not be "
-            "updated either, so the same path no longer selects those bundles; once "
-            f"{once}{_retry(slugs, bundle_scope, user, restored=False, installed=installed)}"
-        )
+    if restore_bundle_sources(root, bundle_scope.lock_dir, kept):
+        return True
+    logger.error(
+        f"{cause + ' ' if cause else ''}"
+        f"{_shown_state_path(root / _SOURCES_RECORD, bundle_scope, user)} could not be "
+        "updated either, so the same path no longer selects those bundles; once "
+        f"{once}{_retry(slugs, bundle_scope, user, restored=False, installed=installed)}"
+    )
+    return False
 
 
 def _report_removed(

@@ -1699,3 +1699,309 @@ def test_a_name_step_for_an_option_like_slot_runs_as_printed(lifecycle_world, sc
     assert not _slot_files(root, slot), done_said
     assert _slot_files(root, "nb-other") == kept, done_said
     assert outside() == other_scope, done_said
+
+
+# The lockfile writability check fails while the second bundle's hooks retire.
+_SECOND_RETIREMENT_FAULT = (
+    "import errno, sys\n"
+    "import apm_cli.deps.lockfile as lockfile\n"
+    "_check = lockfile.ensure_lockfile_writable\n"
+    "def _retiring(frame):\n"
+    "    while frame is not None:\n"
+    "        if frame.f_code.co_name == 'retire_bundle_hooks':\n"
+    "            return frame.f_locals.get('slug')\n"
+    "        frame = frame.f_back\n"
+    "    return None\n"
+    "def ensure_lockfile_writable(path):\n"
+    "    if _retiring(sys._getframe(1)) == 'nb-other':\n"
+    "        raise PermissionError(errno.EACCES, 'Permission denied', str(path))\n"
+    "    return _check(path)\n"
+    "lockfile.ensure_lockfile_writable = ensure_lockfile_writable\n"
+)
+
+
+def test_a_failed_retirement_keeps_the_unretired_source_and_the_printed_step_finishes(
+    lifecycle_world,
+):
+    """Two keyless bundles uninstall by path in one command; the first one's hooks go,
+    then the lockfile cannot be written as the second one's retire. Exit 1, no
+    traceback, no removal claimed; the second one is untouched and its kept source
+    kept again, the lock matches disk, and the step the output prints, run as
+    printed, removes it; the audit then passes (#7277 review 5052892879)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    other = _twin(world, "o", name="nb-other")
+    _consumer(world, "keyless", a, other)
+    typed = (_typed(world, a), _typed(world, other))
+    for path in typed:
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    kept = _kept(world.project)
+    assert set(kept) == {_SLOT, "nb-other"}, kept
+    hooks_other = _slot_files(world.project, "nb-other")
+
+    failed, said = _run(world, "uninstall", *typed, preload=_SECOND_RETIREMENT_FAULT, fault=True)
+
+    assert failed.returncode == 1, said
+    assert "Local bundle hooks were not all removed" in said and "Traceback" not in said, said
+    assert "Removed hooks from local bundle" not in said, said
+    # nb-inst is gone, its lockfile rows included; nb-other is as it was.
+    assert not _slot_files(world.project, _SLOT), said
+    assert _slot_files(world.project, "nb-other") == hooks_other, said
+    _assert_lock_matches_disk(world)
+    assert _kept(world.project) == {"nb-other": kept["nb-other"]}, said
+    step = _printed_step(said)
+    assert step == "apm uninstall nb-other", said
+    done, done_said = _run(world, *shlex.split(step)[1:])
+    assert done.returncode == 0, done_said
+    assert "Removed hooks from local bundle 'nb-other'" in done_said, done_said
+    assert not _slot_files(world.project, _SLOT) and not _slot_files(world.project, "nb-other")
+    assert not (world.project / _SOURCES).exists(), done_said
+    _assert_lock_matches_disk(world)
+    audited, audit_said = _run(world, "audit", "--ci")
+    assert audited.returncode == 0, audit_said
+
+
+def test_an_identical_reinstall_writes_no_kept_source_and_never_warns(lifecycle_world):
+    """A keyless bundle is installed again from the same path, as typed before, while
+    the kept-source record cannot be written. Its entry already says exactly that, so
+    nothing is written: exit 0, no unkept-source warning, the record unchanged, and the
+    path uninstall still removes the hooks (#7277 review 5052892902)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    _consumer(world, "keyless", a)
+    typed_a = _typed(world, a)
+    installed, said = _run(world, "install", typed_a)
+    assert installed.returncode == 0, said
+    sources = (world.project / _SOURCES).read_bytes()
+
+    again, said = _run(world, "install", typed_a, preload=_SOURCES_WRITE_FAULT, fault=True)
+
+    assert again.returncode == 0, said
+    assert "Could not record where local bundle" not in said, said
+    assert (world.project / _SOURCES).read_bytes() == sources, said
+    removed, removed_said = _run(world, "uninstall", typed_a)
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert not _slot_files(world.project, _SLOT), removed_said
+
+
+def test_a_reinstall_typed_another_way_still_warns_when_its_source_cannot_be_kept(
+    lifecycle_world,
+):
+    """Control: the same bundle typed as an absolute path changes the entry (its typed
+    source), so the record must be written; when it cannot be, the install says so
+    once with the by-name step, as before (#7277 review 5052892902 control)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    _consumer(world, "keyless", a)
+    installed, said = _run(world, "install", _typed(world, a))
+    assert installed.returncode == 0, said
+
+    again, said = _run(world, "install", str(a), preload=_SOURCES_WRITE_FAULT, fault=True)
+
+    assert again.returncode == 0, said
+    named = f"Could not record where local bundle '{_SLOT}' came from in .apm-local"
+    assert said.count(named) == 1, said
+
+
+# Every file the local bundle's deploy writes is said on stderr.
+_DEPLOY_WRITE_TRACE = (
+    "import os as _os, sys as _sys\n"
+    "_traced = _os.replace\n"
+    "def _in_deploy(frame):\n"
+    "    while frame is not None:\n"
+    "        if frame.f_code.co_name == 'integrate_local_bundle':\n"
+    "            return True\n"
+    "        frame = frame.f_back\n"
+    "    return False\n"
+    "def _tracing(src, dst, *args, **kwargs):\n"
+    "    if _in_deploy(_sys._getframe(1)):\n"
+    "        _sys.stderr.write('DEPLOY-WRITE %s\\n' % (dst,))\n"
+    "    return _traced(src, dst, *args, **kwargs)\n"
+    "_os.replace = _tracing\n"
+)
+
+
+def test_a_keyless_replace_whose_kept_source_cannot_be_forgotten_installs_nothing(
+    lifecycle_world,
+):
+    """Keyless B replaces A in A's slot, and A's kept source cannot be forgotten. The
+    source record is written ahead of B's hooks, so the install refuses with nothing
+    changed: exit 1, A's hooks byte-identical, B not deployed, and the path uninstall
+    of A removes only A (#7277 review 5052970666)."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    other = _twin(world, "o", inline=True, name="nb-other")
+    _consumer(world, "keyless", a, b, other)
+    typed_a, typed_b = _typed(world, a), _typed(world, b)
+    for path in (typed_a, _typed(world, other)):
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    hooks_a, hooks_other = _slot_files(world.project, _SLOT), _slot_files(world.project, "nb-other")
+    before = _state(world)
+
+    refused, said = _run(
+        world, "install", typed_b, preload=_SOURCES_WRITE_FAULT + _DEPLOY_WRITE_TRACE, fault=True
+    )
+
+    assert refused.returncode == 1, said
+    assert ".apm-local/local-bundle-sources.json cannot be updated" in said, said
+    assert "no changes were made" in said, said
+    # Written ahead: B's deploy never wrote a byte, not even one put back later.
+    assert "DEPLOY-WRITE" not in said, said
+    assert _state(world) == before, said
+    removed, removed_said = _run(world, "uninstall", typed_a)
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert hooks_a and not _slot_files(world.project, _SLOT), removed_said
+    assert _slot_files(world.project, "nb-other") == hooks_other, removed_said
+    _assert_lock_matches_disk(world)
+
+
+# The local bundle's deploy writes one file, then the second write fails.
+_SECOND_DEPLOY_WRITE_FAULT = (
+    "import errno, os, sys\n"
+    "_replace, _seen = os.replace, [0]\n"
+    "def _deploying(frame):\n"
+    "    while frame is not None:\n"
+    "        if frame.f_code.co_name == 'integrate_local_bundle':\n"
+    "            return True\n"
+    "        frame = frame.f_back\n"
+    "    return False\n"
+    "def replace(src, dst, *args, **kwargs):\n"
+    "    if _deploying(sys._getframe(1)):\n"
+    "        _seen[0] += 1\n"
+    "        if _seen[0] == 2:\n"
+    "            raise PermissionError(errno.EACCES, 'Permission denied', str(dst))\n"
+    "    return _replace(src, dst, *args, **kwargs)\n"
+    "os.replace = replace\n"
+)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_keyless_replace_whose_deploy_fails_keeps_the_replaced_source(lifecycle_world, scope):
+    """Keyless B replaces A, the kept source of A is forgotten ahead, and B's deploy
+    then fails: the deploy journal puts A's files back and the forget with them, so
+    every byte is as before, and the path uninstall of A removes only A (#7277 review
+    5052970666)."""
+    world = lifecycle_world
+    root = world.home if scope == "user" else world.project
+    a, b = _twin(world, "a"), _twin(world, "b")
+    other = _twin(world, "o", inline=True, name="nb-other")
+    _consumer(world, "keyless", a, b, other, scope=scope)
+    typed_a, typed_b = _typed(world, a, scope), _typed(world, b, scope)
+    for path in (typed_a, _typed(world, other, scope)):
+        installed, said = _run(world, "install", path, scope=scope)
+        assert installed.returncode == 0, said
+    hooks_other = _slot_files(root, "nb-other")
+    assert _SLOT in _kept(root), said
+    before = _state(world)
+
+    failed, said = _run(
+        world, "install", typed_b, scope=scope, preload=_SECOND_DEPLOY_WRITE_FAULT, fault=True
+    )
+
+    assert failed.returncode == 1 and "Permission denied" in said, said
+    assert _state(world) == before, said
+    removed, removed_said = _run(world, "uninstall", typed_a, scope=scope)
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert not _slot_files(root, _SLOT), removed_said
+    assert _slot_files(root, "nb-other") == hooks_other, removed_said
+
+
+# The install's lockfile cannot be written once its bundle deployed.
+_AFTER_DEPLOY_FAULT = (
+    "import errno, sys\n"
+    "import apm_cli.deps.lockfile as lockfile\n"
+    "_check = lockfile.ensure_lockfile_writable\n"
+    "def _deployed(frame):\n"
+    "    while frame is not None:\n"
+    "        if frame.f_code.co_name == 'install_local_bundle':\n"
+    "            return 'result' in frame.f_locals\n"
+    "        frame = frame.f_back\n"
+    "    return False\n"
+    "def ensure_lockfile_writable(path):\n"
+    "    if _deployed(sys._getframe(1)):\n"
+    "        raise PermissionError(errno.EACCES, 'Permission denied', str(path))\n"
+    "    return _check(path)\n"
+    "lockfile.ensure_lockfile_writable = ensure_lockfile_writable\n"
+)
+
+
+def test_a_keyless_replace_put_back_after_deploy_keeps_the_replaced_source(lifecycle_world):
+    """Keyless B replaces A and deploys, then its lockfile cannot be written: the
+    install puts A's files back, so A's kept source, forgotten ahead, is kept again,
+    and the path uninstall of A removes only A (#7277 review 5052970666)."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    other = _twin(world, "o", inline=True, name="nb-other")
+    _consumer(world, "keyless", a, b, other)
+    typed_a, typed_b = _typed(world, a), _typed(world, b)
+    for path in (typed_a, _typed(world, other)):
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    hooks_other = _slot_files(world.project, "nb-other")
+    before = _state(world)
+
+    failed, said = _run(world, "install", typed_b, preload=_AFTER_DEPLOY_FAULT, fault=True)
+
+    assert failed.returncode == 1, said
+    assert "Deployed files restored to their previous state" in said, said
+    assert _state(world) == before, said
+    removed, removed_said = _run(world, "uninstall", typed_a)
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert not _slot_files(world.project, _SLOT), removed_said
+    assert _slot_files(world.project, "nb-other") == hooks_other, removed_said
+
+
+# The kept-sources write that would record B's source fails; any other write lands.
+_KEEP_B_WRITE_FAULT = (
+    "import errno, os\n"
+    "_replace = os.replace\n"
+    "def replace(src, dst, *args, **kwargs):\n"
+    "    if str(dst).endswith('local-bundle-sources.json'):\n"
+    "        with open(src, encoding='utf-8') as fh:\n"
+    "            if 'src-b' in fh.read():\n"
+    "                raise PermissionError(errno.EACCES, 'Permission denied', str(dst))\n"
+    "    return _replace(src, dst, *args, **kwargs)\n"
+    "os.replace = replace\n"
+)
+
+
+def test_a_keyless_replace_whose_source_keep_fails_never_lets_the_old_path_select_it(
+    lifecycle_world,
+):
+    """#7860: keyless B replaces A; A's kept source is forgotten ahead of the deploy,
+    and B's own source then cannot be kept. B installs and says so once. The path
+    uninstall of A exits 1, names why and prints the name step, with B in place; that
+    step, run as printed, removes B's hooks only, A's bundle and the other bundle
+    untouched (#7277 review 5052970666)."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    other = _twin(world, "o", inline=True, name="nb-other")
+    _consumer(world, "keyless", a, b, other)
+    typed_a, typed_b = _typed(world, a), _typed(world, b)
+    for path in (typed_a, _typed(world, other)):
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    hooks_other = _slot_files(world.project, "nb-other")
+    bundle_a = _tree(a)
+
+    replaced, said = _run(world, "install", typed_b, preload=_KEEP_B_WRITE_FAULT, fault=True)
+
+    assert replaced.returncode == 0, said
+    unkept = f"Could not record where local bundle '{_SLOT}' came from in .apm-local"
+    assert said.count(unkept) == 1, said
+    assert _SLOT not in _kept(world.project), said
+    hooks_b = _slot_files(world.project, _SLOT)
+    before = _state(world)
+    refused, refused_said = _run(world, "uninstall", typed_a)
+    assert refused.returncode == 1, refused_said
+    assert _state(world) == before and _slot_files(world.project, _SLOT) == hooks_b
+    step = _printed_step(refused_said)
+    assert step == f"apm uninstall {_SLOT}", refused_said
+    removed, removed_said = _run(world, *shlex.split(step)[1:])
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert not _slot_files(world.project, _SLOT), removed_said
+    assert _slot_files(world.project, "nb-other") == hooks_other, removed_said
+    assert _tree(a) == bundle_a, removed_said
+    _assert_lock_matches_disk(world)
