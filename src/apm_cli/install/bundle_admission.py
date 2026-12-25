@@ -557,6 +557,7 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     from ..utils.credential_rendering import (
         UNPRINTED_PACKAGE,
         holds_credential,
+        operand_placeholder,
         printable_package,
         unrecorded_package_step,
     )
@@ -570,7 +571,7 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     options = typed_install_options()
     if options is None:
         options = _RUN_OPTIONS
-    words: list[str] = []
+    words: list[str | tuple[str, str]] = []
     if bundle_arg is not None:
         # Under --root the cwd is the deploy root; 'apm pack' runs where the user is.
         if _is_bundle_source(get_source_root(InstallScope.PROJECT), bundle_info):
@@ -593,10 +594,11 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
         # A package argument can carry a credential (URL userinfo, a query token): the
         # step never reprints one; the reader types their own (#7874).
         words.extend(printable_package(word) for word in packages)
-    for option, value in options:
-        words.append(option)
-        if value is not None:
-            words.append(value if exact(value) else f"<your {option} value>")
+    for option, value in options:  # a value prints as its own placeholder (5053946208)
+        if value is None:
+            words.append(option)
+        else:
+            words.append((option, value if exact(value) else operand_placeholder(option)))
     if not words:
         return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
     # A word a Windows shell would expand prints as the placeholder of what it stands for.

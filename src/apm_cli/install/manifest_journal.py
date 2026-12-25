@@ -37,6 +37,7 @@ from typing import Any
 
 from apm_cli.utils.credential_rendering import (  # shell_words: callers import it here
     UNPRINTED_PACKAGE,
+    option_pairs,
     recorded_package,
     shell_words,
     unrecorded_package_step,
@@ -642,7 +643,7 @@ _LISTS = ("written", "packages", "options", "bootstrap_options")
 def _retry(record: dict[str, Any]) -> str:
     """The arguments of the exact ``apm install`` that repeats the interrupted add."""
     bootstrap = record["bootstrap_options"] if record["prior"] is None else []
-    words = [*record["options"], *bootstrap, *record["packages"]]
+    words = [*option_pairs([*record["options"], *bootstrap]), *record["packages"]]
     return shell_words(words, placeholder=UNPRINTED_PACKAGE)
 
 

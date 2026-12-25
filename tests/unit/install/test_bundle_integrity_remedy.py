@@ -369,3 +369,19 @@ def _quoted_step(words: str) -> str:
     """The printed ``apm install <words>`` in the quote the remedy wraps it in."""
     command = f"apm install {words}"
     return f'"{command}"' if "'" in command else f"'{command}'"
+
+
+def test_an_option_value_a_windows_shell_would_expand_prints_as_that_option_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5053946208: on Windows an option value a shell would expand inside double quotes
+    prints as <your OPTION value> with what to type there, never as the bundle path's
+    placeholder; the bundle path still prints as typed."""
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("apm_cli.utils.credential_rendering.os", SimpleNamespace(name="nt"))
+    message = _path_refusal(_changed_bundle(tmp_path), "./demo", "--as", "team$HOME")
+    assert "then run 'apm install ./demo --as \"<your --as value>\"' to install" in message
+    assert "Type the --as value you gave in place of <your --as value>." in message, message
+    assert UNPRINTED_BUNDLE_PATH not in message, message

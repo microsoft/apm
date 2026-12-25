@@ -1478,7 +1478,7 @@ def _confirm_first_approval(parked: list[tuple[ExecutableDeclaration, list[str]]
     from ..core.remediation import scoped_command
     from ..install.manifest_journal import shell_words
     from ..security.executables import _is_interactive
-    from ..utils.credential_rendering import UNPRINTED_PACKAGE, unrecorded_package_step
+    from ..utils import credential_rendering as rendering
 
     noun = "package" if len(parked) == 1 else "packages"
     _rich_warning(
@@ -1486,10 +1486,11 @@ def _confirm_first_approval(parked: list[tuple[ExecutableDeclaration, list[str]]
         f"{len(parked)} other {noun}:",
         symbol="warning",
     )
-    for decl, types in parked:
-        _rich_echo(f"      {_identity(decl)} ({', '.join(types)})")
+    shown = [rendering.printable_package(_identity(decl)) for decl, _ in parked]  # (#7874)
+    for word, (_, types) in zip(shown, parked, strict=True):
+        _rich_echo(f"      {word} ({', '.join(types)})")
     # Quoted for this platform's shell: cmd.exe keeps single quotes literally (5047455834).
-    names = shell_words([_identity(decl) for decl, _ in parked], placeholder=UNPRINTED_PACKAGE)
+    names = shell_words(shown, placeholder=rendering.UNPRINTED_PACKAGE)
     review = scoped_command("apm approve --pending")
     approve = scoped_command(f"apm approve {names}")
     if any(not decl.content_verified for decl, _ in parked):
@@ -1498,7 +1499,7 @@ def _confirm_first_approval(parked: list[tuple[ExecutableDeclaration, list[str]]
         _rich_echo(f"    Approve them: {approve}", soft_wrap=True)
     else:
         _rich_echo(f"    Review: {review}  |  Approve them: {approve}", soft_wrap=True)
-    if step := unrecorded_package_step(names):  # a word a Windows shell would expand
+    if step := rendering.unrecorded_package_step(names):  # a word a Windows shell would expand
         _rich_echo(f"   {step}", soft_wrap=True)
     if not _is_interactive():
         return True

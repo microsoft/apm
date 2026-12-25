@@ -1441,11 +1441,13 @@ def placeholder_refusal(packages: Any) -> str | None:
 _SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
 
 
-# A token shape inside a package word: SECRET_RE's shapes without its leading word
-# boundary, so one after "_" (a ref such as release_<token>) counts too (5050152586).
-# Package words only; the shared free-text rules keep their boundaries.
+# A token shape inside a package word: SECRET_RE's shapes with nothing required before
+# them, so one after "_", a letter or a digit counts too (5050152586, 5053946155). After
+# a letter or digit a gh?_ token needs its exact 36-character body: a name such as
+# laughs_and_tears_v2 stays as typed. Package words only; free-text rules keep theirs.
 _PACKAGE_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:github_pat_[A-Za-z0-9_]{20,}|gh[psour]_[A-Za-z0-9_]{20,}|"
+    r"(?:github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])gh[psour]_[A-Za-z0-9_]{20,}|"
+    r"gh[psour]_[A-Za-z0-9]{36}|"
     + gitlab_token_pattern()
     + r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,})"
 )
@@ -1465,6 +1467,8 @@ def holds_credential(word: str) -> bool:
     if is_hostile_encoding(word):
         return True
     for form in _decodings(word):
+        if _hidden_userinfo(form) is not None:
+            return True  # a "/", "?" or "#" in the userinfo ends the parser's authority
         users = [schemeless_userinfo(form)]  # a later "://" never hides it
         users += [m.group(1) for m in [_SCP_USER_RE.match(form)] if m]
         if any(user.partition(":")[2] for user in users):
@@ -1487,12 +1491,25 @@ def recorded_package(word: str) -> str:
     return UNPRINTED_PACKAGE if holds_credential(word) else word
 
 
+def operand_placeholder(option: str) -> str:
+    """Printed in place of *option*'s value the command cannot repeat: the reader types it."""
+    return f"<your {option} value>"
+
+
+_OPERAND_PLACEHOLDER_RE = re.compile(r"<your (--[a-z][a-z-]*) value>")
+
+
 def unrecorded_package_step(printed: str) -> str:
     """What a *printed* command needs when it shows a package as :data:`UNPRINTED_PACKAGE`
-    (a credential it never repeats, or a word a Windows shell would expand)."""
-    if UNPRINTED_PACKAGE not in printed:
-        return ""
-    return f" Type the package you gave in place of {UNPRINTED_PACKAGE}."
+    (a credential it never repeats, or a word a Windows shell would expand), or an option
+    value as :func:`operand_placeholder`."""
+    steps = [
+        f" Type the {option} value you gave in place of {operand_placeholder(option)}."
+        for option in dict.fromkeys(_OPERAND_PLACEHOLDER_RE.findall(printed))
+    ]
+    if UNPRINTED_PACKAGE in printed:
+        steps.insert(0, f" Type the package you gave in place of {UNPRINTED_PACKAGE}.")
+    return "".join(steps)
 
 
 def printable_package(word: str) -> str:
@@ -1529,15 +1546,40 @@ def _windows_word(word: str, placeholder: str = "<path>") -> str:
 
 
 def shell_words(
-    words: list[str], *, windows: bool | None = None, placeholder: str = "<path>"
+    words: list[str | tuple[str, str]],
+    *,
+    windows: bool | None = None,
+    placeholder: str = "<path>",
 ) -> str:
     """*words* as one command line for this platform's shell (*windows* overrides it). On
     Windows a word a shell would expand inside quotes prints as *placeholder*: a package
-    retry passes :data:`UNPRINTED_PACKAGE` and adds :func:`unrecorded_package_step`."""
+    retry passes :data:`UNPRINTED_PACKAGE` and adds :func:`unrecorded_package_step`. An
+    ``(option, value)`` pair prints as two words; its value's placeholder is
+    :func:`operand_placeholder`, never the package one (5053946208)."""
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    pairs: list[tuple[str, str]] = []  # each word with what it prints as when unprintable
+    for word in words:
+        if isinstance(word, tuple):
+            pairs += [(word[0], placeholder), (word[1], operand_placeholder(word[0]))]
+        else:
+            pairs.append((word, placeholder))
     # Words can come from data on disk: never echo control or ANSI bytes to the terminal.
-    safe = [printable_ascii_text(w) for w in words]
+    safe = [(printable_ascii_text(w), shown) for w, shown in pairs]
     if os.name == "nt" if windows is None else windows:
-        return " ".join(_windows_word(w, placeholder) for w in safe)
-    return " ".join(shlex.quote(w) for w in safe)
+        return " ".join(_windows_word(w, shown) for w, shown in safe)
+    return " ".join(shlex.quote(w) for w, _ in safe)
+
+
+# The recorded options that take a value: they print as (option, value) pairs.
+_VALUED_OPTIONS = frozenset({"--root", "--skill", "--target"})
+
+
+def option_pairs(options: list[str]) -> list[str | tuple[str, str]]:
+    """A flat recorded option list with each valued option paired with its value."""
+    words: list[str | tuple[str, str]] = []
+    rest = list(options)
+    while rest:
+        word = rest.pop(0)
+        words.append((word, rest.pop(0)) if word in _VALUED_OPTIONS and rest else word)
+    return words

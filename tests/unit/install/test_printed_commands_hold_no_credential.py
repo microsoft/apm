@@ -50,6 +50,9 @@ _CASES = [
     ("https://user:FAKE0 x@github.com/owner/repo", "FAKE0 x"),  # a short spaced password
     ("git:FAKE0 x@github.com:owner/repo", "FAKE0 x"),  # scheme-less, short and spaced
     (f"owner/repo/token={_SECRET}", _SECRET),  # a credential keyword outside a query
+    (f"owner/repo#release{_TOKEN_SHAPED}", _TOKEN_SHAPED),  # right after a letter
+    (f"owner/repo#v2{_TOKEN_SHAPED}", _TOKEN_SHAPED),  # right after a digit
+    ("https://user:FAKE0/x@github.com/owner/repo", "FAKE0/x"),  # a slash in the password
 ]
 # Userinfo without a password, long or token-shaped user: printed and recorded as typed.
 _AS_TYPED = [
@@ -75,9 +78,11 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _killed_add(workspace: Path, packages: list[str]) -> ManifestJournal:
+def _killed_add(
+    workspace: Path, packages: list[str], options: tuple[list[str], list[str]] = ([], [])
+) -> ManifestJournal:
     """The record a process killed after it wrote apm.yml leaves behind."""
-    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, packages)
+    journal = ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, packages, options)
     journal.expect(_ADDED.decode())
     (workspace / "apm.yml").write_bytes(_ADDED)
     return journal
@@ -107,6 +112,9 @@ def _said(logger: MagicMock) -> str:
         "spaced-password",
         "spaced-scheme-less-password",
         "keyword-in-path",
+        "token-after-a-letter",
+        "token-after-a-digit",
+        "slash-in-password",
     ],
 )
 def test_the_record_and_its_advice_never_hold_the_credential(
@@ -244,3 +252,40 @@ def test_a_record_the_replay_refuses_is_kept_byte_for_byte(workspace: Path) -> N
 
     assert journal.path.read_bytes() == before
     assert _SECRET not in _said(logger)
+
+
+def test_a_package_name_with_a_token_prefix_inside_a_word_is_printed_as_typed(
+    workspace: Path,
+) -> None:
+    """5053946155: only a whole token body after a letter is held back; a name that merely
+    holds the prefix inside a word is recorded and printed as typed."""
+    word = "acme/laughs_and_tears_collection_v2"
+    journal = _killed_add(workspace, [word])
+
+    assert json.loads(journal.path.read_text(encoding="utf-8"))["packages"] == [word]
+    logger = MagicMock()
+    replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+    said = _said(logger)
+    assert f"apm install {word}" in said, said
+    assert "<your-package>" not in said, said
+
+
+def test_an_option_value_a_windows_shell_would_expand_prints_as_that_option_value(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5053946208: on Windows a --root value a shell would expand inside double quotes
+    prints as <your --root value> with what to type there, never as <your-package>; the
+    package after it still prints as typed."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("apm_cli.utils.credential_rendering.os", SimpleNamespace(name="nt"))
+    _killed_add(workspace, ["acme/pkg"], (["--root", "C:\\work\\$HOME"], []))
+    logger = MagicMock()
+
+    replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+
+    said = _said(logger)
+    assert 'apm install --root "<your --root value>" acme/pkg' in said, said
+    assert "Type the --root value you gave in place of <your --root value>." in said, said
+    assert "<your-package>" not in said, said
+    assert (workspace / "apm.yml").read_bytes() == _PRIOR
