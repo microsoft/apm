@@ -1,5 +1,6 @@
 {
   "issue": 7944,
+  "pr": 7951,
   "fixed_in": "Unreleased",
   "summary": "apm uninstall _local/kit-1.0.0, with bundle kit's hooks deployed and a folder ./kit holding another bundle installed as 'other', printed 'apm uninstall kit'; run as printed, that step selected the folder as a path and removed the other bundle's hooks. The line now asks uninstall's one bare-name rule: it prints the name step only where that name selects the bundle, the move-aside step where a bundle-shaped folder of that name is taken first, and no step otherwise.",
   "failure_modes": [
