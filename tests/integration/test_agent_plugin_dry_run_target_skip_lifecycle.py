@@ -24,6 +24,8 @@ import pytest
 
 from apm_cli.agent_plugins.constants import MCP_SCHEMA_ID, PLUGIN_SCHEMA_ID
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.lens.ci_scope import CI_ENV_VARS
+from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -1005,6 +1007,8 @@ def test_a_refused_rerun_writes_no_personal_state(
         tmp_path, apm_binary_path, target
     )
     assert installed.returncode == 0, _evidence(installed)
+    # A developer's clone: a CI install changes nothing personal, so the control fails.
+    env = {name: value for name, value in env.items() if name not in CI_ENV_VARS}
     git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com")
     subprocess.run((*git, "init", "-q"), cwd=project, env=env, check=True)
     added = runner.run(("targets", "add", "cursor", "--local"), cwd=project, env=env)
@@ -1058,3 +1062,111 @@ def test_a_personal_runtime_counts_the_team_runtime_the_server_lands_on(
     )
     assert installed.returncode == 0, _evidence(installed)
     assert "dep-lsp" in (project / _CLAUDE_LSP).read_text(encoding="utf-8"), _evidence(installed)
+
+
+def test_a_personal_only_rerun_never_counts_the_team_s_mcp_row(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7570 review: a personal ``--target codex`` rerun in a Claude-team clone writes
+    no MCP server (MCP follows its exact list) while LSP keeps the team's claude. The
+    earlier run's Claude MCP row is MCP's, not LSP's: it never counts, so the rerun
+    that deploys nothing beside the skipped plugin is refused and changes nothing."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, "claude", with_plugin=True)
+    git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com")
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "team claude")):
+        subprocess.run((*git, *args), cwd=project, env=env, check=True)
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text("utf-8")
+    before = ArtifactSnapshot.capture(project)
+
+    rerun = runner.run(_with_policy(("install", "--target", "codex"), policy), cwd=project, env=env)
+
+    assert rerun.returncode == 1, _evidence(rerun)
+    assert "No selected target received a package" in rerun.stderr, _evidence(rerun)
+    changed = before.diff(ArtifactSnapshot.capture(project))
+    assert (changed.added, changed.removed, changed.changed) == (set(), set(), set()), (
+        changed,
+        _evidence(rerun),
+    )
+
+
+def test_a_blocked_lsp_edit_keeps_the_servers_the_run_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7570 review: only the #2796 refusal rolls a run back after its services stage.
+    With no Agent Plugin skipped, an edited APM-managed LSP entry that blocks its own
+    update fails the install as on main, and the MCP server another dependency added
+    in the same run stays configured."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, "claude", deps=())
+    lsp_yml = project / "vendor" / "lsp-only" / "apm.yml"
+    _write(
+        lsp_yml, "name: lsp-only\nversion: 1.0.0\ndependencies:\n  lsp:\n" + _lsp_entry("dep-lsp")
+    )
+    _write(project / "vendor" / "mcp-only" / "apm.yml", _MCP_ONLY)
+    manifest = "name: repro\nversion: 0.1.0\ntargets:\n  - claude\ndependencies:\n  apm:\n"
+    (project / "apm.yml").write_text(manifest + "    - ./vendor/lsp-only\n", encoding="ascii")
+    first = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert first.returncode == 0, _evidence(first)
+    config = project / _CLAUDE_LSP
+    config.write_text(
+        config.read_text("utf-8").replace("inert-language-server", "my-edit"), "utf-8"
+    )
+    lsp_yml.write_text(lsp_yml.read_text("utf-8").replace("inert-language-server", "v2-server"))
+    (project / "apm.yml").write_text(
+        manifest + "    - ./vendor/lsp-only\n    - ./vendor/mcp-only\n", encoding="ascii"
+    )
+
+    rerun = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    assert rerun.returncode == 1, _evidence(rerun)
+    assert "dep-lsp" in rerun.stdout + rerun.stderr, _evidence(rerun)
+    assert "my-edit" in config.read_text("utf-8"), _evidence(rerun)
+    assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text("utf-8"), _evidence(rerun)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+@pytest.mark.skipif(
+    driver.selected_driver() == "binary",
+    reason="engine-only: the interrupt seam (tests/integration/_deploy_kill) is a "
+    "sitecustomize hook the packaged binary does not load",
+)
+def test_an_interrupted_services_stage_restores_what_the_run_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7570 review: Ctrl+C in the services stage of a rerun whose verdict waits on it
+    (lockfile unchanged, the deploy journal held) keeps that journal, so the rollback
+    removes the ``.gitignore`` the run recreated."""
+    _runner, env, project, policy, installed = _configured_mcp_world(
+        tmp_path, apm_binary_path, "claude"
+    )
+    assert installed.returncode == 0, _evidence(installed)
+    (project / ".gitignore").unlink()
+    hook = Path(__file__).with_name("_deploy_kill")
+    faulted_env = {
+        **env,
+        "APM_TEST_INTERRUPT_PHASE": "apm_cli.install.phases.services:_reconcile:before",
+        "PYTHONPATH": os.pathsep.join(p for p in (str(hook), env.get("PYTHONPATH", "")) if p),
+    }
+
+    interrupted = subprocess.run(
+        (*driver.driver_command(), *_with_policy(("install",), policy)),
+        cwd=project,
+        env=driver.driver_env(faulted_env),
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+    assert interrupted.returncode != 0, interrupted.stdout + interrupted.stderr
+    assert not (project / ".gitignore").exists(), interrupted.stdout + interrupted.stderr

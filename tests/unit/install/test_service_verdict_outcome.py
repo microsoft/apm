@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -73,4 +73,39 @@ def test_an_excluded_runtime_never_vouches_for_the_verdict(
     decision.lsp_targets = ("claude",)
     result = ServiceIntegrationResult(0, 0, decision, runtime)
 
-    assert result.reconciled_runtimes(user_scope=False, exclude=exclude) == frozenset(expected)
+    mcp, lsp = result.reconciled_runtimes(user_scope=False, exclude=exclude)
+    assert mcp | lsp == frozenset(expected)
+
+
+def test_each_writer_vouches_only_for_its_own_runtimes() -> None:
+    """#7570 review: MCP's set (its own decision) and LSP's (the team's) stay apart, so
+    an LSP target never counts an earlier run's MCP row there, nor the reverse."""
+    from apm_cli.install.service_integration import ServiceIntegrationResult
+
+    team, personal = Mock(), Mock()
+    team.lsp_targets = ("claude",)
+    personal.runtime_targets_for_scope.return_value = ("codex",)
+    result = ServiceIntegrationResult(0, 0, team, None, personal)
+
+    assert result.reconciled_runtimes(user_scope=False) == (
+        frozenset({"codex"}),
+        frozenset({"claude"}),
+    )
+
+
+def test_an_interrupted_services_stage_keeps_the_held_journal() -> None:
+    """#7570 review: an interrupt inside the services stage never releases the deploy
+    journal it holds, so the transaction's rollback still restores every write."""
+    from apm_cli.install.phases import services
+
+    held = Mock()
+    ctx = Mock(journal_awaits_services=held, verdict_actions=[], tui=None)
+
+    with (
+        patch("apm_cli.install.phases.services._reconcile", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        services.run(ctx)
+
+    held.release_deploy_targets.assert_not_called()
+    assert ctx.journal_awaits_services is held

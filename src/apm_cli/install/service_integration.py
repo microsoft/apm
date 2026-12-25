@@ -48,30 +48,32 @@ class ServiceIntegrationResult:
 
     def reconciled_runtimes(
         self, *, user_scope: bool, exclude: str | None = None
-    ) -> frozenset[str]:
-        """The MCP and LSP runtimes this reconciliation wrote or verified (#7635).
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """The MCP runtimes and the LSP runtimes this reconciliation wrote or verified.
 
         A narrowed ``--target`` (or ``--runtime``) leaves an earlier run's rows for
         the runtimes it did not select in the lockfile; only these runtimes' rows are
-        this run's. They are the ones the writers used: the team-projected
-        ``--runtime``, else MCP's own decision and the team's LSP targets. A run whose
+        this run's (#7635). They are the ones each writer used: the team-projected
+        ``--runtime``, else MCP's own decision and the team's LSP targets, kept apart
+        so one writer's set never vouches for the other's rows (#7570). A run whose
         target decision names no runtime vouches for none, so no row counts and the
         #2796 verdict is judged as on v1.0.0. An ``--exclude``d runtime is one the
         writers skipped, an explicit ``--runtime`` included: it vouches for nothing.
         """
         decision = self.target_decision
         if self.runtime:
-            runtimes = [self.runtime]
+            mcp, lsp = [self.runtime], [self.runtime]
         elif decision is None:
-            return frozenset()
+            return frozenset(), frozenset()
         else:
             mcp = (self.mcp_decision or decision).runtime_targets_for_scope(user_scope=user_scope)
-            runtimes = [*(mcp or ()), *(decision.lsp_targets or ())]
+            mcp, lsp = list(mcp or ()), list(decision.lsp_targets or ())
         if exclude:
             from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
 
-            runtimes = filter_excluded_mcp_runtimes(runtimes, exclude)
-        return frozenset(runtimes)
+            mcp = filter_excluded_mcp_runtimes(mcp, exclude)
+            lsp = filter_excluded_mcp_runtimes(lsp, exclude)
+        return frozenset(mcp), frozenset(lsp)
 
 
 def run_service_integrations(  # noqa: PLR0913
@@ -362,14 +364,15 @@ def run_service_integrations(  # noqa: PLR0913
 
 
 def service_deploying_owners(
-    lock_path: Path, *, mcp: bool, lsp: bool, runtimes: frozenset[str]
+    lock_path: Path, *, mcp: bool, lsp: bool, runtimes: tuple[frozenset[str], frozenset[str]]
 ) -> frozenset[str]:
     """Declaring packages whose MCP or LSP servers reconciliation left on a target (#7559).
 
     Read from the lockfile the stage staged, or under ``--frozen`` verified: a
     server counts when a target lists it and its provenance names a dependency.
     Only the services this run's ``--only`` mode reconciles, on the *runtimes* it
-    reconciled, count: other rows are a prior run's (#7635). A root
+    reconciled, count: other rows are a prior run's (#7635). *runtimes* holds the
+    MCP set then the LSP set; each writer's rows match only its own (#7570). A root
     MCP server carries no provenance, a root
     LSP server names ``project:.`` and a local bundle names ``bundle:``: none counts.
     """
@@ -379,17 +382,22 @@ def service_deploying_owners(
     lock = LockFile.read(lock_path)
     if lock is None:
         return frozenset()
+    mcp_runtimes, lsp_runtimes = runtimes
     rows = []
     if mcp:
-        rows.append((lock.mcp_target_servers, lock.mcp_config_provenance, _mcp_dependency))
+        rows.append(
+            (lock.mcp_target_servers, lock.mcp_config_provenance, _mcp_dependency, mcp_runtimes)
+        )
     if lsp:
-        rows.append((lock.lsp_target_servers, lock.lsp_config_provenance, _lsp_dependency))
+        rows.append(
+            (lock.lsp_target_servers, lock.lsp_config_provenance, _lsp_dependency, lsp_runtimes)
+        )
     owners: set[str] = set()
-    for target_servers, provenance, names_dependency in rows:
+    for target_servers, provenance, names_dependency, selected_runtimes in rows:
         selected = {
             server
             for runtime, servers in target_servers.items()
-            if runtime in runtimes
+            if runtime in selected_runtimes
             for server in servers
         }
         for name in selected:

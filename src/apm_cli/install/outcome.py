@@ -325,8 +325,8 @@ def verdict_awaits_services(ctx: Any) -> bool:
     if ctx.lockfile_only or ctx.reconcile_services is None:
         return False
     result = result_from_install_context(ctx)
-    awaited = result.installed_count or result.deploy_eligible_count
-    return service_verdict_pending(result) and not awaited
+    # A package a selected target receives settles it; a merely installed one does not.
+    return service_verdict_pending(result) and not result.deploy_eligible_count
 
 
 def settle_service_deployments(result: InstallResult, owners: frozenset[str]) -> None:

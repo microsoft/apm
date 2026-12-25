@@ -24,12 +24,10 @@ def run(ctx: InstallContext) -> None:
     pipeline finishes (native registration included when the lockfile
     authority commits on that failure) and the caller raises it.
     """
-    try:
-        _reconcile(ctx)
-    finally:
-        held, ctx.journal_awaits_services = ctx.journal_awaits_services, None
-        if held is not None:  # the verdict is settled (a rollback already took the journal)
-            held.release_deploy_targets()
+    _reconcile(ctx)  # an interrupt keeps the journal held: the rollback restores from it
+    held, ctx.journal_awaits_services = ctx.journal_awaits_services, None
+    if held is not None:  # the verdict is settled (a rollback already took the journal)
+        held.release_deploy_targets()
     actions, ctx.verdict_actions = ctx.verdict_actions, []
     if actions and native_registration_allowed(ctx):  # the verdict holds: no rollback ran
         from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
@@ -54,7 +52,7 @@ def _reconcile(ctx: InstallContext) -> None:
     reconcile = ctx.reconcile_services
     if reconcile is None:
         return
-    from apm_cli.install.outcome import result_from_install_context
+    from apm_cli.install.outcome import TARGET_EXCLUDED_REFUSAL, result_from_install_context
     from apm_cli.models.results import InstallDisposition
 
     from .finalize import kept_overwrites_fail_install
@@ -73,8 +71,8 @@ def _reconcile(ctx: InstallContext) -> None:
         return
     # The #2796 verdict now counts the servers the stage configured (#7559).
     ctx.service_deploying_owners = getattr(reconcile, "deploying_owners", None)
-    if result_from_install_context(ctx).disposition is InstallDisposition.FAILED:
-        _refuse_without_deployment(ctx)
+    if result_from_install_context(ctx).refusal_reason == TARGET_EXCLUDED_REFUSAL:
+        _refuse_without_deployment(ctx)  # only that refusal: other failures keep writes
 
 
 class NothingDeployedError(RuntimeError):
