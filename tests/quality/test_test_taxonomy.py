@@ -811,6 +811,17 @@ def test_tm019_component_module_may_touch_the_filesystem() -> None:
             True,
             id="called-fixture-decorator",
         ),
+        pytest.param(
+            "from pytest import fixture as fx\n\n@fx\ndef workspace(tmp_path):\n    return tmp_path\n",
+            True,
+            id="aliased-fixture-decorator",
+        ),
+        pytest.param(
+            "import pytest as pt\n\n@pt.fixture(autouse=True)\n"
+            "def workspace(tmpdir):\n    return tmpdir\n",
+            True,
+            id="aliased-pytest-module",
+        ),
     ],
 )
 def test_tm019_filesystem_and_cli_detection(source: str, touches: bool) -> None:

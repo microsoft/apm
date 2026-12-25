@@ -149,21 +149,24 @@ def _calls_spawn(node: ast.AST, scope: dict[str, str]) -> bool:
     return qualified is not None and _is_spawn_target(qualified)
 
 
-def _is_test_or_fixture(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def _is_test_or_fixture(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, scope: dict[str, str]
+) -> bool:
     """Only tests and fixtures receive pytest fixtures by argument name."""
     if node.name.startswith("test"):
         return True
     for decorator in node.decorator_list:
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
         name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
-        if name == "fixture":
+        qualified = _qualified(target, scope) or ""
+        if name == "fixture" or qualified.rpartition(".")[2] == "fixture":
             return True
     return False
 
 
 def _reaches_filesystem_or_cli(node: ast.AST, scope: dict[str, str]) -> bool:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        if not _is_test_or_fixture(node):
+        if not _is_test_or_fixture(node, scope):
             return False
         arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
         return any(argument.arg in FILESYSTEM_FIXTURES for argument in arguments)
