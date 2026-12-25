@@ -42,6 +42,7 @@ def test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt(
         receipt_held=lambda _path: True,
         _physical_keys={skill.resolve().as_posix(): "k"},
         _records={"k": record},
+        _aliases={},
         locked_sources=None,
     )
 
@@ -58,3 +59,56 @@ def test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt(
 
     assert baselines == ({skill: digest} if adopted else {})
     assert skill.read_bytes() == (source / "SKILL.md").read_bytes()
+
+
+@pytest.mark.parametrize("admitted", [True, False], ids=["rename-admitted", "rename-not-admitted"])
+def test_a_renamed_package_recovers_its_own_rowless_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """A receipt written for ``pkg``, whose lock claim now names ``new`` (a package
+    identity rename). Once the install admits the proven rename, the session trusts
+    the receipt as ``new``'s, so ``new`` recovers its own rowless member, as
+    ``session.baseline`` does; without the admission nothing is trusted."""
+    from apm_cli.core.deployment_ledger import (
+        DeploymentLedgerCodec,
+        DeploymentMaterializationSession,
+    )
+    from apm_cli.core.deployment_state import DeploymentLedger, DeploymentRecord
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.integration.skill_adoption import own_receipt_baseline
+
+    target = KNOWN_TARGETS["claude"]
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    root = tmp_path / "consumer"
+    path = target.skills_deploy_path(root) / "s/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("rendered\n", encoding="utf-8")
+    digest = compute_file_hash(path)
+    locator = DeploymentLedgerCodec.locator_for_path(
+        path, project_root=root, target=target, scope=InstallScope.PROJECT
+    )
+
+    def lock(owner: str) -> LockFile:
+        locked = LockFile()
+        locked.dependencies[owner] = LockedDependency(repo_url=owner)
+        record = DeploymentRecord(locator, (owner,), owner, digest)
+        DeploymentLedgerCodec.apply_to_lockfile(
+            DeploymentLedger({locator.key: record}), locked, write_legacy_views=False
+        )
+        return locked
+
+    writer = DeploymentMaterializationSession(root, InstallScope.PROJECT, lock("pkg"))
+    writer.record({path: digest}, [target], "pkg")
+    writer.flush()
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, lock("new"))
+    if admitted:
+        session.admit_proven_renames({"pkg": "new"})
+
+    recovered = own_receipt_baseline(session, "new")(path, [target])
+
+    assert recovered == (digest if admitted else None)
+    assert own_receipt_baseline(session, "pkg")(path, [target]) is None
+    assert path.read_text(encoding="utf-8") == "rendered\n"
