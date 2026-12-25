@@ -229,6 +229,27 @@ def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, wor
     assert "<your-package>" not in said, said
 
 
+@pytest.mark.parametrize(
+    "word", ["C:\\pkgs\\a@b\\c", "C:/pkgs/a@b"], ids=["backslash-drive", "slash-drive"]
+)
+def test_a_drive_path_holding_an_at_is_recorded_and_printed_as_typed(
+    workspace: Path, word: str
+) -> None:
+    """5054533178 (QL): a Windows drive path is a local path, never user:password@host, so
+    it is recorded and printed as typed; redacting it would print a command that installs
+    something else."""
+    from apm_cli.install.manifest_journal import shell_words
+
+    journal = _killed_add(workspace, [word])
+
+    assert json.loads(journal.path.read_text(encoding="utf-8"))["packages"] == [word]
+    logger = MagicMock()
+    replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+    said = _said(logger)
+    assert f"apm install {shell_words([word])}" in said, said
+    assert "<your-package>" not in said, said
+
+
 def _old_record(workspace: Path, packages: list[str] | None = None) -> ManifestJournal:
     """A record as an earlier version left it: the package arguments kept as typed."""
     journal = _killed_add(workspace, ["./x"])
