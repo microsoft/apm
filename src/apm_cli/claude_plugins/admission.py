@@ -27,7 +27,12 @@ from apm_cli.models.apm_package import PackageInfo, PackageType
 from apm_cli.models.dependency.server_names import is_reserved_server_name
 from apm_cli.models.dependency.subsets import has_skill_selection
 from apm_cli.native_plugins.record import is_safe_plugin_name
-from apm_cli.native_plugins.scopes import CLAUDE, COPILOT, plugin_harnesses, record_harnesses
+from apm_cli.native_plugins.scopes import (
+    CLAUDE,
+    NativeRoutes,
+    plugin_harnesses,
+    record_harnesses,
+)
 from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
 from apm_cli.utils.content_hash import compute_native_plugin_hash
 from apm_cli.utils.path_security import PathTraversalError, has_symlink_component
@@ -77,6 +82,9 @@ class ClaudeNativePlugin:
     warning: str | None = None
     approved_pin: str | None = None
     harnesses: frozenset[str] = frozenset({CLAUDE})
+    # The harnesses its servers stay out of (scopes.withheld_service_harnesses); empty
+    # means ``harnesses`` (#7465).
+    service_withheld: frozenset[str] = frozenset()
     # Admitted as an Agent Plugin (always native), not a Claude-format plugin.
     agent_plugin: bool = False
     # The lock status a park records (#6825 review): denied for an org policy
@@ -656,6 +664,9 @@ def plan_native_claude_plugin(
     )
     if not harnesses:
         return None
+    from apm_cli.native_plugins.scopes import withheld_service_harnesses
+
+    withheld = withheld_service_harnesses(harnesses, targets)
     root = Path(package_info.install_path)
     from apm_cli.security.trust_fingerprint import seal_native_plugin
 
@@ -674,6 +685,7 @@ def plan_native_claude_plugin(
             fingerprint,
             parked=f"Parked native plugin {package_name}: {why}\n    {step}",
             harnesses=harnesses,
+            service_withheld=withheld,
             parked_status=status,
         )
 
@@ -728,6 +740,7 @@ def plan_native_claude_plugin(
             fingerprint,
             parked=note,
             harnesses=harnesses,
+            service_withheld=withheld,
             held=True,
         )
     parked = None
@@ -757,6 +770,7 @@ def plan_native_claude_plugin(
         warning=warning,
         approved_pin=getattr(verdict, "pin", None) if parked is None else None,
         harnesses=harnesses,
+        service_withheld=withheld,
         parked_status=None if parked is None else verdict.exec_status,
         keep_only=bin_step if parked is None and ships_bin and skip_bin else None,
     )
@@ -770,7 +784,7 @@ def _bin_consent_refusal(verdict: Any) -> bool:
 
 
 def native_service_runtimes(
-    package_key: str, locked: Any, run_keys: Collection[str] = ()
+    package_key: str, locked: Any, run_keys: NativeRoutes | None = None
 ) -> frozenset[str]:
     """Runtimes that load a dependency's MCP and LSP servers from its native plugin.
 
@@ -778,15 +792,14 @@ def native_service_runtimes(
     write them into that harness's config; a parked plugin is not deployed, so
     its servers must not reach those harnesses loose either. The lock's
     ``native_plugin`` record names the scope, and so the harnesses; *run_keys*
-    are plugins this install routed natively (admitted or parked) that have
-    no record, whose servers stay out of every harness that could load them.
+    maps each plugin this run routed natively (admitted or parked) that has no
+    record to the harnesses it was routed to, whose servers stay out of exactly
+    those: a harness that deploys the plugin loose gets them (#7465).
     """
     record = getattr(locked, "native_plugin", None)
     if record is not None:
         return record_harnesses(getattr(locked, "package_type", None), record.marketplace_path)
-    if package_key in run_keys:
-        return frozenset({CLAUDE, COPILOT})
-    return frozenset()
+    return frozenset((run_keys or {}).get(package_key, ()))
 
 
 def queue_native_claude(
@@ -803,7 +816,8 @@ def queue_native_claude(
         return
     native_keys = getattr(ctx, "claude_native_keys", None)
     if native_keys is not None:
-        native_keys.add(package_name)
+        withheld = getattr(plugin, "service_withheld", None) or plugin.harnesses
+        native_keys[package_name] = native_keys.get(package_name, frozenset()) | frozenset(withheld)
     if plugin.warning and diagnostics is not None:
         diagnostics.warn(plugin.warning, package=package_name)
     if plugin.parked and plugin.held:

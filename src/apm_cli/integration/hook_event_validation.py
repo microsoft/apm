@@ -103,7 +103,10 @@ def _shown_path(path: Path, project_root: Path) -> str:
 
 
 def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
-    """Restore sidecar ownership markers onto matching in-memory entries."""
+    """Restore sidecar ownership markers onto matching in-memory entries.
+
+    A record whose marker is not text names no owner, so it restores nothing (#7890).
+    """
     from apm_cli.integration.hook_live_owners import live_hook_owners, proving_owners
 
     live: list = []  # read once, and only when two owners record identical content
@@ -114,7 +117,7 @@ def reinject_apm_source_from_sidecar(hooks: dict, sidecar_data: dict) -> None:
         # One slot per (content, live owner), in sidecar order (R163, R163b).
         owners: dict[str, list[str]] = {}
         for sidecar_entry in sidecar_entries:
-            if isinstance(sidecar_entry, dict) and "_apm_source" in sidecar_entry:
+            if _owned_entry(sidecar_entry):
                 comparable = {k: v for k, v in sidecar_entry.items() if k != "_apm_source"}
                 found = owners.setdefault(json.dumps(comparable, sort_keys=True), [])
                 if sidecar_entry["_apm_source"] not in found:
