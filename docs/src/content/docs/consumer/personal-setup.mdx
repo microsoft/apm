@@ -43,13 +43,20 @@ may change.
    [i] Preview it in a checkout with: apm profile apply review --dry-run
    ```
 
-2. **Ignore the destination.** In the team checkout, after `apm install` has
-   run, tell git to ignore your skill folders. APM never writes ignore rules
-   for you:
+2. **Ignore every destination.** In the team checkout, after `apm install` has
+   run, tell git to ignore your skill folder *in each skill folder the team's
+   install deploys to*. A team that deploys through more than one harness
+   writes the same skill to more than one folder — `apm list` names them, and
+   `apm profile apply` refuses any destination that Git does not ignore. APM
+   never writes ignore rules for you:
 
    ```bash frame="terminal"
    echo '.claude/skills/my-review/' >> .git/info/exclude
+   echo '.agents/skills/my-review/' >> .git/info/exclude
    ```
+
+   A Claude-only team needs the first line only; the second is what a
+   `copilot,claude` team (the [quickstart](../../quickstart/) default) needs.
 
 3. **Preview.**
 
@@ -60,6 +67,7 @@ may change.
    ```text frame="none"
    [i] Dry run: applying profile 'review' would write:
      .claude/skills/my-review  (skill my-review from /home/you/skills/my-review)
+     .agents/skills/my-review  (skill my-review from /home/you/skills/my-review)
    [i] Nothing was written.
    ```
 
@@ -72,16 +80,23 @@ may change.
 
    ```text frame="none"
      .claude/skills/my-review
+     .agents/skills/my-review
    [+] Applied profile 'review': 1 skill(s) to this checkout only.
    [i] Undo with: apm profile reset review
    ```
 
-5. **Check.** `apm list` shows your copies next to the team's, and
-   `git status` stays clean:
+5. **Check.** `apm list` shows your copies next to the team's, in every folder
+   the team deploys to, and `git status` stays clean:
 
    ```text frame="none"
-   Harnesses: claude; profile: personal:review
+   Harnesses: claude, copilot; profile: personal:review
    ...
+   ./.claude/skills (2 copies)
+     NAME        KIND   SCOPE    STATUS                                 PACKAGE@PIN
+     my-review   skill  project  locked                             personal:review
+     team-style  skill  project  locked                            ./team-pkg@1.0.0
+
+   ./.agents/skills (2 copies)
      NAME        KIND   SCOPE    STATUS                                 PACKAGE@PIN
      my-review   skill  project  locked                             personal:review
      team-style  skill  project  locked                            ./team-pkg@1.0.0
