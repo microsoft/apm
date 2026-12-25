@@ -377,3 +377,26 @@ def test_kept_copy_with_a_dropped_recorded_member_is_stale(tmp_path: Path) -> No
     assert not _stale(source, destination)
     assert _stale(source, destination, recorded=[user_file])
     assert user_file.read_text(encoding="ascii") == "Mine.\n"
+
+
+def test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt(
+    tmp_path: Path,
+) -> None:
+    """#7990: a receipted member without a lock row is adopted for the package being
+    installed only when that package holds the receipt; another package's receipt for
+    the same path never vouches it in."""
+    from types import SimpleNamespace
+
+    update = _locked_update(tmp_path)
+    skill = update.destination / "SKILL.md"
+    digest = compute_file_hash(skill)
+    receipts = {"org/pkg": {skill.resolve().as_posix(): digest}}
+    update.integrator._materialization_session = SimpleNamespace(
+        baseline=lambda path, _targets: digest if path == skill else None,
+        receipt_held=lambda _path: True,
+        receipt_hashes=lambda owner: receipts.get(owner, {}),
+        locked_sources=None,
+    )
+    rowless = {"owned": lambda _path: False}
+    assert _locked_baselines(update, **rowless) == {skill: digest}
+    assert _locked_baselines(update, **rowless, owner="org/other") == {}

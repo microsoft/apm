@@ -175,6 +175,7 @@ def keep_shipped_members(
 
     session = integrator._materialization_session
     targets = integrator._skill_targets or ()
+    owned_baseline = own_receipt_baseline(session, integrator._skill_current_owner)
     shipped = _rendered_members(
         source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
     )
@@ -186,10 +187,36 @@ def keep_shipped_members(
             if not team_row_under_personal_write(session, entry):
                 integrator._skill_member_skipped(member)
             continue
-        digest = session.baseline(member, targets)
+        digest = owned_baseline(member, targets)
         if digest and compute_file_hash(member) == digest:
             integrator._skill_session_hashes[entry] = digest
             integrator._skill_files.append(member)
+
+
+def own_receipt_baseline(
+    session: Any, owner: str | None
+) -> Callable[[Path, Sequence[Any]], str | None]:
+    """The session's baseline, trusted only for a receipt *owner* holds (#7982 review).
+
+    A rowless member is recovered into the package being installed only on that
+    package's own receipt: another package's receipt for the same path (two packages
+    shipping one skill name) never moves the file into this package's lock row. The
+    owner's receipts are read once, on the first trusted baseline.
+    """
+    from apm_cli.utils.realpath import resolve_path
+
+    mine: dict[str, str] | None = None
+
+    def baseline(path: Path, targets: Sequence[Any]) -> str | None:
+        nonlocal mine
+        digest = session.baseline(path, targets)
+        if digest is None or owner is None:
+            return None
+        if mine is None:
+            mine = session.receipt_hashes(owner)
+        return digest if resolve_path(path).as_posix() in mine else None
+
+    return baseline
 
 
 def kept_copy_is_stale(
@@ -676,7 +703,8 @@ def skill_tree_baselines(
             shipped = _rendered_members(
                 source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
             )
-            vouched = {path: trusted(path) for path in rowless if path in shipped}
+            own = own_receipt_baseline(session, owner)
+            vouched = {path: own(path, targets) for path in rowless if path in shipped}
             reclaimed = {path: digest for path, digest in vouched.items() if digest} | reclaimed
         return reclaimed
     return {
