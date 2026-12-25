@@ -1702,6 +1702,12 @@ def install(  # noqa: PLR0913
             if transaction is not None
             else InstallResult(disposition=InstallDisposition.FAILED, exit_code=1, error=e)
         )
+    except SystemExit as e:
+        # Refusals raised as SystemExit(2) (e.g. "No harness detected") are
+        # usage refusals, not interruptions (#7954, #6986).
+        if e.code == 2:
+            usage_refusal = True
+        raise
     except click.UsageError:
         # Conflict matrix / argv parser raises UsageError -- let Click
         # render with exit code 2 and the standard "Usage: ..." prefix.
