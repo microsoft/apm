@@ -329,9 +329,6 @@ class APMFileHandler:
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
         with self.rebuilding:  # the observer and a settled re-check never rebuild at once
-            with self._pending_lock:
-                self._in_flight_signatures.pop(changed_file, None)
-                self.last_compile = time.time()
             read = _save_signature(changed_file)
             try:
                 if self.dry_run and self.recheck is not None:
@@ -344,6 +341,9 @@ class APMFileHandler:
             except Exception as e:
                 self._report_failure(changed_file, read, e)
                 return
+            finally:
+                with self._pending_lock:
+                    self._in_flight_signatures.pop(changed_file, None)
             self.reported_failure = None
 
     def _report_failure(

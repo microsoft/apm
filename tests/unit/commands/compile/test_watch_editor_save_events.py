@@ -206,6 +206,7 @@ def test_completing_write_clears_recheck_timer_entry(tmp_path: Path) -> None:
     assert handler._empty_rechecks == {}
     assert handler._empty_recheck_tokens == {}
     assert handler._pending_empty == set()
+    assert target.read_text(encoding="ascii") == "Prefer tabs.\n"
 
 
 def test_late_duplicate_truncate_samples_under_lock_after_timer_rebuilds(tmp_path: Path) -> None:
@@ -225,6 +226,7 @@ def test_late_duplicate_truncate_samples_under_lock_after_timer_rebuilds(tmp_pat
     handler.on_modified(_event(target))
     assert handler._empty_rechecks == {}
     assert rebuilt == [str(target)]
+    assert target.read_text(encoding="ascii") == "Prefer tabs.\n"
 
 
 def test_slow_rebuild_does_not_duplicate_completed_save_from_timer_and_event(
@@ -408,3 +410,64 @@ def test_modified_primitive_and_apm_yml_rebuild_with_debounce(tmp_path: Path) ->
     handler.on_modified(_event(manifest))
     assert rebuilt == [str(rule), str(manifest)]
     assert manifest.read_text(encoding="ascii") == "name: p\nversion: 1.0.0\n"
+
+
+def test_slow_queued_rebuild_dedups_late_duplicate_and_allows_new_save(tmp_path: Path) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("Initial.\n", encoding="ascii")
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=MagicMock(), verbose_detail=MagicMock()
+    )
+    handler = APMFileHandler("AGENTS.md", None, False, True, logger)
+    handler.recheck = None
+    handler.debounce_delay = 0.05
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    rebuilt: list[tuple[str, str]] = []
+
+    def slow_recompile(changed: str) -> None:
+        rebuilt.append((changed, Path(changed).read_text(encoding="ascii")))
+        if len(rebuilt) == 1:
+            first_started.set()
+            release_first.wait(timeout=5)
+
+    handler._recompile_locked = slow_recompile
+
+    # Hold self.rebuilding so the first save queues longer than debounce_delay.
+    blocker_entered = threading.Event()
+    release_blocker = threading.Event()
+
+    def hold_rebuild() -> None:
+        with handler.rebuilding:
+            blocker_entered.set()
+            release_blocker.wait(timeout=5)
+
+    blocker = threading.Thread(target=hold_rebuild, daemon=True)
+    blocker.start()
+    assert blocker_entered.wait(timeout=5)
+
+    first_thread = threading.Thread(target=handler.on_modified, args=(_event(target),), daemon=True)
+    first_thread.start()
+    time.sleep(0.08)  # accepted at T0, queued past debounce_delay
+    release_blocker.set()
+    blocker.join(timeout=5)
+    assert first_started.wait(timeout=5)
+
+    # Late duplicate of the same save during the slow rebuild -> no extra rebuild.
+    handler.on_modified(_event(target))
+
+    # A new, different save right after the slow rebuild starts -> rebuilt once.
+    target.write_text("Updated.\n", encoding="ascii")
+    second_thread = threading.Thread(
+        target=handler.on_modified, args=(_event(target),), daemon=True
+    )
+    second_thread.start()
+    time.sleep(0.02)
+
+    release_first.set()
+    first_thread.join(timeout=5)
+    second_thread.join(timeout=5)
+
+    assert rebuilt == [(str(target), "Initial.\n"), (str(target), "Updated.\n")]
+    assert target.read_text(encoding="ascii") == "Updated.\n"
