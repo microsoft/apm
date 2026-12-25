@@ -619,7 +619,7 @@ def bundle_hook_leftovers(
 
 
 def bundle_hook_identities(
-    project_root: Path, targets: Any, lock_paths: Collection[str]
+    project_root: Path, targets: Any, lock_paths: Collection[str], *, by_path: bool = False
 ) -> dict[str, set[str | None]]:
     """Return each slug with hook ownership left and the approval keys it records.
 
@@ -627,9 +627,14 @@ def bundle_hook_identities(
     keeps its key after the native entry is gone. ``None`` (or no key at all)
     means no content identity was recorded.
     """
+    # Kiro generates one filename per handler. Only the sidecar names its bundle.
+    configs = lock_paths
+    if by_path:
+        kiro = tuple(_hooks_dir_prefix(t.root_dir) for t in targets if t.name == "kiro")
+        configs = [value for value in lock_paths if not value.startswith(kiro)]
     found = {
         slug: set(state.keys)
-        for slug, state in deployed_bundle_hook_keys(project_root, targets, lock_paths).items()
+        for slug, state in deployed_bundle_hook_keys(project_root, targets, configs).items()
     }
     for slug, key in _sidecar_identities(project_root, targets):
         found.setdefault(slug, set()).add(key)

@@ -96,10 +96,16 @@ def run_service_integrations(  # noqa: PLR0913
     from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
 
     # Shared MCP/LSP files are the team's: personal harnesses are left out (S4).
-    from apm_cli.install.overlay_services import team_service_decision, team_service_runtime
+    from apm_cli.install.overlay_services import (
+        mcp_service_decision,
+        team_service_decision,
+        team_service_runtime,
+    )
 
     requested = target_decision
     target_decision = team_service_decision(ctx, target_decision, apm_package)
+    # An explicit MCP list is exact; LSP keeps the team projection above (#7278).
+    mcp_decision = mcp_service_decision(ctx, requested, apm_package, team=target_decision)
     runtime = team_service_runtime(ctx.runtime, requested, target_decision, ctx.logger)
     apm_modules_path = get_modules_dir(ctx.scope)
     apm_config = lsp_target_config(apm_package)
@@ -147,7 +153,7 @@ def run_service_integrations(  # noqa: PLR0913
             mcp_deps=mcp_deps,
             existing_lock=existing_lock,
             prepared_lsp=prepared_lsp,
-            target_context=(apm_config, target_decision, ctx.scope),
+            target_context=(apm_config, mcp_decision, ctx.scope),
             runtime=runtime,
         )
     prepared_mcp = None
@@ -188,8 +194,8 @@ def run_service_integrations(  # noqa: PLR0913
                 apm_config=apm_config,
                 project_root=ctx.project_root,
                 user_scope=ctx.scope is InstallScope.USER,
-                explicit_target=selected_target,
-                target_decision=target_decision,
+                explicit_target=mcp_decision.value if mcp_decision else explicit_target,
+                target_decision=mcp_decision,
                 scope=ctx.scope,
                 logger=ctx.logger,
                 verbose=ctx.verbose,
@@ -271,8 +277,8 @@ def run_service_integrations(  # noqa: PLR0913
             trust_transitive_mcp=ctx.trust_transitive_mcp,
             no_policy=ctx.no_policy,
             verbose=ctx.verbose,
-            explicit_target=target_decision.value if target_decision else None,
-            target_decision=target_decision,
+            explicit_target=mcp_decision.value if mcp_decision else None,
+            target_decision=mcp_decision,
             scope=ctx.scope,
             prepared=prepared_mcp,
             active_package_keys=active_package_keys,
@@ -316,7 +322,22 @@ def run_service_integrations(  # noqa: PLR0913
         # MCP writes are recorded only by this command's lockfile (#4697).
         refuse_unwritten_conflict=_staged_lockfile_unchanged(lock_path, lock_before_mcp),
     )
+    from apm_cli.install.overlay_services import name_personal_service_targets, personal_mcp_skipped
+
+    recorded = bool(mcp_deps or old_mcp_servers) or personal_mcp_skipped()  # (#7278)
+    name_personal_service_targets(
+        requested, mcp_decision, ctx.logger, writes=recorded or _stages_mcp(lock_path)
+    )
     return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
+
+
+def _stages_mcp(lock_path: Path) -> bool:
+    """Whether the lockfile this command staged records an MCP server (in memory)."""
+    from apm_cli.deps.lockfile_write_authority import staged_lockfile_document
+
+    staged = staged_lockfile_document(lock_path)
+    document = staged.document if staged is not None else None
+    return isinstance(document, dict) and bool(document.get("mcp_servers"))
 
 
 def named_install(ctx: Any) -> bool:

@@ -4023,9 +4023,10 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
 ) -> None:
     # #6907 Copilot service_integration:104 (QL FOLD): team kiro, only a root MCP server
     # (a services-only install), and a hand-written file in the MCP write's governed
-    # directory. `--target claude --runtime claude` lands the MCP write on kiro like
-    # `--target claude` alone, so `unmanaged_files: deny` judges that landing the same
-    # way: the install refuses and kiro's MCP config is never written.
+    # directory. #7278: an explicit list is exact for MCP, so `--target claude` (with or
+    # without `--runtime claude`) writes no MCP config: nothing lands on kiro, the deny
+    # has nothing to refuse, and one [i] line names claude. Team control: a plain install
+    # lands the MCP write on kiro, so `unmanaged_files: deny` refuses it as before.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(
@@ -4053,8 +4054,14 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
     result = bob.apm("install", *flags)
 
     args = _args(bob, result)
-    assert result.returncode == 1, args
-    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert result.returncode == 0, args
+    assert "unmanaged_files" not in result.stdout + result.stderr, args
+    assert "run 'apm targets add claude'" in result.stdout, args
+    assert (mcp.read_bytes() if mcp.exists() else None) == before, args
+    team = bob.apm("install")
+    args = _args(bob, team)
+    assert team.returncode == 1, args
+    assert "unmanaged_files" in team.stdout + team.stderr, args
     assert (mcp.read_bytes() if mcp.exists() else None) == before, args
 
 

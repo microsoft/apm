@@ -85,11 +85,14 @@ def _installed_slugs(bundle_scope: _BundleScope) -> set[str]:
     return set(_owned(bundle_scope)) | set(recorded_bundle_slugs(bundle_scope.lock_dir))
 
 
-def _identities(bundle_scope: _BundleScope) -> dict[str, set[str | None]]:
+def _identities(bundle_scope: _BundleScope, *, by_path: bool = False) -> dict[str, set[str | None]]:
     from ...install.local_bundle_hook_trust import bundle_hook_identities, local_bundle_paths
 
     return bundle_hook_identities(
-        bundle_scope.root, bundle_scope.targets, local_bundle_paths(bundle_scope.lock_dir)
+        bundle_scope.root,
+        bundle_scope.targets,
+        local_bundle_paths(bundle_scope.lock_dir),
+        by_path=by_path,
     )
 
 
@@ -143,7 +146,7 @@ def _path_slug(package: str, bundle_scope: _BundleScope, *, scope: Any, logger: 
         sys.exit(1)
     package_id, key = identity
     identities = _identities(bundle_scope)
-    matches, keyless = _candidates(package, key, identities, bundle_scope)
+    matches, keyless = _candidates(package, package_id, key, identities, bundle_scope)
     name = Path(package).name
     if not matches:
         _refuse_replaced_slot(package, package_id, key, identities, bundle_scope, scope, logger)
@@ -166,7 +169,11 @@ def _path_slug(package: str, bundle_scope: _BundleScope, *, scope: Any, logger: 
 
 
 def _candidates(
-    package: str, key: str, identities: dict[str, set[str | None]], bundle_scope: _BundleScope
+    package: str,
+    package_id: str,
+    key: str,
+    identities: dict[str, set[str | None]],
+    bundle_scope: _BundleScope,
 ) -> tuple[list[str], list[str]]:
     """``(matches, keyless)`` for the bundle at *package* with content *key*.
 
@@ -190,13 +197,31 @@ def _candidates(
         resolved = bundle_source(package)
         matches = sorted(slug for slug, source in sources.items() if source == resolved)
         elsewhere = set(sources) - set(matches) if matches else set()
+
     # Any hooks installed while the executables gate admitted everything recorded
     # no content identity, so such a copy could be this bundle under an alias.
-    keyless = sorted(
-        slug
-        for slug, keys in identities.items()
-        if (None in keys or not keys) and slug not in matches and slug not in elsewhere
-    )
+    def keyless_copies(owners):
+        return sorted(
+            slug
+            for slug, keys in owners.items()
+            if (None in keys or not keys) and slug not in matches and slug not in elsewhere
+        )
+
+    keyless = keyless_copies(identities)
+    if keyless and any(t.name == "kiro" for t in bundle_scope.targets):
+        from ...install.local_bundle_hook_trust import bundle_hooks_in_use
+
+        recorded = keyless_copies(_identities(bundle_scope, by_path=True))
+        slug = matches[0] if matches else package_id
+        # Dropping a filename must never turn a refusal into a removal.
+        if (
+            len(matches) > 1
+            or any(other != slug for other in recorded)
+            or bundle_hooks_in_use(
+                bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
+            )
+        ):
+            keyless = recorded
     return matches, keyless
 
 
@@ -309,6 +334,127 @@ def _resolve_scope(scope: Any, manifest_path: Path, logger: Any) -> _BundleScope
     # Hooks installed with --target may sit outside the manifest's targets.
     cleanup = bundle_hook_cleanup_targets(targets, user_scope=is_user_scope(scope))
     return _BundleScope(root, cleanup, get_apm_dir(scope), apm_package)
+
+
+_TRACKED_BY_HOOKS = (
+    "Bundles installed from a path are tracked only by their hooks; their other files are "
+    "listed under local_deployed_files in apm.lock.yaml and stay until removed by hand."
+)
+
+
+def local_bundle_truth(package: str) -> str | None:
+    """The line for *package*, a bare name or ``_local/`` key no dependency answers to,
+    while local bundles are deployed in the project; None when none are (#7534).
+
+    It never says "not installed": a bundle from a path is tracked only by its hooks,
+    so ``apm uninstall <name>`` is the step only for a bundle with hooks of that name.
+    """
+    from ...core.remediation import bound_user_scope
+    from ...core.scope import InstallScope, get_apm_dir, get_manifest_path
+    from ...install.local_bundle_hook_trust import local_bundle_paths
+    from ...install.local_bundle_pending import retiring_bundle_slugs
+
+    # Project scope only; user scope keeps its lines (#7830).
+    scope = InstallScope.PROJECT
+    if bound_user_scope():
+        return None
+    lock_dir = get_apm_dir(scope)
+    deployed = bool(local_bundle_paths(lock_dir))
+    # The hooks ``apm uninstall <name>`` removes, as uninstall_local_bundles finds them.
+    hooked = retiring_bundle_slugs(lock_dir, "hooks")
+    bundle_scope = _resolve_scope(scope, get_manifest_path(scope), None)
+    if isinstance(bundle_scope, str):  # hook targets unresolved: hooks cannot be ruled out
+        if not (deployed or hooked):
+            return None
+        return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS}"
+    hooked |= set(_owned(bundle_scope))
+    if not (deployed or hooked):
+        return None
+    # A bare name is the bundle name; ``_local/<name>-<version>`` is a name, then a
+    # version starting with a digit.
+    rest = package.removeprefix("_local/")
+    names = [
+        n
+        for n in hooked
+        if rest == n
+        or (
+            package.startswith("_local/")
+            and rest.startswith(f"{n}-")
+            and rest[len(n) + 1 :][:1].isdigit()
+        )
+    ]
+    if not names:
+        return (
+            f"{package} is not an APM dependency, and no local bundle with hooks has that "
+            f"name. {_TRACKED_BY_HOOKS}"
+        )
+    # The by-name remedy (local-bundle-uninstall-by-name), naming this bundle unless the
+    # name reads as an option; then the catalog's placeholder stays.
+    step = _by_name_remedy(scope)
+    name = max(names, key=len)
+    if not name.startswith("-"):
+        step = step.with_command(step.command.replace("<installed-name>", name))
+    return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} {step.sentence()}"
+
+
+def absent_package_line(package: str) -> str:
+    """The line for *package* nothing in the bound scope answers to: not installed, or,
+    while local bundles are deployed there, :func:`local_bundle_truth` (#7534)."""
+    from ...core.remediation import bound_user_scope
+
+    where = "in the user scope" if bound_user_scope() else "in this project"
+    return local_bundle_truth(package) or f"{package} is not installed {where}."
+
+
+def _local_keys_only(packages) -> bool:
+    """Every argument is a ``_local/`` key, not a path on disk (a bundle path such as
+    ``_local/demo`` goes to the bundle selector)."""
+    return bool(packages) and all(
+        str(p).startswith("_local/") and not Path(p).exists() for p in packages
+    )
+
+
+def announce_uninstall(logger, scope, manifest_path: Path, packages):
+    """Print the uninstall progress lines now, or return a callable printing them later.
+
+    A request naming only ``_local/`` keys is announced after
+    :func:`refuse_absent_local_keys` passes it, so a refused absent key prints
+    one line (#7534); every other request is announced at once, as before.
+    """
+    from ...core.scope import InstallScope
+    from .engine_support import _count_noun
+
+    def announce() -> None:
+        if scope is InstallScope.USER:
+            logger.progress(f"Uninstalling from user scope ({manifest_path.parent}/)")
+        logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
+
+    if _local_keys_only(packages):
+        return announce
+    announce()
+    return lambda: None
+
+
+def refuse_absent_local_keys(packages, current_deps: list, lockfile, logger, announce) -> None:
+    """Exit 1 with one line per key when every *package* is a ``_local/`` key nothing knows.
+
+    Judged on the command's own parsed manifest, inside its host and contract
+    scopes, and its lockfile: neither apm.yml (selection or local alias) nor the
+    lockfile (any row) answers to it, so there is nothing to map, retry or repair
+    and no progress line, remedy or retry summary is printed (#7534). Any other
+    request is *announce*d (:func:`announce_uninstall`) and falls through to the
+    normal selection.
+    """
+    from ...models.dependency.selection import local_key_known
+
+    if not _local_keys_only(packages) or any(
+        local_key_known(package, current_deps, lockfile) for package in packages
+    ):
+        announce()
+        return
+    for package in dict.fromkeys(packages):
+        logger.error(absent_package_line(package))
+    raise SystemExit(1)
 
 
 def select_local_bundles(
