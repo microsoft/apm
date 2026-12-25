@@ -782,3 +782,37 @@ def test_a_preload_crash_is_a_refusal_unless_it_declares_its_fault(
     crashed = CommandResult(("apm", "install"), 3, "", "", tmp_path)
 
     assert law_c.judged(crashed, law_c.injected_fault(env)) is refusal
+
+
+def _rootlink_world(tmp_path: Path, watched: bool):
+    """A world whose user root's folder is a package outside HOME (ROOTLINK, #7355)."""
+    project, home = tmp_path / "project", tmp_path / "home"
+    package = tmp_path / "elsewhere" / "claude-real"
+    (package / "hooks").mkdir(parents=True)
+    project.mkdir()
+    home.mkdir()
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    (package / "hooks" / "apm-hooks.json").write_text("{}", encoding="utf-8")
+    fields = {"project": project, "env": {"HOME": str(home)}}
+    if watched:
+        fields["watched"] = {"root-claude": package, "inside": home / "dotfiles"}
+    return type("W", (), fields)(), package
+
+
+@pytest.mark.parametrize("watched", [True, False], ids=["watched", "dropped-mutant"])
+def test_a_refusal_writing_into_a_watched_package_folder_is_seen_only_when_watched(
+    tmp_path: Path, watched: bool
+) -> None:
+    """A refusal that removes APM's hook file from a package folder outside HOME is red
+    because the world watches that folder; the mutant world that drops it from
+    ``watched`` lets the same write go unseen. A watched folder under HOME adds no root."""
+    world, package = _rootlink_world(tmp_path, watched)
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+    (package / "hooks" / "apm-hooks.json").unlink()
+    result = CommandResult(("apm", "uninstall", "-g", "b"), 1, "[x] refused", "", tmp_path)
+
+    found = law_c.unexempt(before, law_c.capture(roots), result=result)
+
+    assert set(roots) == ({"project", "home", "root-claude"} if watched else {"project", "home"})
+    assert found == (["root-claude:hooks/apm-hooks.json"] if watched else []), found

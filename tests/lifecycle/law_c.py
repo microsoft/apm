@@ -380,9 +380,10 @@ def _inside(path: Path, other: Path) -> bool:
 
 
 def world_roots(world) -> dict[str, Path]:
-    """The roots Law C watches for a driver world: project, HOME, APM_HOME, and for a
+    """The roots Law C watches for a driver world: project, HOME, APM_HOME, for a
     project below its git worktree root, that worktree's .git/apm and .git/info (APM's
-    state there; the rest of .git stays git's)."""
+    state there; the rest of .git stays git's), and the world's ``watched`` folders
+    outside all of those (a user root's link target)."""
     roots: dict[str, Path] = {}
     project = getattr(world, "project", None)
     if project is not None:
@@ -395,6 +396,9 @@ def world_roots(world) -> dict[str, Path]:
     apm_home = getattr(world, "apm_home", None) or env.get("APM_HOME")
     if apm_home and not any(_inside(Path(apm_home), root) for root in roots.values()):
         roots["apm_home"] = Path(apm_home)
+    for root_id, folder in (getattr(world, "watched", None) or {}).items():
+        if not any(_inside(Path(folder), root) for root in roots.values()):
+            roots[root_id] = Path(folder)
     return roots
 
 
