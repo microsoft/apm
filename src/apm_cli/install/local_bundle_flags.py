@@ -66,7 +66,7 @@ def without_flags_remedy(bad: list[str]) -> str:
         values = [value for value in values if value is not None]
         if param is None or not any(flag in param.opts for flag in bad):
             kept += [word, *values]
-    shown = shell_words([_shown(word) for word in kept])
+    shown = shell_words([_shown(word) for word in kept], windows=False)
     remedy = remediation.LOCAL_BUNDLE_WITHOUT_FLAGS.bind(args=shown, flags=", ".join(bad))
     return f"{remedy.sentence()}{hint}"
 
