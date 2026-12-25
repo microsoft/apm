@@ -1,5 +1,6 @@
 {
   "issue": 7833,
+  "pr": 8006,
   "fixed_in": "Unreleased",
   "summary": "On macOS, apm compile --watch emitted a modify event at the old path when apm.yml was moved away, causing APMFileHandler.on_modified to log 'File changed:' and rebuild from a missing manifest. APMFileHandler.on_modified and on_moved now check path existence against the watched root manifest: missing non-manifest files are ignored, and a missing root apm.yml logs one [!] warning per disappearance without rebuilding until the manifest returns.",
   "failure_modes": [
