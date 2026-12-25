@@ -74,6 +74,7 @@ def test_captured_inputs_survive_the_live_render_mutating_them(tmp_path) -> None
 
     captured = retired_renders._CAPTURES.pop(str(tmp_path))[str(target)]
     assert captured.values["hooks"]["PreToolUse"] == []
+    assert not target.exists()  # capturing writes nothing
 
 
 def test_an_unreadable_drifted_file_stays_drift_in_audit(tmp_path, monkeypatch) -> None:
@@ -98,6 +99,7 @@ def test_an_unreadable_drifted_file_stays_drift_in_audit(tmp_path, monkeypatch) 
         retired_renders._CAPTURES.pop(str(scratch.resolve()), None)
 
     assert marked == [finding]
+    assert (live / rel).read_text() == "{}\n"  # the proof writes nothing
 
 
 def test_an_unreadable_file_is_not_kept_by_a_frozen_install(tmp_path, monkeypatch) -> None:
@@ -121,6 +123,7 @@ def test_an_unreadable_file_is_not_kept_by_a_frozen_install(tmp_path, monkeypatc
 
     assert kept is False
     assert scope.kept == []
+    assert target.read_text() == "{}\n"  # the declined keep writes nothing
 
 
 def test_any_owning_render_can_prove_a_retired_file(tmp_path) -> None:
@@ -194,6 +197,7 @@ def test_an_external_copilot_home_retired_render_is_stale_only_when_untouched(
         retired_renders._CAPTURES.pop(str(scratch), None)
 
     assert [(f.path, f.kind) for f in marked] == [(str(live), kind)]
+    assert live.read_bytes() == retired + edit  # the proof writes nothing
 
 
 @pytest.mark.parametrize("text", ["# No link here.\n", "Read [the guide](../guide.md).\n"])
@@ -304,6 +308,7 @@ def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, l
     assert retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
     )
+    assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
 
 def test_the_earlier_render_proof_discovers_no_package_source(tmp_path, monkeypatch) -> None:
@@ -339,6 +344,7 @@ def test_the_earlier_render_proof_discovers_no_package_source(tmp_path, monkeypa
             )
 
     assert walks == []
+    assert live_q.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
 
 @pytest.mark.parametrize(
@@ -358,6 +364,7 @@ def test_a_resembling_parenthesised_link_is_not_claimed(tmp_path, deployed) -> N
     assert not retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
     )
+    assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
 
 def test_swapped_parenthesised_links_are_not_claimed(tmp_path) -> None:
@@ -382,19 +389,26 @@ def test_swapped_parenthesised_links_are_not_claimed(tmp_path) -> None:
     assert not retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
     )
+    assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
 
 @pytest.mark.parametrize(
-    ("pinned_manual", "kind"),
-    [(True, "stale"), (False, "modified")],
-    ids=["pinned-copy-proves-stale", "pinned-copy-missing-shows-drift"],
+    ("pinned_manual", "live_alias", "kind"),
+    [(True, False, "stale"), (False, False, "modified"), (True, True, "stale")],
+    ids=[
+        "pinned-copy-proves-stale",
+        "pinned-copy-missing-shows-drift",
+        "live-cache-alias-is-not-read",
+    ],
 )
 def test_audit_proof_on_a_cold_checkout_checks_the_pinned_copy(
-    tmp_path, pinned_manual, kind
+    tmp_path, pinned_manual, live_alias, kind
 ) -> None:
     """#7707 review: on a CI checkout with no live ``apm_modules`` the proof
     checks the referenced file in the pinned replay copy, so ``audit --ci``
-    does not report an unchanged pre-fix deployment as modified."""
+    does not report an unchanged pre-fix deployment as modified. The file is
+    also resolved in the copy: a live cache entry that names another file
+    does not change the proof (#7928 review)."""
     import os
 
     from apm_cli.install.drift import DriftFinding
@@ -416,6 +430,14 @@ def test_audit_proof_on_a_cold_checkout_checks_the_pinned_copy(
     manual = (
         live / "apm_modules" / "org" / "p-linked" / ".apm" / "context" / "manual(v2).context.md"
     )
+    if live_alias:
+        other = manual.with_name("other.md")
+        other.parent.mkdir(parents=True)
+        other.write_text("# Other\n", encoding="ascii")
+        try:
+            manual.symlink_to(other)
+        except OSError:
+            pytest.skip("symlinks are not available")
     new = os.path.relpath(manual, deployed.parent).replace("\\", "/")
     replayed = scratch / rel
     replayed.parent.mkdir(parents=True)
@@ -554,6 +576,7 @@ def test_a_primitive_named_ancestor_folder_does_not_pick_the_layout(tmp_path) ->
     assert retired_renders.trusts_earlier_spelling(
         rendered, deployed, live, parenthesised_only=True
     )
+    assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
 
 @pytest.mark.parametrize("source", ["project-local", "package"])
@@ -602,3 +625,25 @@ def test_a_project_under_an_ancestor_apm_modules_folder_proves_its_earlier_rende
     )
 
     assert [(f.path, f.kind) for f in marked] == [(rel, "stale")]
+
+
+def test_a_working_alias_link_with_no_locked_hash_is_not_an_earlier_render(tmp_path) -> None:
+    """#7928 review: with no locked hash binding the bytes, a differing link is judged
+    by where it really leads. A link through a folder of the user's own that reaches
+    today's target is not a broken pre-#7705 link, so it is not claimed; a caller that
+    bound the bytes to their locked hash keeps the lexical judgment."""
+    import os
+
+    live, rendered, _old = _parenthesised_world(tmp_path, "skill")
+    context = tmp_path / "apm_modules" / "org" / "p-linked" / ".apm" / "context"
+    try:
+        (tmp_path / "context").symlink_to(context, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    alias = "../../../context/manual(v2).context.md"
+    assert os.path.isfile(live.parent / alias)
+    deployed = f"Read [the manual]({alias}).\n".encode("ascii")
+
+    assert not retired_renders.trusts_earlier_spelling(rendered, deployed, live)
+    assert retired_renders.trusts_earlier_spelling(rendered, deployed, live, hash_bound=True)
+    assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing

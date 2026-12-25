@@ -238,3 +238,6 @@ def test_a_changed_earlier_render_stays_drift_after_upgrade(lifecycle_world, con
 
     assert frozen.returncode == 1, f"{control}: {_said(frozen)}"
     assert audited.returncode == 1, f"{control}: {_said(audited)}"
+    rel = deployed.relative_to(world.project).as_posix()
+    for result in (frozen, audited):  # the drift diagnostic names the file
+        assert rel in result.stdout + result.stderr, f"{control}: {_said(result)}"

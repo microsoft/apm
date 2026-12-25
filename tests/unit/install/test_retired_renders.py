@@ -9,6 +9,7 @@ pinned here in the same change.
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import replace
 
 import pytest
@@ -193,7 +194,7 @@ def test_an_old_link_that_reaches_the_real_target_is_left_to_the_spelling_proof(
     """Condition (3): today's link names the target through a linked folder; an old
     link spelled from the deployed folder to its REAL path reaches it, so it is not
     a broken pre-#7705 link (only the #7410 spelling proof may claim it)."""
-    found = "/store/p-linked/.apm/context/manual(v2).context.md"
+    found = os.path.normpath("/store/p-linked/.apm/context/manual(v2).context.md")
     old = "../../../../store/p-linked/.apm/context/manual(v2).context.md"
     assert old != _NEW
     assert not retired_renders._unrewritten_parenthesised(old, _NEW, found, _FOLDER)
