@@ -26,6 +26,7 @@ from ...models.apm_package import DependencyReference
 from ...models.dependency.selection import (
     DependencySelection,
     DependencySelectionStatus,
+    local_key_known,
     manifest_declarations_of,
     select_manifest_dependency,
     select_marketplace_declaration,
@@ -42,6 +43,7 @@ from .hook_keeps import (
     _warn_emptied_hook_files_kept,
     note_kept_hook_path,
 )
+from .local_bundle import _local_keys_only, absent_package_line, local_bundle_truth
 from .local_survivors import (
     _reintegration_error_detail,
     _surviving_local_refs_at_install_path,
@@ -672,6 +674,7 @@ def _validate_uninstall_packages(
                 logger.error(
                     _mcp_server_hint(package, lockfile)
                     # A bare name: an installed local bundle was selected before this.
+                    or local_bundle_truth(package)
                     or f"{package} is not installed: no apm.yml dependency or local bundle "
                     "has that name. Use 'owner/repo', 'plugin-name@marketplace', a local "
                     "path, or a key copied from 'apm deps list'."
@@ -724,7 +727,12 @@ def _validate_uninstall_packages(
                 )
         else:
             packages_not_found.append(package)
-            if canonical_for_match.startswith("_local/"):
+            if _local_keys_only([canonical_for_match]) and not local_key_known(
+                canonical_for_match, current_deps, lockfile
+            ):
+                # Neither apm.yml nor the lockfile has it: nothing to map or repair (#7534).
+                logger.error(absent_package_line(display_label))
+            elif canonical_for_match.startswith("_local/"):
                 logger.error(
                     f"{display_label} could not be mapped to one declared local dependency. "
                     f"{LOCAL_DEPENDENCY_UNMAPPED.sentence()[:-1]}, or use one exact "

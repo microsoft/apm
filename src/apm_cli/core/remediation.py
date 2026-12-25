@@ -83,6 +83,11 @@ def _render_user_scope() -> bool:
     return bool(_COMMAND_USER_SCOPE) and _COMMAND_USER_SCOPE[-1]
 
 
+def bound_user_scope() -> bool:
+    """Whether the running command is bound to user scope (``-g``)."""
+    return _render_user_scope()
+
+
 @contextmanager
 def bound_remedy_root(root_word: str, before: str | None = None) -> Iterator[None]:
     """Print every install or compile remedy with ``--root <root_word>`` in this block.

@@ -1245,6 +1245,10 @@ IRRELEVANT_FIELDS = {
     **IRRELEVANT_FIELDS,
     "reader.target": "identity: the registry key the record joins on",
     "reader.doc_checked": "citation date",
+    "reader.companions": (
+        "display: other readers the skill read-overlap note names (#7225); never "
+        "scanned, never changes a written file or the lock"
+    ),
     "reader.sources.doc_url": "citation",
     "reader.sources.doc_checked": "citation date",
     "reader.order_rules.doc_url": "citation (rule_url in the JSON)",
