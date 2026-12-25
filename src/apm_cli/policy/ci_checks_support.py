@@ -127,8 +127,10 @@ def _recorded_skill_subset_mismatch(
     change which skills it holds. A plugin that cannot be read is reported as
     that error, never as missing skills (#7511).
     """
-    if not subset:
-        return None
+    from ..models.dependency.subsets import selects_no_skills
+
+    if not subset or selects_no_skills(subset):
+        return None  # a deliberate zero names no folder to find
 
     from types import SimpleNamespace
 

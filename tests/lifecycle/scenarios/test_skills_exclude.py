@@ -111,6 +111,8 @@ def test_excluding_every_skill_is_a_deliberate_zero(lifecycle_world: World) -> N
     again = driver.run(world, ("install", "--frozen"))
     assert again.returncode == 0, (again.stdout, again.stderr)
     assert _deployed(world) == []
+    audit = driver.run(world, ("audit", "--ci"))
+    assert audit.returncode == 0, (audit.stdout, audit.stderr)
 
 
 def test_unknown_excluded_name_fails_and_writes_nothing(lifecycle_world: World) -> None:
