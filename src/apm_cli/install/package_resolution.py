@@ -557,6 +557,24 @@ def cli_skill_subset(
     return None
 
 
+def _skill_reset_retry(dep_ref: Any, repo_url: str, *, dev: bool) -> str:
+    """Correct only the repository spelling, keeping the requested transport and ref."""
+    from apm_cli.core.remediation import SKILL_RESET_CASE
+
+    retry = copy(dep_ref)
+    retry.repo_url = repo_url
+    if retry.explicit_scheme:
+        entry = dependency_reference_to_yaml_entry(retry)
+        package = entry["git"]
+        if retry.virtual_path:
+            package += f"/{retry.virtual_path}"
+        package += f"#{retry.reference}"
+    else:
+        package = retry.to_display_reference()
+    args = ["--dev", package] if dev else [package]
+    return SKILL_RESET_CASE.bind(package=shlex.join(args)).sentence()
+
+
 def apply_cli_skill_pin(
     dep_ref: Any,
     cli_subset: builtins.tuple[str, ...] | None,
@@ -565,6 +583,7 @@ def apply_cli_skill_pin(
     apm_yml_entries: dict,
     *,
     dependency_reference_cls: Any,
+    cross_section: CrossSectionDeclarations | None = None,
     default_registry: str | None = None,
     logger: Any | None = None,
 ) -> bool | None:
@@ -577,8 +596,6 @@ def apply_cli_skill_pin(
     refreshed plain-string ``apm.yml`` entry under the reference's canonical key
     so manifest and on-disk state agree on the whole bundle (issue #1786 reset).
     """
-    from apm_cli.core.remediation import scoped_command
-
     identity = dep_ref.get_identity()
     if cli_subset:
         from apm_cli.install.skill_pin_identity import declared_pin_ref, keep_declared_fields
@@ -606,24 +623,19 @@ def apply_cli_skill_pin(
 
         # A case-preserving host can miss a declared package by identity. Never
         # append a second spelling when resetting its skill selection (#7688).
-        if (
-            default_registry
-            and dep_ref.reference
-            and get_existing_dep_ref_for_identity(
-                current_deps, identity, dependency_reference_cls=dependency_reference_cls
-            )
-            is None
-        ):
-            for declared in parsed_dependency_entries(current_deps, dependency_reference_cls):
-                if same_declared_package(declared, dep_ref):
-                    retry = copy(dep_ref)
-                    retry.repo_url = declared.repo_url
-                    command = scoped_command(
-                        f'apm install {shlex.quote(retry.to_display_reference())} --skill "*"'
+        if default_registry and dep_ref.reference:
+            # Cross-section borrowing only brings over an exact identity.
+            other_deps = cross_section.other_deps if cross_section else ()
+            for declared in parsed_dependency_entries(
+                [*current_deps, *other_deps], dependency_reference_cls
+            ):
+                if declared.get_identity() != identity and same_declared_package(declared, dep_ref):
+                    advice = _skill_reset_retry(
+                        dep_ref, declared.repo_url, dev=bool(cross_section and cross_section.dev)
                     )
                     raise ValueError(
                         f"Cannot reset skills for '{dep_ref.repo_url}': "
-                        f"apm.yml declares '{declared.repo_url}'. Run: {command}"
+                        f"apm.yml declares '{declared.repo_url}'. {advice}"
                     )
 
         dep_ref.skill_subset = None
@@ -643,7 +655,7 @@ def apply_cli_skill_pin(
         if logger:
             logger.verbose_detail(
                 f"    [i] {identity}: skill pin reset to full bundle "
-                f"(--skill '*'); a later bare '{scoped_command('apm install')}' deploys all skills"
+                "(--skill '*'); a later plain install deploys all skills"
             )
 
 
@@ -921,6 +933,7 @@ class CrossSectionDeclarations:
     dev: bool
     moved: tuple[str, ...] = ()
     borrowed: tuple[tuple[int, int, str], ...] = ()
+    other_deps: tuple[Any, ...] = ()
 
 
 def borrow_cross_section_declarations(
@@ -945,6 +958,7 @@ def borrow_cross_section_declarations(
         parse_dependency_entry,
     )
 
+    other_entries = tuple(other_deps)
     moved: builtins.list[str] = []
     borrowed: builtins.list[tuple[int, int, str]] = []
     for package in packages:
@@ -963,7 +977,7 @@ def borrow_cross_section_declarations(
             index = next(i for i, entry in enumerate(other_deps) if entry is declared[0])
             borrowed.append((index, len(current_deps), identity))
             current_deps.append(declared[0])
-    return CrossSectionDeclarations(dev, tuple(moved), tuple(borrowed))
+    return CrossSectionDeclarations(dev, tuple(moved), tuple(borrowed), other_entries)
 
 
 def settle_cross_section_declarations(
