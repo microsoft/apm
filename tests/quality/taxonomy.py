@@ -24,13 +24,22 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from scripts.test_static_facts import drives_installed_cli, module_markers
-from tests.quality.taxonomy_inventory_plugin import BEHAVIORAL_MARKERS, spawns_processes
+from tests.quality.taxonomy_inventory_plugin import (
+    BEHAVIORAL_MARKERS,
+    spawns_processes,
+    touches_filesystem_or_cli,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROMISE_CATALOG = REPO_ROOT / "tests" / "quality" / "promise-catalog.json"
 TAXONOMY_BASELINE = REPO_ROOT / "tests" / "quality" / "test_taxonomy_baseline.json"
 CATALOG_NAME = "tests/quality/promise-catalog.json"
-BASELINE_LISTS = ("misplaced_modules", "promise_exempt_modules", "unclassified_modules")
+BASELINE_LISTS = (
+    "filesystem_or_cli_unit_modules",
+    "misplaced_modules",
+    "promise_exempt_modules",
+    "unclassified_modules",
+)
 # Directories whose location fully determines the behavioral marker: every module
 # there drives the installed CLI through tests/lifecycle/driver.py. A module there
 # needs only its promise; the marker is applied at collection
@@ -153,6 +162,14 @@ def spawning_unit_message(module: str) -> str:
     )
 
 
+def filesystem_or_cli_unit_message(module: str) -> str:
+    return (
+        f"{module}: unit-marked module touches the filesystem or uses a CLI runner "
+        "(tmp_path, tmpdir, tempfile or CliRunner). Fix: mark it pytest.mark.component, "
+        "or keep it unit and test the logic without files or a CLI runner."
+    )
+
+
 def missing_promise_message(module: str, root: Path, promises: Mapping[str, str]) -> str:
     return (
         f"{module}: new test module carries no pytest.mark.promise. Fix: add "
@@ -237,6 +254,13 @@ def module_findings(
             found.append(unit_under_integration_message(module))
     if module.startswith("tests/unit/") and spawns_processes(source) and module not in misplaced:
         found.append(spawning_unit_message(module))
+    if (
+        module.startswith("tests/unit/")
+        and behavioral == ["unit"]
+        and touches_filesystem_or_cli(source)
+        and module not in baseline["filesystem_or_cli_unit_modules"]
+    ):
+        found.append(filesystem_or_cli_unit_message(module))
     declared = module_promises(tree)
     if not declared and module not in baseline["promise_exempt_modules"]:
         found.append(missing_promise_message(module, root, promises))
