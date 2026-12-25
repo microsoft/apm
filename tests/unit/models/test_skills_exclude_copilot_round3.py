@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from apm_cli.models.dependency.replacement import ReplacementBinding, ReplacementRequest
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.models.dependency.replacement import ReplacementBinding, ReplacementRequest
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
