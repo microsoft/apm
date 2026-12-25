@@ -1025,9 +1025,9 @@ def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFe
     mismatch = _verify_hash_pin(normalized, expected_hash, source_label)
     if mismatch is not None:
         if b"\r" in raw_bytes and mismatch.raw_bytes_hash:
-            mismatch.error = (
-                f"{mismatch.error}. Local policy files are hashed with LF line "
-                f"endings; use {mismatch.raw_bytes_hash}"
+            mismatch.error += (
+                ". Local policy files are hashed with line endings normalized to LF; "
+                "confirm the policy content is the approved version before changing policy.hash"
             )
         return mismatch
     try:
