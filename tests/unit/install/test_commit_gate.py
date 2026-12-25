@@ -801,12 +801,13 @@ def test_a_real_install_refuses_native_collisions_of_the_set_it_will_write(
     )
     monkeypatch.setattr("apm_cli.install.lsp.integration.lsp_target_config", lambda pkg: {})
     native = SimpleNamespace(dependency_ref=DependencyReference.parse("acme/native"))
-    routed = SimpleNamespace(harnesses=frozenset({"claude"}))
+    routed = SimpleNamespace(harnesses=frozenset({"claude"}), service_withheld=frozenset())
     write_plan = [(native, SimpleNamespace(claude_native=routed), None)]
     ctx = _mcp_ctx(
         install_mcp=True,
         apm_package=_mcp_package(),
         dry_run=dry_run,
+        targets=["claude", "copilot"],
         mcp_runtime="copilot",
         lsp_preflight=SimpleNamespace(runtime=None, exclude=()),
         target_decision=Mock(value="claude"),
