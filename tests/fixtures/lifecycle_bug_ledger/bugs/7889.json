@@ -1,0 +1,20 @@
+{
+  "issue": 7889,
+  "fixed_in": "Unreleased",
+  "summary": "The Windows remedy #7871 prints when apm_modules is a link (powershell -NoProfile -Command \"(Get-Item -LiteralPath apm_modules -Force).Delete()\") was never executed by a test: its lifecycle cell runs on Linux. An installed-CLI windows_compat cell now runs the printed line as printed, from cmd.exe and from Windows PowerShell, for a directory symlink and a junction, and proves the link is gone, its target byte-identical, and a second apm deps clean exits 0.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_deps_clean_link_remedy_windows.py::test_the_printed_remedy_removes_only_the_link[symlink-cmd]",
+    "tests/integration/test_deps_clean_link_remedy_windows.py::test_the_printed_remedy_removes_only_the_link[symlink-powershell]",
+    "tests/integration/test_deps_clean_link_remedy_windows.py::test_the_printed_remedy_removes_only_the_link[junction-cmd]",
+    "tests/integration/test_deps_clean_link_remedy_windows.py::test_the_printed_remedy_removes_only_the_link[junction-powershell]"
+  ],
+  "why_missed": "#7871's cell (test_deps_clean_prints_a_remedy_that_removes_only_the_link) runs in the Linux lifecycle lane, where the remedy is the POSIX rm line; no Windows lane ran the PowerShell line.",
+  "negative_control": "The cell runs only on the Windows Compatibility Gate (shard 4 of 4 selects it). Its oracle, run on Linux with the skip lifted and the printed POSIX line: green as printed; with the remedy mutated to one that leaves the link (rm -rf -- apm_modules/keep.bin), it fails at assert not os.path.lexists(project / 'apm_modules'). On a tree without #7871, deps clean prints no remedy, so the one-hint assertion fails."
+}
