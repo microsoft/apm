@@ -357,6 +357,22 @@ class TestParseAndBuildRuntimeCommand:
         assert copilot == "DEBUG=1 copilot --model gpt-4-preview --add-dir my-project"
         assert llm == "DEBUG=1 llm -m gpt-4-preview"
 
+    def test_env_prefix_preserves_quoted_values_containing_p_flag(self) -> None:
+        copilot = self.runner._parse_and_build_runtime_command(
+            "copilot",
+            'copilot --model "foo -p bar" -p my.prompt.md',
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        llm = self.runner._parse_and_build_runtime_command(
+            "llm",
+            "llm --system 'keep -p token' -p my.prompt.md",
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        assert copilot == 'DEBUG=1 copilot --model "foo -p bar"'
+        assert llm == "DEBUG=1 llm --system 'keep -p token'"
+
 
 # ---------------------------------------------------------------------------
 # ScriptRunner._build_* commands
@@ -397,6 +413,25 @@ class TestBuildCommands:
             self.runner._build_copilot_command("--print -p --model gpt-4-preview", "")
             == "copilot --print --model gpt-4-preview"
         )
+
+    def test_build_copilot_preserves_quoted_p_flag_tokens(self) -> None:
+        from apm_cli.core.script_runner import _strip_prompt_flag
+
+        assert (
+            self.runner._build_copilot_command('--model "foo -p bar"', "")
+            == 'copilot --model "foo -p bar"'
+        )
+        assert (
+            self.runner._build_copilot_command("--model 'foo -p bar' -p", "")
+            == "copilot --model 'foo -p bar'"
+        )
+        assert _strip_prompt_flag(r'--model "foo \" -p bar" -p', posix=True) == (
+            r'--model "foo \" -p bar"'
+        )
+        assert _strip_prompt_flag(r'--add-dir "C:\my -p dir\" -p', posix=False) == (
+            r'--add-dir "C:\my -p dir\"'
+        )
+        assert _strip_prompt_flag('foo "-p" \\-p -p bar', posix=True) == 'foo "-p" \\-p bar'
 
     def test_build_copilot_with_env_prefix(self) -> None:
         result = self.runner._build_copilot_command("", "", "ENV=v")

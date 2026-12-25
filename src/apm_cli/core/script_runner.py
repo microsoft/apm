@@ -25,9 +25,43 @@ def _folded(path: Path) -> PurePath:
     return PurePath(str(path).casefold())
 
 
-def _strip_prompt_flag(args: str) -> str:
-    """Remove only standalone ``-p`` flag tokens, leaving other flags and values intact."""
-    return re.sub(r"(?:^|\s)-p(?=\s|$)", "", args).strip()
+def _strip_prompt_flag(args: str, *, posix: bool | None = None) -> str:
+    """Remove only unquoted standalone ``-p`` flag tokens, preserving quoting."""
+    if posix is None:
+        posix = sys.platform != "win32"
+    tokens: list[str] = []
+    n = len(args)
+    i = 0
+    while i < n:
+        while i < n and args[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        quote: str | None = None
+        while i < n:
+            ch = args[i]
+            if quote is None:
+                if ch in ('"', "'"):
+                    quote = ch
+                    i += 1
+                elif posix and ch == "\\" and i + 1 < n:
+                    i += 2
+                elif ch.isspace():
+                    break
+                else:
+                    i += 1
+            elif posix and quote == '"' and ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == quote:
+                quote = None
+                i += 1
+            else:
+                i += 1
+        arg = args[start:i]
+        if arg != "-p":
+            tokens.append(arg)
+    return " ".join(tokens)
 
 
 class ScriptRunner:
