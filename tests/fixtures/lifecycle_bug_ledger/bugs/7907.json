@@ -1,0 +1,19 @@
+{
+  "issue": 7907,
+  "fixed_in": "Unreleased",
+  "summary": "Under a HOME with a space a packaged-script user hook is written as \"$HOME\"/..., but the shared packaged-script matcher (_root_forms in hook_merge_keeps) knew only $HOME/..., so after apm-hooks.json was deleted a reinstall kept the package's own entry as an unowned twin and recorded nothing, and uninstall left it. The matcher now also reads the quoted spelling. Introduced in train #7896; unreleased.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_deleted_hook_record_is_rebuilt_under_either_home[claude-spaced-home]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_deleted_hook_record_is_rebuilt_under_either_home[gemini-spaced-home]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_deleted_hook_record_is_rebuilt_under_either_home[claude-plain-home]",
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_a_deleted_hook_record_is_rebuilt_under_either_home[gemini-plain-home]"
+  ],
+  "why_missed": "The spaced-HOME cells always kept apm-hooks.json, so the record, not the matcher, recognised the entry; the matcher's own spec cell (now marked component) drives kept_script_claims, which reads commands through the shell first.",
+  "negative_control": "On main beed596d src the two spaced-home rows fail: install prints 'Kept a SessionStart/* hook entry ... APM has no record of writing it' and assert [] == [b'{...}'] (no apm-hooks.json); the plain-home rows pass on main and here. Mutant: the quoted forms dropped from _root_forms -> the two spaced-home rows fail."
+}
