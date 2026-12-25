@@ -239,8 +239,13 @@ def team_row_under_personal_write(session: Any, value: str) -> bool:
     receipt record holds is the lock's."""
     if session is None or not personal_writer(*_WRITER.get()):
         return False
-    receipts = {id(record) for record in session._records.values()}
-    return any(id(claim) not in receipts for claim in session._claims.get(value, ()))
+    # A receipt record is the session's record under its own locator key: one lookup
+    # per claim, never a scan of every receipt (cost O(claims), not O(claims * receipts)).
+    records = session._records
+    return any(
+        records.get(getattr(getattr(claim, "locator", None), "key", None)) is not claim
+        for claim in session._claims.get(value, ())
+    )
 
 
 def personal_force_replaced(rel_path: str, target_path: Path | None = None) -> str | None:
