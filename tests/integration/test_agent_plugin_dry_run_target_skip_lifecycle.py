@@ -25,6 +25,7 @@ import pytest
 from apm_cli.agent_plugins.constants import MCP_SCHEMA_ID, PLUGIN_SCHEMA_ID
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.lens.ci_scope import CI_ENV_VARS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.lifecycle import driver
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot
@@ -741,7 +742,7 @@ def test_an_auto_detected_install_counts_the_server_on_its_detected_target(
 
 
 _POST_INSTALL = (
-    "lifecycle:\n  post-install:\n    - type: command\n      run: touch post-install-ran\n"
+    "lifecycle:\n  post-install:\n    - type: command\n      run: echo x> post-install-ran\n"
 )
 
 
@@ -1064,8 +1065,13 @@ def test_a_personal_runtime_counts_the_team_runtime_the_server_lands_on(
     assert "dep-lsp" in (project / _CLAUDE_LSP).read_text(encoding="utf-8"), _evidence(installed)
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [("--target", "codex"), ("--target", "codex", "--runtime", "claude")],
+    ids=["target-codex", "target-codex-runtime-claude"],
+)
 def test_a_personal_only_rerun_never_counts_the_team_s_mcp_row(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, flags: tuple[str, ...]
 ) -> None:
     """#7570 review: a personal ``--target codex`` rerun in a Claude-team clone writes
     no MCP server (MCP follows its exact list) while LSP keeps the team's claude. The
@@ -1085,7 +1091,7 @@ def test_a_personal_only_rerun_never_counts_the_team_s_mcp_row(
     assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text("utf-8")
     before = ArtifactSnapshot.capture(project)
 
-    rerun = runner.run(_with_policy(("install", "--target", "codex"), policy), cwd=project, env=env)
+    rerun = runner.run(_with_policy(("install", *flags), policy), cwd=project, env=env)
 
     assert rerun.returncode == 1, _evidence(rerun)
     assert "No selected target received a package" in rerun.stderr, _evidence(rerun)
@@ -1170,3 +1176,58 @@ def test_an_interrupted_services_stage_restores_what_the_run_wrote(
 
     assert interrupted.returncode != 0, interrupted.stdout + interrupted.stderr
     assert not (project / ".gitignore").exists(), interrupted.stdout + interrupted.stderr
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_refused_rerun_that_retires_the_last_server_restores_its_write_receipt(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#7570 review: a rerun whose MCP-only sibling now targets another harness retires
+    the configured server and empties its write receipt, then the verdict refuses. The
+    rollback restores the receipt with the config and the lockfile: no byte changes."""
+    runner, env, project, policy, installed = _configured_mcp_world(
+        tmp_path, apm_binary_path, target
+    )
+    assert installed.returncode == 0, _evidence(installed)
+    server = project / "vendor" / "mcp-only" / "apm.yml"
+    server.write_text(_MCP_ONLY + "      targets: [copilot]\n", encoding="ascii")
+    home = Path(env["APM_HOME"]) if env.get("APM_HOME") else Path(env["HOME"]) / ".apm"
+    receipts = home / "deployment-receipts"
+    assert sorted(receipts.rglob("mcp/*.json")), sorted(map(str, home.rglob("*")))
+    before = (ArtifactSnapshot.capture(project), ArtifactSnapshot.capture(receipts))
+
+    rerun = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    assert rerun.returncode == 1, _evidence(rerun)
+    for snapshot in before:
+        changed = snapshot.diff(ArtifactSnapshot.capture(snapshot.root))
+        assert (changed.added, changed.removed, changed.changed) == (set(), set(), set()), (
+            snapshot.root,
+            changed,
+            _evidence(rerun),
+        )
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_frozen_install_counts_the_server_a_legacy_lock_adopts(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#7570 review: a lockfile written before MCP ownership was recorded (no
+    ``mcp_target_servers``) has its configured server adopted in memory by the MCP
+    writer; ``install --frozen`` counts that server beside the skipped plugin, so it
+    passes without writing the lock."""
+    runner, env, project, policy, installed = _configured_mcp_world(
+        tmp_path, apm_binary_path, target
+    )
+    assert installed.returncode == 0, _evidence(installed)
+    lock_path = project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    assert lock.pop("mcp_target_servers"), lock
+    dump_yaml(lock, lock_path)
+    before = ArtifactSnapshot.capture(project)
+
+    frozen = runner.run(_with_policy(("install", "--frozen"), policy), cwd=project, env=env)
+
+    assert frozen.returncode == 0, _evidence(frozen)
+    changed = before.diff(ArtifactSnapshot.capture(project))
+    assert "apm.lock.yaml" not in changed.changed, (changed, _evidence(frozen))

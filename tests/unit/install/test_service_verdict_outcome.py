@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 
@@ -93,19 +93,19 @@ def test_each_writer_vouches_only_for_its_own_runtimes() -> None:
     )
 
 
-def test_an_interrupted_services_stage_keeps_the_held_journal() -> None:
+def test_an_interrupted_services_stage_keeps_the_held_journal(tmp_path: Path) -> None:
     """#7570 review: an interrupt inside the services stage never releases the deploy
     journal it holds, so the transaction's rollback still restores every write."""
     from apm_cli.install.phases import services
 
     held = Mock()
-    ctx = Mock(journal_awaits_services=held, verdict_actions=[], tui=None)
+    context = InstallContext(project_root=tmp_path, apm_dir=tmp_path)
+    context.journal_awaits_services = held
+    context.reconcile_services = Mock(side_effect=KeyboardInterrupt)
 
-    with (
-        patch("apm_cli.install.phases.services._reconcile", side_effect=KeyboardInterrupt),
-        pytest.raises(KeyboardInterrupt),
-    ):
-        services.run(ctx)
+    with pytest.raises(KeyboardInterrupt):
+        services.run(context)
 
+    context.reconcile_services.assert_called_once()  # the interrupt came from the stage
     held.release_deploy_targets.assert_not_called()
-    assert ctx.journal_awaits_services is held
+    assert context.journal_awaits_services is held
