@@ -1106,6 +1106,59 @@ def test_a_failed_lockfile_commit_keeps_every_kept_source_and_the_retry_finishes
     _assert_lock_matches_disk(world)
 
 
+# The lockfile commit fails; after it, so does the kept-source record's restore.
+_COMMIT_THEN_RESTORE_FAULT = _LOCK_COMMIT_FAULT.replace(
+    "def _hit(name):\n    return str(name).endswith('apm.lock.yaml')\n",
+    "_lock_failed = []\n"
+    "def _hit(name):\n"
+    "    if str(name).endswith('apm.lock.yaml'):\n"
+    "        _lock_failed.append(name)\n"
+    "        return True\n"
+    "    return bool(_lock_failed) and str(name).endswith('local-bundle-sources.json')\n",
+)
+assert _COMMIT_THEN_RESTORE_FAULT != _LOCK_COMMIT_FAULT
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["hook-only", "scripts"])
+def test_a_failed_restore_after_a_failed_commit_names_the_sources_file_and_the_name_step(
+    lifecycle_world, inline
+):
+    """As above, and restoring the forgotten sources fails too. The command exits 1 with
+    no traceback and no removal claimed, names the kept-source file it could not update
+    and prints the name step the unchanged lockfile still selects; the third bundle's
+    entries are unchanged. Running that step as printed finishes, the lock matches disk
+    and the audit passes (#7277 review)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    other = _twin(world, "o", inline=inline, name="nb-other")
+    third = _twin(world, "t", inline=True, name="nb-third")
+    _consumer(world, "keyless", a, other, third)
+    typed = (_typed(world, a), _typed(world, other))
+    for path in (*typed, _typed(world, third)):
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    third_before = (_entries(world, "nb-third"), _slot_files(world.project, "nb-third"))
+
+    failed, said = _run(world, "uninstall", *typed, preload=_COMMIT_THEN_RESTORE_FAULT, fault=True)
+
+    assert failed.returncode == 1, said
+    assert "Could not generate apm.lock.yaml" in said and "Traceback" not in said, said
+    assert "Removed hooks from local bundle" not in said, said
+    assert ".apm-local/local-bundle-sources.json could not be updated either" in said, said
+    assert (_entries(world, "nb-third"), _slot_files(world.project, "nb-third")) == third_before
+    step = _printed_step(said)
+    assert step == f"apm uninstall {_SLOT} nb-other", said
+    done, done_said = _run(world, *shlex.split(step)[1:])
+    assert done.returncode == 0, done_said
+    assert _REMOVED in done_said, done_said
+    assert "Removed hooks from local bundle 'nb-other'" in done_said, done_said
+    assert set(_kept(world.project)) == {"nb-third"}, done_said
+    assert (_entries(world, "nb-third"), _slot_files(world.project, "nb-third")) == third_before
+    _assert_lock_matches_disk(world)
+    audited, audit_said = _run(world, "audit", "--ci")
+    assert audited.returncode == 0, audit_said
+
+
 def _declare_named_dependency(world) -> tuple[Path, dict[str, bytes]]:
     """Declare and install local package 'nb-inst' (the slot's name) beside the bundles;
     return apm.yml and the dependency's installed files, with their bytes."""

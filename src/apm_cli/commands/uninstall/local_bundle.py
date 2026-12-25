@@ -612,11 +612,14 @@ _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
 _SOURCES_RECORD = ".apm-local/local-bundle-sources.json"
 
 
-def _rerun_by_name(slugs: list[str], bundle_scope: _BundleScope, user: bool) -> str | None:
+def _rerun_by_name(
+    slugs: list[str], bundle_scope: _BundleScope, user: bool, installed: set[str] | None = None
+) -> str | None:
     """``then run '<uninstall> <slugs>' again``, selecting exactly *slugs* by name through
     the one bare-name rule, first moving aside each bundle-shaped ``./<slug>`` a path
-    reading would take; ``None`` when a name cannot select one of them (#7277)."""
-    installed = _installed_slugs(bundle_scope)
+    reading would take; ``None`` when a name cannot select one of them (#7277).
+    *installed* is the slugs the retry will find, when not those installed now."""
+    installed = _installed_slugs(bundle_scope) if installed is None else installed
     moves = [slug for slug in slugs if not name_selects(slug, installed)]
     if not all(selects_once_moved(slug, installed) for slug in moves):
         return None
@@ -624,11 +627,18 @@ def _rerun_by_name(slugs: list[str], bundle_scope: _BundleScope, user: bool) -> 
     return f"rename or move {', '.join('./' + slug for slug in moves)}, {step}" if moves else step
 
 
-def _retry(slugs: list[str], bundle_scope: _BundleScope, user: bool, *, restored: bool) -> str:
+def _retry(
+    slugs: list[str],
+    bundle_scope: _BundleScope,
+    user: bool,
+    *,
+    restored: bool,
+    installed: set[str] | None = None,
+) -> str:
     """The step after a failed update, ending a sentence: the name step where the one
     rule selects every slug; else, with their kept sources in place, the same command,
     which selects them again; else the name step after a move, or none (#7277)."""
-    by_name = _rerun_by_name(slugs, bundle_scope, user)
+    by_name = _rerun_by_name(slugs, bundle_scope, user, installed)
     if by_name and by_name.startswith("then "):
         return f", {by_name}."
     if restored:
@@ -1499,6 +1509,8 @@ def uninstall_local_bundles(
     # A keyless bundle's kept source goes before its hooks: a failed update removes
     # nothing, and the retry is the same command. A later failure keeps it again (#7277).
     user = is_user_scope(scope)
+    # What a retry selects by name if the staged lockfile never lands: as it is now.
+    installed = _installed_slugs(bundle_scope)
     forgotten: dict[str, dict] = {}
     try:
         for slug in slugs:
@@ -1547,6 +1559,7 @@ def uninstall_local_bundles(
         failed,
         forgotten,
         bundle_scope,
+        installed=installed,
         mcp_owners=mcp_owners,
         scope=scope,
         logger=logger,
@@ -1555,14 +1568,7 @@ def uninstall_local_bundles(
     # Every failure is reported, each with its own recovery step, before exiting.
     for slug in failed:
         _report_kept_hooks(logger, slug, ", ".join(left[slug]) or "merged hook configuration")
-    if not restore_bundle_sources(
-        root, lock_dir, {slug: forgotten[slug] for slug in failed if slug in forgotten}
-    ):
-        logger.error(
-            f"{_shown_state_path(root / _SOURCES_RECORD, bundle_scope, user)} could not be "
-            "updated either, so the same path no longer selects those bundles; once their "
-            f"files are repaired{_retry(failed, bundle_scope, user, restored=False)}"
-        )
+    _restore_or_report(failed, forgotten, bundle_scope, user, logger, "their files are repaired")
     if failed:
         sys.exit(1)
 
@@ -1573,6 +1579,7 @@ def _complete_once_committed(
     forgotten: dict[str, dict],
     bundle_scope: _BundleScope,
     *,
+    installed: set[str],
     mcp_owners: Any,
     scope: Any,
     logger: Any,
@@ -1584,14 +1591,14 @@ def _complete_once_committed(
     retiring note, and claims no removal: the same command by path finishes (#7277).
     With nothing staged it finishes now. *failed* bundles are reported by the caller.
     """
+    from ...core.scope import is_user_scope
     from ...deps.lockfile_write_authority import after_lockfile_commit, unless_lockfile_commits
-    from ...install.local_bundle_pending import restore_bundle_sources
 
     done = [slug for slug in slugs if slug not in failed]
-    root, lock_dir = bundle_scope.root, bundle_scope.lock_dir
+    user = is_user_scope(scope)
     unless_lockfile_commits(
-        lambda: restore_bundle_sources(
-            root, lock_dir, {slug: forgotten[slug] for slug in done if slug in forgotten}
+        lambda: _restore_or_report(
+            done, forgotten, bundle_scope, user, logger, "apm.lock.yaml can be written", installed
         )
     )
 
@@ -1602,6 +1609,30 @@ def _complete_once_committed(
             _report_removed(slugs, bundle_scope, mcp_owners, scope, logger, hooks_only)
 
     after_lockfile_commit(finish)
+
+
+def _restore_or_report(
+    slugs: list[str],
+    forgotten: dict[str, dict],
+    bundle_scope: _BundleScope,
+    user: bool,
+    logger: Any,
+    once: str,
+    installed: set[str] | None = None,
+) -> None:
+    """Keep again the forgotten sources of *slugs*; when that fails too, name the file
+    and the step that still selects them, *once* the first failure is fixed (#7277).
+    *installed* is what the retry finds when the staged lockfile never lands."""
+    from ...install.local_bundle_pending import restore_bundle_sources
+
+    root = bundle_scope.root
+    kept = {slug: forgotten[slug] for slug in slugs if slug in forgotten}
+    if not restore_bundle_sources(root, bundle_scope.lock_dir, kept):
+        logger.error(
+            f"{_shown_state_path(root / _SOURCES_RECORD, bundle_scope, user)} could not be "
+            "updated either, so the same path no longer selects those bundles; once "
+            f"{once}{_retry(slugs, bundle_scope, user, restored=False, installed=installed)}"
+        )
 
 
 def _report_removed(
