@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -558,6 +559,37 @@ def test_update_withholds_a_parked_plugin_lsp_server_as_install_does(
 
     assert _lsp_by_harness(world.home) == expected, _evidence(updated)
     assert _changed(after_install, world.snapshot()) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
+
+
+_DEPENDENCY_TARGETS_7406 = KnownFailure(
+    "#7406",
+    "a dependency's own targets do not scope an admitted native plugin's MCP server: "
+    "Copilot gets it on every run",
+    r"\(set\(\), \{'echo-srv'\}\)",
+)
+
+
+@_DEPENDENCY_TARGETS_7406.mark()
+def test_an_admitted_native_plugin_declared_for_claude_keeps_its_server_out_of_copilot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """At targets [claude, copilot], an admitted native plugin (no skills selection)
+    whose dependency declares ``targets: [claude]`` deploys nothing loose to Copilot,
+    so its MCP server should reach neither harness on any run. Once recorded, its
+    native record decides alone ({claude}), and the dependency's own targets are
+    not read there (#7406)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    (world.home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+        f"    - path: {world.bundle.as_posix()}\n      targets: [claude]\n",
+        encoding="utf-8",
+    )
+    seen = []
+    for args in (("install", "-g"), ("install", "-g"), ("update", "-g", "-y")):
+        ran = world.run(*args)
+        assert _PARKED not in ran.stdout + ran.stderr, _evidence(ran)
+        seen.append(_servers_by_harness(world.home))
+    assert seen == [(set(), set())] * 3, seen
 
 
 def test_the_commit_gate_projects_a_declared_native_plugin_server_as_install_routes_it(
