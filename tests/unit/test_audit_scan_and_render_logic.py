@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from apm_cli.security.audit_report import AuditReport
+
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-user-facing-output-diagnostics")]
 
 # ---------------------------------------------------------------------------
@@ -86,7 +88,7 @@ class TestRenderSummary:
         from apm_cli.commands.audit import _render_summary
 
         findings_by_file = {"a.md": [_make_finding("critical")]}
-        _render_summary(findings_by_file, 1, logger)
+        _render_summary(AuditReport(findings_by_file, 1, exit_code=0), logger)
 
         out, err = capsys.readouterr()
         assert "1 critical finding(s) in 1 file(s) -- hidden characters detected" in err
@@ -98,7 +100,7 @@ class TestRenderSummary:
         from apm_cli.commands.audit import _render_summary
 
         findings_by_file = {"a.md": [_make_finding("warning")]}
-        _render_summary(findings_by_file, 1, logger)
+        _render_summary(AuditReport(findings_by_file, 1, exit_code=0), logger)
 
         out, err = capsys.readouterr()
         assert "1 warning(s) in 1 file(s) -- hidden characters detected" in out
@@ -109,7 +111,7 @@ class TestRenderSummary:
         from apm_cli.commands.audit import _render_summary
 
         findings_by_file = {"a.md": [_make_finding("info")]}
-        _render_summary(findings_by_file, 1, logger)
+        _render_summary(AuditReport(findings_by_file, 1, exit_code=0), logger)
 
         out, err = capsys.readouterr()
         assert "1 info-level finding(s) in 1 file(s) -- unusual characters" in out
@@ -119,7 +121,7 @@ class TestRenderSummary:
     def test_no_findings(self, logger, capsys):
         from apm_cli.commands.audit import _render_summary
 
-        _render_summary({}, 5, logger)
+        _render_summary(AuditReport({}, 5, exit_code=0), logger)
 
         out, err = capsys.readouterr()
         assert "5 file(s) scanned -- no issues found" in out
@@ -131,7 +133,7 @@ class TestRenderSummary:
         findings_by_file = {
             "a.md": [_make_finding("critical"), _make_finding("info")],
         }
-        _render_summary(findings_by_file, 1, logger)
+        _render_summary(AuditReport(findings_by_file, 1, exit_code=0), logger)
 
         out, err = capsys.readouterr()
         assert "1 critical finding(s) in 1 file(s)" in err
