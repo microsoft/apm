@@ -521,3 +521,20 @@ downloads:**
    cleared for an older release: use the
    [Microsoft Security Intelligence submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission)
    and select "Incorrect detection (False positive)" with the quarantined file.
+
+## Windows hook problems with `apm install -g` / `apm uninstall -g`
+
+On Windows, three known hook problems can occur with user-scope installs. Workarounds:
+
+1. **A package hook does not run after `apm install -g` because its script path is
+   written unquoted.** This happens under Git Bash, and in PowerShell when the home
+   folder path contains a space. **Workaround:** quote the script path in the hook
+   command, or move APM home to a path without spaces. The underlying fix is tracked
+   in #7689 and #7699.
+
+2. **`apm uninstall -g` stops on the user's own hook when it is written with a
+   backslash path such as `C:\tools\lint.exe`.** **Workaround:** write the path with
+   forward slashes (`C:/tools/lint.exe`) in the hook command. Tracked in #7681.
+
+3. **Which audit command reflects drift:** use `apm audit --ci` to check for drift in
+   CI; it exits non-zero when drift is found. See [Run in CI](../consumer/run-in-ci/).
