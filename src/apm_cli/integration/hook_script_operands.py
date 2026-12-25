@@ -293,10 +293,12 @@ def shell_words(command: str) -> list[str]:
 
 
 def _double_quote_escapes(command: str) -> str:
-    """*command* with ``\\$``, ``\\``` and backslash-newline decoded inside double quotes.
+    """*command* with ``\\$`` and ``\\``` decoded inside double quotes and
+    backslash-newline line continuations removed outside single quotes.
 
     POSIX drops those backslashes there; ``shlex`` drops only the ones before ``"`` and
-    ``\\``, so ``"/John \\$Doe/a.sh"``, as APM writes it, would keep a backslash.
+    ``\\``, so ``"/John \\$Doe/a.sh"``, as APM writes it, would keep a backslash, and an
+    unquoted line continuation would leave a literal newline in the word (#7926).
     """
     kept: list[str] = []
     quote = ""
@@ -304,8 +306,11 @@ def _double_quote_escapes(command: str) -> str:
     while index < len(command):
         char, pair = command[index], command[index : index + 2]
         if char == "\\" and quote != "'":
-            decoded = quote == '"' and pair in ("\\$", "\\`", "\\\n")
-            kept.append(("" if pair == "\\\n" else pair[1]) if decoded else pair)
+            if pair == "\\\n":
+                index += 2
+                continue
+            decoded = quote == '"' and pair in ("\\$", "\\`")
+            kept.append(pair[1] if decoded else pair)
             index += 2
             continue
         if char in "'\"" and quote in ("", char):
