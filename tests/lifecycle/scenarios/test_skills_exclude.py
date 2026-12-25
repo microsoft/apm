@@ -597,6 +597,8 @@ def test_an_agent_plugin_skipped_by_the_targets_still_locks_its_kept_skills(
     row = _plugin_row(world)
     assert row["skill_exclude"] == ["one"]
     assert row["skill_subset"] == ["two"]
+    audit = driver.run(world, ("audit", "--ci"))
+    assert audit.returncode == 0, (audit.stdout, audit.stderr)
 
 
 def test_an_exclusion_on_a_natively_registered_agent_plugin_is_refused(
@@ -618,15 +620,7 @@ def test_an_exclusion_on_a_natively_registered_agent_plugin_is_refused(
     assert _snapshot(world) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "pre-existing on upstream/main 6f0a7b476a, with a positive `skills: [two]` too: "
-        "audit --ci reads the skipped Agent Plugin's skills through the deployment "
-        "boundary and finds none (#7045 follow-up, not specific to exclusion)"
-    ),
-)
-def test_audit_ci_on_a_target_skipped_agent_plugin_is_a_known_gap(
+def test_audit_ci_accepts_a_target_skipped_agent_plugin_with_a_positive_selection(
     lifecycle_world: World,
 ) -> None:
     world = lifecycle_world

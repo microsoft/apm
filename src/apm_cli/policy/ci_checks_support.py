@@ -340,7 +340,9 @@ def _exclusion_mismatch(selection, locked_dep, modules_root: Path) -> str | None
         info = SimpleNamespace(
             install_path=dep_ref.get_install_path(modules_root), package_type=package_type
         )
-        expected = kept_skills(locked_dep.get_unique_key(), recorded, info)
+        # The lock's kept list was formed without target admission (a package no
+        # selected target receives still records it), so audit reads it the same way.
+        expected = kept_skills(locked_dep.get_unique_key(), recorded, info, enforce_boundary=False)
     except SkillExclusionError as exc:
         return str(exc)
     except (OSError, RuntimeError, ValueError):
