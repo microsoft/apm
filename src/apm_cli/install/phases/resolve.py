@@ -20,7 +20,6 @@ from apm_cli.install.helpers.ref_reuse import (
     requires_remote_ref_resolution as _requires_remote_ref_resolution,
 )
 from apm_cli.install.helpers.ref_seed import seed_ref_resolver_from_lockfile
-from apm_cli.install.phases.lockfile_respell import settle_respelled_rows
 from apm_cli.install.pipeline_entry import record_preview_resolution
 from apm_cli.install.presentation.resolution import report_resolved_dependencies
 from apm_cli.install.registry_wiring import replay_registry_selection
@@ -942,7 +941,9 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
     if not ctx.only_packages or ctx.existing_lockfile is None:
         return
     from apm_cli.install.package_selection import previous_selected_subtree_keys
+    from apm_cli.install.phases.lockfile_respell import settle_respelled_rows
 
+    settle_respelled_rows(ctx)  # first: the old spelling is no dropped package
     # An incomplete graph cannot prove that no retained package still needs a
     # candidate, so a failed resolution keeps every previous entry.
     dropped, rescued = previous_selected_subtree_keys(
@@ -989,7 +990,6 @@ def run(ctx: InstallContext) -> None:
     seed_ref_resolver_from_lockfile(ctx)
     _resolve_dependencies(ctx, staging_session, materialization_reader)
     _record_update_plan_complete_dep_keys(ctx)
-    settle_respelled_rows(ctx)
     _record_partial_subtree_reconciliation(ctx)
     if ctx.only_packages:
         from apm_cli.install.package_selection import with_unlocked_local_dependencies

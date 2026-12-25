@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
-from apm_cli.install.phases.lockfile_respell import respelled_keys
+from apm_cli.drift import build_download_ref
+from apm_cli.install.phases.lockfile_respell import _rename_rows, respelled_keys
 from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = [
@@ -41,6 +42,72 @@ def test_a_spelling_the_graph_still_holds_stays() -> None:
     ref = DependencyReference.parse("acme/skills")
     declared = {ref.get_unique_key(), f"{GHES}/Acme/Skills"}
     assert respelled_keys(lock, [ref], declared) == {}
+
+
+def test_every_obsolete_spelling_is_renamed_beside_the_current_row() -> None:
+    lock = _lock(
+        *(
+            LockedDependency(repo_url=name, host=GHES)
+            for name in ("Acme/Skills", "acme/skills", "ACME/Skills")
+        )
+    )
+    ref = DependencyReference.parse("acme/skills")
+    new = ref.get_unique_key()
+    assert respelled_keys(lock, [ref], {new}) == {
+        f"{GHES}/Acme/Skills": new,
+        f"{GHES}/ACME/Skills": new,
+    }
+
+
+def test_the_same_repository_on_another_host_keeps_its_row() -> None:
+    lock = _lock(
+        LockedDependency(repo_url="Acme/Skills", host=GHES),
+        LockedDependency(repo_url="acme/skills", host=GHES),
+        LockedDependency(repo_url="Acme/Skills", host="other.corp.test"),
+    )
+    ref = DependencyReference.parse("acme/skills")
+    new = ref.get_unique_key()
+    renames = respelled_keys(lock, [ref], {new, "other.corp.test/Acme/Skills"})
+    _rename_rows(lock, renames, {new: "acme/skills"})
+    assert set(lock.dependencies) == {new, "other.corp.test/Acme/Skills"}
+
+
+def test_a_renamed_row_is_found_by_its_own_key() -> None:
+    """A replay of the locked source looks the row up by the key it derives."""
+    commit = "a" * 40
+    lock = _lock(LockedDependency(repo_url="Acme/Skills", host=GHES, resolved_commit=commit))
+    new = f"{GHES}/acme/skills"
+    _rename_rows(lock, {f"{GHES}/Acme/Skills": new}, {new: "acme/skills"})
+    row = lock.dependencies[new]
+    assert row.get_unique_key() == new
+    replayed = build_download_ref(
+        row.to_dependency_ref(), lock, update_refs=False, ref_changed=False, require_locked=True
+    )
+    assert replayed.reference == commit
+
+
+def test_obsolete_rows_leave_their_file_claims_to_the_kept_row() -> None:
+    lock = _lock(
+        LockedDependency(
+            repo_url="Acme/Skills",
+            host=GHES,
+            deployed_files=["a.md", "old.md"],
+            deployed_file_hashes={"a.md": "sha256:1", "old.md": "sha256:2"},
+        ),
+        LockedDependency(
+            repo_url="acme/skills",
+            host=GHES,
+            deployed_files=["a.md"],
+            deployed_file_hashes={"a.md": "sha256:3"},
+        ),
+    )
+    new = f"{GHES}/acme/skills"
+    _rename_rows(lock, {f"{GHES}/Acme/Skills": new}, {new: "acme/skills"})
+    assert set(lock.dependencies) == {new}
+    row = lock.dependencies[new]
+    assert sorted(row.deployed_files) == ["a.md", "old.md"]
+    assert row.deployed_file_hashes == {"a.md": "sha256:3", "old.md": "sha256:2"}
+    assert {record.owners for record in lock.deployment_ledger.records.values()} == {(new,)}
 
 
 def test_an_existing_row_under_the_new_spelling_is_left_alone() -> None:

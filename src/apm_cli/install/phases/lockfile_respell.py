@@ -4,28 +4,30 @@ An enterprise host keeps ``owner/repo`` casing in the lock key, so a re-spelled
 package resolves under a new key. A partial install keeps every row it did not
 process, which left the old spelling beside the new one. This owner renames the
 old row instead: cleanup then compares the package with its own previous files,
-and the merge replaces that one row.
+and the merge replaces that one row. A lock that already holds both spellings
+converges to one row the same way.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
 
 if TYPE_CHECKING:
-    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.install.context import InstallContext
 
 
 def respelled_keys(
     lockfile: LockFile, selected: Iterable[Any], declared_keys: Collection[str]
 ) -> dict[str, str]:
-    """Return old -> new keys of rows a *selected* package holds in another casing.
+    """Return old -> new keys of every row a *selected* package holds in another casing.
 
     A row whose own key the complete graph still holds (*declared_keys*) is
     another package and stays, as does any row on a host where casing counts.
+    The new key may already have a row: an earlier APM left both.
     """
     from apm_cli.install.skill_pin_identity import same_declared_package
 
@@ -37,24 +39,46 @@ def respelled_keys(
     renames: dict[str, str] = {}
     for ref in selected:
         new = ref.get_unique_key()
-        if ref.is_local or ref.replacement is not None or new in lockfile.dependencies:
+        if ref.is_local or ref.replacement is not None:
             continue
         for old, locked in candidates.items():
             same_source = (locked.source == "registry") == (ref.source == "registry")
             if old not in renames and same_source and same_declared_package(locked, ref):
                 renames[old] = new
-                break
     return renames
 
 
-def _rename_rows(lockfile: LockFile, renames: dict[str, str]) -> None:
+def _absorb_row(kept: LockedDependency, obsolete: LockedDependency) -> None:
+    """Let *kept* claim the files only *obsolete* claims, so cleanup can retire them."""
+    kept.deployed_files = list(dict.fromkeys([*kept.deployed_files, *obsolete.deployed_files]))
+    kept.deployed_file_hashes = {**obsolete.deployed_file_hashes, **kept.deployed_file_hashes}
+
+
+def _rename_rows(
+    lockfile: LockFile, renames: Mapping[str, str], repo_urls: Mapping[str, str]
+) -> None:
+    """Leave one row per new key, identified by its spelling in *repo_urls*.
+
+    A row already under the new key is the current one and stays; otherwise the
+    first old row takes the key.
+    """
     from apm_cli.core.deployment_reanchor import rekey_requests, rekey_rows, rename_ledger_owners
 
+    rows = lockfile.dependencies
+    renames = {old: new for old, new in renames.items() if old in rows}
     if not renames:
         return
     rename_ledger_owners(lockfile, renames)
+    kept = {new: rows[new] for new in renames.values() if new in rows}
+    for old, new in renames.items():
+        if new in kept:
+            _absorb_row(kept[new], rows.pop(old))
+            continue
+        kept[new] = row = rows[old]
+        # The row's own key must match, or a replay of the locked source finds no pin.
+        row.repo_url, row.materialization_repo_url = repo_urls[new], None
     rekey_rows(lockfile, renames)
-    for row in lockfile.dependencies.values():
+    for row in rows.values():
         rekey_requests(row.replacement, renames)
 
 
@@ -64,17 +88,19 @@ def settle_respelled_rows(ctx: InstallContext) -> None:
     An incomplete graph cannot prove the old spelling is gone, so a failed
     resolution renames nothing.
     """
-    if not ctx.only_packages or ctx.existing_lockfile is None or ctx.callback_failures:
+    lockfile = ctx.existing_lockfile
+    if not ctx.only_packages or lockfile is None or ctx.callback_failures:
         return
     from apm_cli.install.package_selection import selected_subtree_dependencies
 
     selected = selected_subtree_dependencies(
         ctx.only_packages, ctx.dependency_graph.dependency_tree, ctx.deps_to_install
     )
-    ctx.respelled_dep_keys = respelled_keys(
-        ctx.existing_lockfile, selected, ctx.update_plan_complete_dep_keys
-    )
-    _rename_rows(ctx.existing_lockfile, ctx.respelled_dep_keys)
+    renames = respelled_keys(lockfile, selected, ctx.update_plan_complete_dep_keys)
+    if not renames:
+        return
+    ctx.respelled_dep_keys = renames
+    _rename_rows(lockfile, renames, {ref.get_unique_key(): ref.repo_url for ref in selected})
 
 
 def with_current_keys(
@@ -89,6 +115,8 @@ def with_current_keys(
     if lockfile is not None:
         respelled = getattr(ctx, "respelled_dep_keys", {})
         _rename_rows(
-            lockfile, {old: new for old, new in respelled.items() if new in updated.dependencies}
+            lockfile,
+            {old: new for old, new in respelled.items() if new in updated.dependencies},
+            {key: row.repo_url for key, row in updated.dependencies.items()},
         )
     return lockfile

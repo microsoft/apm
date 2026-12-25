@@ -15,7 +15,13 @@ import pytest
 
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.integration.test_lock_identity_case_matrix import GHES, _run, _skill_repo, _world
+from tests.integration.test_lock_identity_case_matrix import (
+    GHES,
+    _receipt_files,
+    _run,
+    _skill_repo,
+    _world,
+)
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
@@ -62,6 +68,18 @@ def _release_without_notes(worktree: Path, env: dict[str, str]) -> None:
         subprocess.run(("git", *args), cwd=worktree, env={**env, **_PLATFORM_ENV}, check=True)
 
 
+def _publish_v3(worktree: Path, env: dict[str, str]) -> None:
+    """Publish v1.2.0 of the case-skill package with a third body."""
+    skill = worktree / ".apm" / "skills" / "case-skill" / "SKILL.md"
+    skill.write_text("---\nname: case-skill\ndescription: d\n---\nbody v3\n", encoding="ascii")
+    for args in (
+        ("commit", "--quiet", "-am", "v3"),
+        ("tag", "v1.2.0"),
+        ("push", "--quiet", "origin", "HEAD:refs/heads/main", "refs/tags/v1.2.0"),
+    ):
+        subprocess.run(("git", *args), cwd=worktree, env={**env, **_PLATFORM_ENV}, check=True)
+
+
 @pytest.mark.parametrize(
     "request_",
     [("org/repo",), ("org/repo#v1.2.0", "--skill", "*")],
@@ -96,6 +114,78 @@ def test_respelled_package_replaces_its_row_and_retires_dropped_files(
     assert after.dependencies[_OTHER].to_dict() == before.dependencies[_OTHER].to_dict()
     assert not (skill / "notes.md").exists()
     assert "body v2" in (skill / "SKILL.md").read_text(encoding="utf-8")
+    apm("install", "--frozen")
+    apm("audit", "--ci")
+
+
+@pytest.mark.parametrize("respelled", ["Org/Repo", "org/repo"], ids=["same", "respelled"])
+def test_locked_source_adoption_survives_the_respelling(
+    tmp_path: Path, apm_binary_path: Path, respelled: str
+) -> None:
+    """Without receipts, APM fetches the locked commit to prove it wrote the files.
+
+    The proof must hold while the partial install renames the row and again on
+    the install after it, exactly as with an unchanged spelling.
+    """
+    isolated, env, project = _world(tmp_path, [])
+    env.update(_PLATFORM_ENV)
+    skill = project / ".claude" / "skills" / "case-skill" / "SKILL.md"
+
+    def apm(*args: str) -> None:
+        result, _ = _run(apm_binary_path, project, env, GHES, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+
+    def forget_receipts() -> None:
+        receipts = _receipt_files(isolated)
+        assert receipts
+        for path in receipts:
+            path.unlink()
+
+    _declare(project, ("Org/Repo", "v1.0.0"))
+    apm("install")
+    forget_receipts()
+    _declare(project, (respelled, "v1.1.0"))
+    apm("install", respelled)
+    assert "body v2" in skill.read_text(encoding="utf-8")
+    row = _lock(project).dependencies[f"{GHES}/{respelled}"]
+    assert row.repo_url == respelled
+
+    _publish_v3(isolated.repository_root / "repo-worktree", isolated.subprocess_env())
+    forget_receipts()
+    _declare(project, (respelled, "v1.2.0"))
+    apm("install")
+    assert "body v3" in skill.read_text(encoding="utf-8")
+    assert set(_lock(project).dependencies) == {f"{GHES}/{respelled}"}
+
+
+def test_a_lock_that_already_holds_both_spellings_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The lock #7831 left behind: the old row beside the current one."""
+    isolated, env, project = _world(tmp_path, [])
+    env.update(_PLATFORM_ENV)
+    lock_path = project / "apm.lock.yaml"
+    notes = project / ".claude" / "skills" / "case-skill" / "notes.md"
+
+    def apm(*args: str) -> None:
+        result, _ = _run(apm_binary_path, project, env, GHES, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+
+    _declare(project, ("Org/Repo", "v1.0.0"))
+    apm("install")
+    both = load_yaml(lock_path)
+    (old,) = both["dependencies"]
+    both["dependencies"].append({**old, "repo_url": "org/repo"})
+    dump_yaml(both, lock_path)
+    assert set(_lock(project).dependencies) == {f"{GHES}/Org/Repo", f"{GHES}/org/repo"}
+
+    _release_without_notes(isolated.repository_root / "repo-worktree", isolated.subprocess_env())
+    _declare(project, ("org/repo", "v1.2.0"))
+    apm("install", "org/repo")
+
+    after = _lock(project)
+    assert set(after.dependencies) == _owners(after) == {f"{GHES}/org/repo"}
+    assert not notes.exists()
     apm("install", "--frozen")
     apm("audit", "--ci")
 
