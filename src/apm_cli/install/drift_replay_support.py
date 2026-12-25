@@ -269,9 +269,7 @@ class HookRecordReplay:
         recorded = read_hook_object(self.project_root / sidecar_rel)  # {} when missing
         live = read_hook_object(self.project_root / config_rel).get(container)
         rendered = read_hook_object(self.scratch_root / config_rel).get(container)
-        rows = [row for event in recorded for row in _hook_rows(recorded, event)]
-        recorded_owners = {o for row in rows if isinstance(o := row.get("_apm_source"), str)}
-        adopts = self._adoption(config_rel, recorded_owners)
+        adopts = self._adoption(config_rel)
         left = {}
         for event, entries in replayed.items():
             if isinstance(entries, list):
@@ -289,22 +287,54 @@ class HookRecordReplay:
             left[event] = entries
         return json.dumps(left).encode()
 
-    def _adoption(self, config_rel: str, recorded_owners: set):
+    def _adoption(self, config_rel: str):
         """Whether install adopts an exact twin of a row, by its own rule: adoption_pattern."""
         from apm_cli.integration.hook_merge_keeps import adoption_pattern, runs_script
         from apm_cli.integration.hook_ownership import (
+            _leaf_identities,
+            _no_lock,
             dependency_hook_source_marker,
+            dependency_hook_sources,
             target_user_scope,
         )
 
-        root, path = self.project_root, os.path.abspath(self.project_root / config_rel)
+        root = self.project_root
+        json_path = root / config_rel
+        path = os.path.abspath(json_path)
         target = next(t for t in self.targets if path in merged_config_paths(root, [t]))
         user_scope = target_user_scope(target)
-        folders = {}
-        for locked in self.lockfile.get_package_dependencies():
+        folders: dict[str, str] = {}
+        by_leaf: dict[str, set[str]] = {}
+        for locked in self.lockfile.get_all_dependencies():
             ref = locked.to_dependency_ref()
-            folders[dependency_hook_source_marker(ref)] = ref.get_install_path(Path("m")).name
+            canonical = dependency_hook_source_marker(ref)
+            leaf = ref.get_install_path(Path("m")).name
+            by_leaf.setdefault(leaf, set()).add(canonical)
+            if not getattr(locked, "is_mcp", False):
+                folders[canonical] = leaf
+        dep_sources: set[str] | None = None
         patterns: dict = {}
+
+        def _owner_markers(owner: str, name: str) -> frozenset[str]:
+            markers = {owner}
+            if owner == name:
+                return frozenset(markers)
+            if owner in folders:
+                if by_leaf.get(name) != {owner}:
+                    return frozenset(markers)
+                if not user_scope:
+                    markers.add(name)
+                elif name != "_local":
+                    shared, shared_readable = _leaf_identities(root, name)
+                    if (shared_readable and not shared) or (not shared_readable and _no_lock(root)):
+                        markers.add(name)
+            elif owner.startswith("_local/"):
+                nonlocal dep_sources
+                if dep_sources is None:
+                    dep_sources = dependency_hook_sources(root)
+                if name not in dep_sources:
+                    markers.add(name)
+            return frozenset(markers)
 
         def adopts(event: str, row: dict) -> bool:
             owner = row.get("_apm_source")
@@ -313,9 +343,9 @@ class HookRecordReplay:
             if owner not in patterns:
                 # A root-local owner is "_local" or "_local/<project name>".
                 name = folders.get(owner, owner.rpartition("/")[2])
-                recorded = owner in recorded_owners
+                markers = _owner_markers(owner, name)
                 patterns[owner] = adoption_pattern(
-                    recorded, self.tracked, name, target, root, user_scope
+                    json_path, markers, self.tracked, name, target, root, user_scope
                 )
             pattern = patterns[owner]
             return pattern is not None and runs_script(event, row, pattern)
