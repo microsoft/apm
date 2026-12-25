@@ -74,7 +74,7 @@ class LocalBundleFlagRefusal(click.UsageError):
         from apm_cli.utils.console import _rich_echo
 
         # Never hard-wrapped: the printed command must copy as one line on a terminal.
-        _rich_echo(self.format_message(), color="red", symbol="error", err=True, soft_wrap=True)
+        _rich_echo(self.format_message(), color="red", symbol="error", err=True)
 
 
 def _reject_shared_local_slots(refs: list[Any], source_root: Path | None) -> None:
