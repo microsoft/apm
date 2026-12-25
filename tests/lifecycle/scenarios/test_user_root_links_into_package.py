@@ -19,16 +19,28 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
 from apm_cli.utils.yaml_io import load_yaml
 from tests.lifecycle import driver, law_c
-from tests.lifecycle.world import World, link_user_root, root_into_package, use_policy
-from tests.lifecycle.world.builder import _checked, _engine, _scratch_env
+from tests.lifecycle.world import (
+    World,
+    link_relative,
+    link_user_root,
+    root_into_package,
+    use_policy,
+)
+from tests.lifecycle.world.builder import _scratch_env
+from tests.utils.apm_launcher import is_engine_command
 
 pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
     pytest.mark.skipif(os.name == "nt", reason="POSIX user-root links"),
     pytest.mark.promise("P-INV-I7", "P-INV-I8", "P-INV-I2", "P-INV-I5"),
 ]
@@ -64,11 +76,21 @@ def _bundle(world: World) -> Path:
         "dependencies:\n  apm: []\n",  # a dependencies block makes pack emit a bundle
         encoding="ascii",
     )
-    # Packed as the integration guard packs it, in a scratch HOME: nothing lands in the world.
-    env = _scratch_env(world.env, world.root / "pack-home")
-    _checked(_engine(("install", "--no-policy"), source, env), "apm install")
+    # Packed by the build under test, policy on, in a scratch HOME: nothing lands in the world.
+    scratch = world.root / "pack-home"
+    packer = replace(
+        world,
+        project=source,
+        home=scratch,
+        apm_home=scratch / ".apm",
+        env=_scratch_env(world.env, scratch),
+        cache_root=scratch / "cache",
+        watched={},
+    )
     dist = world.root / "bundle-out"
-    _checked(_engine(("pack", "--format", "claude-plugin", "-o", str(dist)), source, env), "pack")
+    for argv in (("install",), ("pack", "--format", "claude-plugin", "-o", str(dist))):
+        packed = driver.run(packer, argv)
+        assert packed.returncode == 0, _said(packed)
     (bundle,) = sorted(dist.iterdir())
     return bundle
 
@@ -81,13 +103,44 @@ _POLICY = (
 )
 
 
+_KEEPER = "apm_cli.install.local_bundle_pending"
+_KEEPER_PROBE = (
+    "import importlib, sys\n"
+    f"name = {_KEEPER!r}\n"
+    "try:\n"
+    "    module = importlib.import_module(name)\n"
+    "except ModuleNotFoundError as exc:\n"
+    "    if exc.name != name:\n"
+    "        raise\n"
+    "    print(0)\n"
+    "    sys.exit()\n"
+    "print(int(callable(getattr(module, 'keep_bundle_source', None))))\n"
+)
+
+
 def _keeps_keyless_sources() -> bool:
-    """True when this tree's engine keeps a keyless bundle's source for uninstall."""
-    module = "apm_cli.install.local_bundle_pending"
+    """True when the build ``driver.run`` starts keeps a keyless bundle's source (#7277).
+
+    An engine (this environment's or ``APM_TEST_VENV``'s) answers through its own
+    interpreter; a broken import there fails loudly. A packaged binary exposes no
+    modules: it is built from this checkout, whose modules answer for it.
+    """
+    command = driver.driver_command()
+    if is_engine_command(command):
+        python = Path(command[0]).parent / ("python.exe" if os.name == "nt" else "python")
+        probe = subprocess.run(
+            [str(python), "-c", _KEEPER_PROBE],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert probe.returncode == 0, probe.stderr
+        return probe.stdout.strip() == "1"
     try:
-        pending = importlib.import_module(module)
+        pending = importlib.import_module(_KEEPER)
     except ModuleNotFoundError as exc:
-        if exc.name != module:  # a broken import on a capable tree fails loudly
+        if exc.name != _KEEPER:
             raise
         return False
     return callable(getattr(pending, "keep_bundle_source", None))
@@ -121,15 +174,25 @@ def _traces(world: World, folder: Path) -> list[str]:
         and (_NAME in path.relative_to(folder).as_posix() or _NAME in path.read_text("utf-8"))
     ]
     lock = load_yaml(world.apm_home / "apm.lock.yaml") or {}
-    return found + [
-        f"lock {dep.get('name')}"
-        for dep in lock.get("dependencies") or []
-        if _NAME in str(dep.get("name"))
+    # A local bundle's files are claimed in local_deployed_files and their hashes.
+    claimed = [
+        *(lock.get("local_deployed_files") or []),
+        *(lock.get("local_deployed_file_hashes") or {}),
     ]
+    return (
+        found
+        + [
+            f"lock {dep.get('name')}"
+            for dep in lock.get("dependencies") or []
+            if _NAME in str(dep.get("name"))
+        ]
+        + [f"lock claim {path}" for path in claimed if _NAME in str(path)]
+    )
 
 
-def _refused(world: World, package: Path, root: Path) -> None:
-    """Law C over ``uninstall -g``: refused, one line why, not a byte changed; twice."""
+def _refused(world: World, package: Path, root: Path, target: str) -> None:
+    """Law C over ``uninstall -g``: refused with one error on stderr, not a byte
+    changed; twice."""
     roots = law_c.world_roots(world)
     watched = [Path(os.path.realpath(path)) for path in roots.values()]
     real = Path(os.path.realpath(package))
@@ -141,9 +204,19 @@ def _refused(world: World, package: Path, root: Path) -> None:
         changed = law_c.unexempt(before, law_c.capture(roots), result=result)
         assert (result.returncode, changed) == (1, []), said
         assert said.isascii(), said
-        assert f"placed files inside the package at {real / 'apm.yml'}" in said, said
-        assert f"through the link {root}" in said, said
-        assert "No APM writes were made." in said, said
+        assert "Removed hooks" not in said, said
+        errors = [line for line in result.stderr.splitlines() if line.lstrip().startswith("[x]")]
+        assert len(errors) == 1, result.stderr
+        error = " ".join(result.stderr.split())
+        variable = USER_ROOT_VARIABLES[target].env_var
+        assert (
+            f"Local bundle '{_NAME}' placed files inside the package at {real / 'apm.yml'} "
+            f"through the link {root}"
+        ) in error, result.stderr
+        assert (
+            f"Point {variable} at a regular folder outside the package. No APM writes were made."
+        ) in error, result.stderr
+        assert "placed files inside the package" not in result.stdout, result.stdout
 
 
 @pytest.mark.lifecycle_smoke
@@ -171,7 +244,7 @@ def test_uninstall_g_through_a_root_linked_into_a_package_is_refused_before_any_
     package = root_into_package(world, root)
 
     assert (shape == "moved") == (where == "plain")
-    _refused(world, package, root)
+    _refused(world, package, root, target)
 
 
 def test_uninstall_g_after_the_root_is_repointed_into_a_package_is_refused_before_any_change(
@@ -196,7 +269,7 @@ def test_uninstall_g_after_the_root_is_repointed_into_a_package_is_refused_befor
     (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
     world.watched["package-repointed"] = package
     root.unlink()
-    root.symlink_to(package, target_is_directory=True)
+    link_relative(root, package)
     roots = law_c.world_roots(world)
     for _ in range(2):
         before = law_c.capture(roots)
@@ -219,7 +292,13 @@ def test_uninstall_g_through_a_root_linked_into_a_plain_folder_removes_the_bundl
     root, folder = link_user_root(world, "claude", "outside")
     installed = _install(world, "claude", bundle)
     assert installed.returncode == 0, _said(installed)
-    assert _traces(world, folder), _said(installed)
+    script = folder / "hooks" / _NAME / "scripts" / "start.sh"
+    settings = folder / "settings.json"
+    skill = folder / "skills" / "s" / "SKILL.md"
+    assert script.is_file(), _said(installed)
+    assert f"{_NAME}/scripts/start.sh" in settings.read_text("utf-8"), _said(installed)
+    assert skill.is_file(), _said(installed)
+    skill_bytes = skill.read_bytes()
 
     removed = driver.run(world, ("uninstall", _NAME), scope="user")
 
@@ -227,6 +306,11 @@ def test_uninstall_g_through_a_root_linked_into_a_plain_folder_removes_the_bundl
     assert removed.returncode == 0, said
     assert said.isascii(), said
     assert _traces(world, folder) == [], said
+    assert not script.exists(), said
+    # The entry leaves with the hook; a settings.json APM created goes once it is empty.
+    assert not settings.exists() or _NAME not in settings.read_text("utf-8"), said
+    # A local bundle's uninstall removes its hooks only; its skill stays, byte for byte.
+    assert skill.read_bytes() == skill_bytes, said
     assert (folder / "user-own.txt").read_text(encoding="ascii") == "mine\n"
     assert root.is_symlink() and Path(os.path.realpath(root)) == folder.resolve()
 
@@ -240,6 +324,9 @@ def test_project_prune_never_touches_a_user_root_linked_into_a_package(
     bundle = _user_world(world, "claude")
     root, _folder = link_user_root(world, "claude", "outside")
     assert _install(world, "claude", bundle).returncode == 0
+    receipts = world.apm_home / "deployment-receipts"
+    user_receipts = set(_files(receipts))
+    assert user_receipts, "the -g install wrote no deployment receipt"
     package = root_into_package(world, root)
     skill = world.packages["p-skill"].spec
     manifest = world.project / "apm.yml"
@@ -249,9 +336,16 @@ def test_project_prune_never_touches_a_user_root_linked_into_a_package(
     )
     installed = driver.run(world, ("install",))
     assert installed.returncode == 0, _said(installed)
+    lock = load_yaml(world.project / "apm.lock.yaml") or {}
+    (row,) = [d for d in lock.get("dependencies") or [] if "p-skill" in json.dumps(d)]
+    deployed = [world.project / path for path in row.get("deployed_files") or []]
+    modules = [p for p in (world.project / "apm_modules").rglob("*") if "p-skill" in p.name]
+    assert deployed and all(path.exists() for path in deployed), _said(installed)
+    assert modules, _said(installed)
     manifest.write_text("name: proj\nversion: 1.0.0\ntargets: [claude]\n", encoding="ascii")
     roots = law_c.world_roots(world)
     before = law_c.capture(roots)
+    kept = _files(receipts)
 
     pruned = driver.run(world, ("prune",))
 
@@ -259,9 +353,25 @@ def test_project_prune_never_touches_a_user_root_linked_into_a_package(
     assert pruned.returncode == 0, said
     assert said.isascii(), said
     found = law_c.unexempt(before, law_c.capture(roots), result=pruned)
-    # A project command's deployment receipts live under HOME's APM state by design.
-    receipts = "home:.apm/deployment-receipts/"
-    outside = [p for p in found if not p.startswith(("project:", receipts))]
+    # This project's deployment receipts live under APM's user state by design; the
+    # receipts the -g install wrote are the user's and keep every byte.
+    prefix = f"home:{receipts.relative_to(world.home).as_posix()}/"
+    project_receipts = [
+        p for p in found if p.startswith(prefix) and p[len(prefix) :] not in user_receipts
+    ]
+    outside = [p for p in found if not p.startswith("project:") and p not in project_receipts]
     assert outside == [], said
+    after = _files(receipts)
+    assert {k: after.get(k) for k in user_receipts} == {k: kept.get(k) for k in user_receipts}
+    assert not any(path.exists() for path in deployed), said
     assert not any("p-skill" in p.name for p in (world.project / "apm_modules").rglob("*"))
     assert (package / "apm.yml").is_file()
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    """Every file under *folder*, by its folder-relative path, with its bytes."""
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }

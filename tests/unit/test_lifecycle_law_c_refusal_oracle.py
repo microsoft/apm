@@ -816,3 +816,16 @@ def test_a_refusal_writing_into_a_watched_package_folder_is_seen_only_when_watch
 
     assert set(roots) == ({"project", "home", "root-claude"} if watched else {"project", "home"})
     assert found == (["root-claude:hooks/apm-hooks.json"] if watched else []), found
+
+
+@pytest.mark.parametrize("root_id", ["home", "project", "apm_home", "user", "cache", "git-info"])
+def test_a_watched_folder_never_takes_a_root_id_the_oracle_reads(
+    tmp_path: Path, root_id: str
+) -> None:
+    """A watched id equal to a built root or an exempted label would replace that
+    snapshot or borrow its exemptions; world_roots refuses it by name."""
+    world, package = _rootlink_world(tmp_path, True)
+    world.watched = {root_id: package}
+
+    with pytest.raises(ValueError, match=f"watched folder id '{root_id}' is reserved"):
+        law_c.world_roots(world)

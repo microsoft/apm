@@ -397,9 +397,19 @@ def world_roots(world) -> dict[str, Path]:
     if apm_home and not any(_inside(Path(apm_home), root) for root in roots.values()):
         roots["apm_home"] = Path(apm_home)
     for root_id, folder in (getattr(world, "watched", None) or {}).items():
+        if root_id in _RESERVED_ROOT_IDS:  # a label the oracle reads would replace or exempt
+            raise ValueError(
+                f"watched folder id {root_id!r} is reserved: {sorted(_RESERVED_ROOT_IDS)}"
+            )
         if not any(_inside(Path(folder), root) for root in roots.values()):
             roots[root_id] = Path(folder)
     return roots
+
+
+# Root ids the oracle builds or gives exemptions to; a watched folder never takes one.
+_RESERVED_ROOT_IDS = frozenset(
+    {"project", "home", "apm_home", "user", "cache", "git-apm", "git-info"}
+)
 
 
 def _worktree_state_roots(project: Path) -> dict[str, Path]:

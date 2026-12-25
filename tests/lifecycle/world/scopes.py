@@ -96,10 +96,16 @@ def link_user_root(world: World, target: str, where: str) -> tuple[Path, Path]:
     folder.mkdir(parents=True)
     (folder / "user-own.txt").write_text("mine\n", encoding="ascii")
     if root != folder:
-        root.symlink_to(folder, target_is_directory=True)
+        link_relative(root, folder)
     world.watched[f"root-{target}"] = folder
     world.env[variable.env_var] = str(root)
     return root, folder
+
+
+def link_relative(link: Path, folder: Path) -> None:
+    """Make *link* a relative link to *folder*, so a cloned world's link reaches its
+    own copy of the folder (and Law C keeps watching it), never the original world."""
+    link.symlink_to(os.path.relpath(folder, link.parent), target_is_directory=True)
 
 
 def root_into_package(world: World, root: Path) -> Path:
@@ -112,7 +118,7 @@ def root_into_package(world: World, root: Path) -> Path:
         package = world.root / "elsewhere" / f"pkg-{root.name}"
         package.parent.mkdir(parents=True, exist_ok=True)
         root.rename(package)
-        root.symlink_to(package, target_is_directory=True)
+        link_relative(root, package)
         world.watched = {k: v for k, v in world.watched.items() if v != root}
         world.watched[f"package-{root.name}"] = package
     (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
