@@ -207,3 +207,10 @@ def test_only_a_missing_kept_sources_file_reads_as_absent(
         monkeypatch.setattr(os, "lstat", denied)
 
     assert _sources_unreadable(tmp_path) == expected
+    # The status check never rewrites or removes the record.
+    if state == "missing":
+        assert not sources.exists()
+    elif state == "not-a-folder":
+        assert sources.parent.read_text(encoding="utf-8") == ""
+    else:
+        assert sources.read_text(encoding="utf-8") == '{"workspaces": {}}'
