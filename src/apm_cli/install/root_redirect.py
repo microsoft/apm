@@ -62,9 +62,9 @@ def _remedy_root_word(root: Path, cwd: Path) -> tuple[str, str | None]:
     Try the absolute path, then the path relative to *cwd*, for a printable word that
     survives shell expansion. Otherwise use ``<deploy-root>`` and a substitution step.
     """
+    from ..utils.credential_rendering import expands_in_windows_quotes
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
-    from .windows_shell_word import windows_word_requires_placeholder
 
     absolute = str(root)
     words = [absolute]
@@ -73,7 +73,7 @@ def _remedy_root_word(root: Path, cwd: Path) -> tuple[str, str | None]:
     for word in words:
         if printable_ascii_text(word) != word:
             continue
-        if os.name == "nt" and windows_word_requires_placeholder(word):
+        if os.name == "nt" and expands_in_windows_quotes(word):
             continue
         return shell_words([word]), None
     shown = printable_ascii_text(absolute)

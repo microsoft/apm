@@ -256,7 +256,6 @@
         "src/apm_cli/install/deploy_undo.py",
         "src/apm_cli/install/journal_modes.py",
         "src/apm_cli/install/manifest_journal.py",
-        "src/apm_cli/install/windows_shell_word.py",
         "src/apm_cli/install/manifest_restore.py",
         "src/apm_cli/commands/uninstall/manifest_commit.py",
         "src/apm_cli/install/unfinished_install.py",

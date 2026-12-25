@@ -1526,7 +1526,7 @@ _WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
 
 
 # Expanded even inside double quotes: PowerShell's backtick, "$name", "${", "$(" and cmd's
-# "%name%". TODO(#7887): use its windows_shell_word helper once it lands on main.
+# "%name%" (#7887). The two shells share no escape for these: the one owner of the rule.
 _EXPANDED_IN_QUOTES = re.compile(r"`|\$[A-Za-z0-9_:{($?^]|%[^%]+%")
 
 
