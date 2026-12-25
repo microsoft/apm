@@ -10,8 +10,8 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/integration/test_context_reference_lifecycle.py::test_install_points_a_path_link_at_a_same_named_registered_context_file"
+    "tests/integration/test_context_reference_lifecycle.py::test_install_prefers_an_existing_explicit_package_context_link"
   ],
   "why_missed": "The #6035 and #7157 cells gave each package one context file per name, so the registry answer and the linked path were always the same file; no cell had a package link one file by path while registering another of the same name, and no cell read the deployed copy's link, so the docs sentence was never compared with what install wrote.",
-  "negative_control": "Mutation: _resolve_to_actual_file tries the linked path before the registry (the behaviour the old docs described) -> only test_install_points_a_path_link_at_a_same_named_registered_context_file[path] fails (the deployed link names standards/arch.context.md); [fragment] and [query] stay green because install never takes the registry for a link with a #fragment or ?query."
+  "negative_control": "Original assertion (now in test_install_prefers_an_existing_explicit_package_context_link): mutation _resolve_to_actual_file tries the linked path before the registry (the behaviour the old docs described) -> only [path] failed (the deployed link names standards/arch.context.md); [fragment] and [query] stayed green because install never takes the registry for a link with a #fragment or ?query."
 }
