@@ -1,0 +1,23 @@
+{
+  "issue": 7606,
+  "fixed_in": "Unreleased",
+  "summary": "Two APM_HOMEs on one HOME share one harness hooks file (~/.codex/hooks.json). A home whose lockfile stopped recording one of its own packages named, when it dropped that harness, every entry its lockfile lacked, the other home's too; and once it had retired its recorded entries it forgot its config receipt, so its remaining stale entry was never named again. Each home now records in its own config-file receipt row the hook markers its install deployed into that file (hook_markers, machine-local; no apm.yml or apm.lock.yaml field). The drop pass names only this home's unrecorded markers and keeps the receipt while one remains, so every later install names it again. A row without hook_markers (written by 1.0.1 or earlier) names every unrecorded marker, as before: never silent. Known limit: a marker both homes deployed (the same package in both) is attributed to both. Cost: one set intersection per merged-config write.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_home_names_only_its_own_stale_entries_in_a_shared_hooks_file",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_receipt_without_hook_markers_names_every_unrecorded_entry_as_before",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_home_without_its_lockfile_retires_no_hooks_and_says_so",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_a_home_upgraded_from_1_0_1_still_names_its_stale_hook_entry[first-run-narrows]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_a_home_upgraded_from_1_0_1_still_names_its_stale_hook_entry[installed-once]"
+  ],
+  "why_missed": "#7497's cells gave each home one package, so a home never held a stale entry of its own beside a retired one; its Kept-line cell asserted the other home's entry was named (the known limit #7497 recorded), and no cell repeated the install after a home retired its recorded entries.",
+  "negative_control": "On main cb4c64bc src (tests at the fix): test_a_home_names_only_its_own_stale_entries_in_a_shared_hooks_file fails (A's Kept line names _local/a-two, _local/b-pkg); test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed fails (the second install prints no Kept line); test_a_home_without_its_lockfile_retires_no_hooks_and_says_so fails (A names B's _local/b-pkg); upgrade [installed-once] fails. Controls pass on main and on the fix: test_a_receipt_without_hook_markers_names_every_unrecorded_entry_as_before and upgrade [first-run-narrows]. Mutations, each red: own_stale_markers names every unrecorded marker even when attributed (4 cells); forget the receipt although own stale markers remain (persistence and [installed-once]); a row without hook_markers names nothing (fallback and [first-run-narrows]); the created-to-preexisting record rebuild drops hook_markers (3 cells); _note drops hook_markers on rewrite (4 cells)."
+}

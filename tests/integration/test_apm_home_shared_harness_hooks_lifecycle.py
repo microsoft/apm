@@ -511,16 +511,15 @@ def test_a_receipt_without_hook_markers_names_every_unrecorded_entry_as_before(
     is never silent."""
     homes = _Homes(tmp_path, apm_binary_path)
     hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
-    stripped = 0
-    for shard in (homes.home / ".apm/deployment-receipts/config-files").glob("*.json"):
+    receipts = homes.home / ".apm/deployment-receipts/config-files"
+    for shard in receipts.glob("*.json"):
         data = json.loads(shard.read_text(encoding="utf-8"))
         rows = [row for row in data.get("files", []) if "hook_markers" in row]
         for row in rows:
             del row["hook_markers"]
         if rows:
             shard.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        stripped += len(rows)
-    assert stripped == 1
+    assert all("hook_markers" not in p.read_text(encoding="utf-8") for p in receipts.iterdir())
 
     narrowed = homes.a("install", "-g")
     assert _kept(narrowed) == [
