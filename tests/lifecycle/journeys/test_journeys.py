@@ -44,6 +44,7 @@ Journey YAML schema (``schema: 1``)
           - {released_record: user, text: <text>}  # the released-source record's bytes
                                          # (its roots list kept, or written empty)
           - {drop_receipts: true}        # remove $APM_HOME's deployment receipts
+          - {fifo: <path>}               # a named pipe replaces that file (posix_only journeys)
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
           - {rendered_by: 0.39.2, path: <path>, text: <text>}  # an older apm left
@@ -856,6 +857,11 @@ class JourneyRun:
                 continue
             if "rendered_by" in edit:
                 _rendered_by(self.world, edit)
+                continue
+            if "fifo" in edit:
+                pipe = _world_path(self.world, edit["fifo"])
+                pipe.unlink()
+                os.mkfifo(pipe)
                 continue
             path = _world_path(self.world, edit.get("append") or edit["replace"])
             if "append" in edit:
@@ -2587,6 +2593,8 @@ def _params() -> list:
         marks = [pytest.mark.lifecycle_smoke] if jid in golden else []
         if jid in _WINDOWS_KNOWN and os.name == "nt":
             marks.append(_WINDOWS_KNOWN[jid].mark())
+        if load_journey(path).get("posix_only"):
+            marks.append(pytest.mark.skipif(os.name == "nt", reason=f"{jid} is posix_only"))
         params.append(pytest.param(path, id=jid, marks=marks))
     return params
 

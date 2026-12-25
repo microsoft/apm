@@ -1338,10 +1338,19 @@ def write_hook_sidecar(
         if project_root is not None
         else provenance.recorded_config_write(path)
     )
+    from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
+
     _forget_sidecar(path)
-    with record:
-        text = json.dumps(data, indent=2) + "\n"
-        write_seam.atomic_write_text(path, text)
+    try:
+        with record:
+            text = json.dumps(data, indent=2) + "\n"
+            write_seam.atomic_write_text(path, text)
+    except CompiledOutputSpecialFileError:
+        # The snapshot refused a FIFO, socket or device here: name the hook-config remedy (#7338).
+        root = project_root if project_root is not None else path.parent
+        raise PathTraversalError(
+            special_hook_config_refusal(path, root, user_scope=user_scope)
+        ) from None
     return text
 
 

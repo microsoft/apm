@@ -114,6 +114,7 @@ EXPECTED_CALLERS = {
     "security/trust_fingerprint.py",
     "utils/archive.py",
     "utils/content_hash.py",
+    "utils/file_ops.py",
 }
 _CALL = re.compile(r"\b(?:is_vcs_metadata_name|has_vcs_metadata_part)\(")
 

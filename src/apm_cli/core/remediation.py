@@ -33,6 +33,8 @@ _RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar("apm_r
 # The same binding for threads the command starts: a worker thread begins with an empty
 # context, so a remedy rendered there reads the running command's scope here (#7400).
 _COMMAND_USER_SCOPE: list[bool] = []
+# The running command's own name, bound with its scope (#7554).
+_COMMAND_NAME: list[str | None] = []
 # The command prefix that takes -g: the verbs whose -g selects the user installation, and
 # the subcommands that own their -g (``apm lock export``, ``apm deps list|tree|update``).
 _SCOPED_PREFIX = re.compile(
@@ -67,10 +69,12 @@ def bind_remedy_scope(*, user_scope: bool) -> None:
         return
     # Recorded only where the command's close removes it again: nothing outlives it.
     _COMMAND_USER_SCOPE.append(user_scope)
+    _COMMAND_NAME.append(ctx.command.name)
 
     def _unbind() -> None:
         _RENDER_USER_SCOPE.reset(token)
         _COMMAND_USER_SCOPE.pop()
+        _COMMAND_NAME.pop()
 
     ctx.call_on_close(_unbind)
 
@@ -325,6 +329,20 @@ class Remediation:
     def sentence(self) -> str:
         """Render the clause as a capitalized sentence ending in a period."""
         return _sentence(self.clause())
+
+    def same_command_sentence(self) -> str:
+        """Render :meth:`sentence` for a refused command the user should run again (#7554).
+
+        Its packages and options are not repeated, since their values can hold secrets, so
+        it reads "run the same 'apm install' command again", never as the whole command.
+        Under another command (``apm update``) there is none to repeat: the plain sentence.
+        """
+        if _COMMAND_NAME and self.command.split()[1:] != [_COMMAND_NAME[-1]]:
+            return self.sentence()
+        self._require_bound()
+        command = self.for_scope(user_scope=_render_user_scope()).command
+        again = f"run the same '{command}' command again to {self.fixes_promise}"
+        return _sentence(f"{self.before}, then {again}" if self.before else again)
 
     def argv(self) -> tuple[str, ...]:
         """Return the command split into arguments (``argv[0]`` is ``apm``)."""
@@ -1818,6 +1836,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     DEPENDENCY_NOT_ALLOWED,
     DEPENDENCY_SELECTION_CHANGED,
     DEPLOYED_FILES_MISSING,
+    DEPLOYED_PATH_NOT_REGULAR,
     DEPLOYMENT_OWNERSHIP_MISSING,
     DRIFT_CACHE_UNPOPULATED,
     EXECUTABLES_PARKED,
@@ -1827,6 +1846,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     FROZEN_KEPT_EDITED,
     FROZEN_KEPT_UNREMOVABLE,
     FROZEN_LOCAL_CONTENT_CHANGED,
+    FROZEN_LOCAL_SPECIAL_FILE,
     FROZEN_LOCK_STATE_DRIFT,
     FROZEN_LOCKFILE_STILL_REPORTED,
     FROZEN_LOCKFILE_WITHHELD,
@@ -1853,6 +1873,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     KEPT_MCP_ENTRY_UNPROVEN,
     KEPT_SKILL_REFRESH,
     LEGACY_RENDER_MIGRATE,
+    LINKED_FILE_NOT_REGULAR,
     LOCAL_BUNDLE_EXECUTABLES_DENIED,
     LOCAL_BUNDLE_EXECUTABLES_PARKED,
     LOCAL_BUNDLE_EXECUTABLES_UNAPPROVED,

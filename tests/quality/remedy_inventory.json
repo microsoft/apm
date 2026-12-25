@@ -4067,6 +4067,16 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/install/local_content_verdict.py::frozen_local_reasons | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "frozen-local-special-file"
+      ],
+      "step": "J42:8",
+      "outcome": "the frozen install finishes with the skill file deployed, and apm audit --ci exits 0"
+    },
+    {
       "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm export-patch",
       "command": "apm export-patch",
       "placeholders": [],
@@ -6943,6 +6953,17 @@
       "id": "src/apm_cli/utils/diagnostics.py::DiagnosticCollector._render_security_group | apm audit",
       "command": "apm audit",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/utils/file_ops.py::special_file_message | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "deployed-path-not-regular",
+        "linked-file-not-regular"
+      ],
+      "step": "J42:4",
+      "outcome": "the skill file is deployed again where the named pipe was, and apm audit --ci exits 0"
     },
     {
       "id": "src/apm_cli/utils/github_host.py::format_github_gitlab_host_conflict_error | apm install <package>",

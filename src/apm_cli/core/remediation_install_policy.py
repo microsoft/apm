@@ -36,6 +36,20 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A named pipe, socket or device at a path install reads or writes (#7554).
+DEPLOYED_PATH_NOT_REGULAR = _entry(
+    "deployed-path-not-regular",
+    "apm install",
+    "finish the install",
+    before="move it aside",
+)
+# The same, where links in the package lead to it: moved aside, it leaves them dangling (#7554).
+LINKED_FILE_NOT_REGULAR = _entry(
+    "linked-file-not-regular",
+    "apm install",
+    "finish the install",
+    before="replace {path} with a regular file",
+)
 # apm audit's ref-consistency: a newly declared dependency locks on install; a
 # rewritten identity re-resolves everything (#7471).
 REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")
@@ -227,6 +241,14 @@ FROZEN_LOCAL_CONTENT_CHANGED = _entry(
     "frozen-local-content-changed",
     "apm install --no-frozen",
     "accept and record the local content change",
+)
+# A frozen install meets a special file in a local package's source: moved aside or
+# replaced, it leaves content the same frozen check refuses again (#7554).
+FROZEN_LOCAL_SPECIAL_FILE = _entry(
+    "frozen-local-special-file",
+    "apm install",
+    "finish the install",
+    before="restore the locked local content",
 )
 FROZEN_TARGET_DROPPED = _entry(
     "frozen-target-dropped",
