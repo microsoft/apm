@@ -1358,6 +1358,7 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
         ("//corporategitserver/owner/repo@v1", "Protocol-relative URLs are not supported"),
         ("https://corporategitserver/owner/repo@v1", "Invalid Git host: 'corporategitserver'"),
         ("//corporategitserver/owner/repo@main", "Protocol-relative URLs are not supported"),
+        ("https://gitserver:8443/owner/repo@main", "Invalid Git host: 'gitserver'"),
     ],
     ids=[
         "scheme-relative",
@@ -1365,6 +1366,7 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
         "long-host-scheme-relative",
         "long-host-https",
         "long-host-branch-scheme-relative",
+        "dotless-host-port-branch-https",
     ],
 )
 def test_an_interrupted_install_s_retry_keeps_a_word_without_a_credential_and_runs_as_printed(
