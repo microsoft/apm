@@ -216,3 +216,26 @@ def test_a_fifo_at_the_copilot_hook_path_is_refused_by_name(
 
     assert refused.returncode == 1, _output(refused)
     assert "is not a regular file" in _output(refused)
+
+
+@pytest.mark.parametrize("target", ["copilot", "kiro"])
+@pytest.mark.parametrize(
+    ("command", "warning"),
+    [
+        ("./scripts/gone.sh", "Hook script not found for package"),
+        ("${PLUGIN_ROOT}/scripts/gone.sh", "Hook script not found for package"),
+        ("echo ${PLUGIN_ROOT}", "Plugin-root reference has no path in package"),
+    ],
+    ids=["missing-relative", "missing-plugin-root", "no-path"],
+)
+def test_a_hook_command_warning_is_printed_once(
+    tmp_path: Path, apm_binary_path: Path, target: str, command: str, warning: str
+) -> None:
+    """Planning renders the hook file too; only the writer warns (#7922 review)."""
+    world = _World(tmp_path, apm_binary_path, "user", target)
+    world.render(command, _SCRIPT)
+
+    result = world.run("install")
+
+    assert result.returncode == 0, _output(result)
+    assert _output(result).count(warning) == 1, _output(result)

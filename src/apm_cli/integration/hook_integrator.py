@@ -18,7 +18,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -570,6 +570,11 @@ class HookIntegrator(BaseIntegrator):
         path = f"${{{project_dir}}}/{target_rel}"
         return path if path_quote else f'"{path}"'
 
+    def _warn_unless_planning(self, warn: Callable[..., None], *args: str) -> None:
+        """Call *warn* unless this render only plans: the writer renders again and warns."""
+        if self._overwrite_plan is None:
+            warn(*args)
+
     def _rewrite_command_for_target(
         self,
         command: str,
@@ -623,10 +628,11 @@ class HookIntegrator(BaseIntegrator):
                 # project-scope (deploy_root is None) leave the variable in
                 # place -- rewriting to an absolute path would re-introduce
                 # the #1394 portability regression in committed configs.
-                _rich_warning(
+                self._warn_unless_planning(
+                    _rich_warning,
                     "Hook script not found for package "
                     f"'{printable_ascii_text(package_name)}': "
-                    f"{printable_ascii_text(str(source_file))}"
+                    f"{printable_ascii_text(str(source_file))}",
                 )
                 if deploy_root is not None:
                     edits.append((match.start(), match.end(), str(source_file)))
@@ -638,13 +644,16 @@ class HookIntegrator(BaseIntegrator):
                 continue
             package_label = printable_ascii_text(package_name)
             if residual in traversal_plugin_root_refs:
-                _rich_warning(
+                self._warn_unless_planning(
+                    _rich_warning,
                     f"Hook path escapes package '{package_label}': "
                     f"{printable_ascii_text(residual)}. "
-                    f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}"
+                    f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}",
                 )
                 continue
-            warn_unresolved_plugin_root(new_command, residual, package_label)
+            self._warn_unless_planning(
+                warn_unresolved_plugin_root, new_command, residual, package_label
+            )
 
         plugin_root_edits, edits = edits, []
         for match in iter_relative_script_paths(new_command, plugin_root_edits):
@@ -663,10 +672,11 @@ class HookIntegrator(BaseIntegrator):
             else:
                 # File absent: always warn (see ${PLUGIN_ROOT} branch above
                 # for the project-scope vs user-scope rationale).
-                _rich_warning(
+                self._warn_unless_planning(
+                    _rich_warning,
                     "Hook script not found for package "
                     f"'{printable_ascii_text(package_name)}': "
-                    f"{printable_ascii_text(str(source_file))}"
+                    f"{printable_ascii_text(str(source_file))}",
                 )
                 if deploy_root is not None:
                     edits.append((*match.span(1), str(source_file)))
