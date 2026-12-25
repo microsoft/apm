@@ -4,6 +4,7 @@
     ],
     "fixed_in": "Unreleased",
     "issue": 7781,
+    "pr": 8012,
     "negative_control": "On main 9f160127 the COLUMNS=40 cell fails because the list hint breaks after detailed and the search hint breaks before specific; the same cell asserts all four hint lines whole at COLUMNS=40 and COLUMNS=200, then runs the printed show and search commands with real values.",
     "properties": [
         "outcome.printed_remedy_converges"
