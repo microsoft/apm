@@ -275,8 +275,8 @@ def test_approve_all_skips_a_policy_denied_bundle_and_approves_the_rest(
 
     text = output(approved)
     assert approved.returncode == 0, text
-    skipped = [ln for ln in text.splitlines() if "denied by org policy" in ln]
-    assert len(skipped) == 1 and "Skipped:" in skipped[0], text
+    # output() joins wrapped lines, so the once-only check counts in the text (5044631612).
+    assert text.count("denied by org policy") == 1 and "Skipped:" in text, text
     assert "local bundle 'otherpkg'" not in text, text  # approved by its printed command
     allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
     assert key not in allow and allow[other_key] == {"hooks": True}, allow
@@ -441,6 +441,9 @@ def test_printed_approve_commands_name_only_what_approving_can_lift(
         assert not re.search(r"<\w+>", result.stdout), result.stdout
         for name in denied:
             assert not re.search(rf"apm approve [^']*{name}", output(result)), output(result)
+    for name in denied:  # --pending says why it prints no command for it (5004059840)
+        cause = rf"\S*{name}: org policy denies it; approving cannot lift it\."
+        assert len(re.findall(cause, output(pending))) == 1, output(pending)
     text = output(status)
     assert text.count("[x] = parked.") == 1, text
     trust = re.search(r"Trust with '(apm approve [^']+)'", text)
@@ -459,3 +462,42 @@ def test_printed_approve_commands_name_only_what_approving_can_lift(
     pinned = (consumer / "apm.yml").read_bytes()
     assert world.apm(consumer, *argv[1:]).returncode == 0
     assert (consumer / "apm.yml").read_bytes() == pinned  # I2
+
+
+def test_pending_names_why_a_package_org_policy_denies_has_no_approve_command(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7371 (5004059840): org dependency policy starts denying an installed git package.
+    '--pending' still lists it, gives it no approve command (approving cannot lift a
+    policy deny) and says so once, with the policy's reason; the permitted package keeps
+    its command, which run verbatim pins it. '--pending' writes nothing."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    deps = []
+    for name, matcher in (("gitpkg", "Read"), ("otherpkg", "Write")):
+        source = _hooked_package(world.isolated.work_root / f"{name}-src", name, matcher, name)
+        world.publish(name, source)
+        deps.append({"git": remote_url(name)})
+    consumer = world.consumer("pending-policy-consumer", targets=("claude",), deps=deps)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install")
+    policy = 'name: org\nversion: "1.0"\nenforcement: block\ndependencies:\n  deny:\n'
+    policy += '    - "git.example.invalid/acme/gitpkg"\n'
+    world.env["APM_POLICY_SOURCE"] = str(write(world.isolated.root / "org-policy.yml", policy))
+    before = tree_bytes(consumer)
+
+    pending = world.apm(consumer, "approve", "--pending")
+
+    text = output(pending)
+    assert tree_bytes(consumer) == before, text  # I5: --pending writes nothing
+    assert text.isascii() and not re.search(r"<\w+>", pending.stdout), text
+    assert text.count("approving cannot lift it") == 1, text
+    cause = r"\S*gitpkg: denied by org policy \([^)]*\); approving cannot lift it: ask its owner"
+    assert len(re.findall(cause, text)) == 1, text
+    run = re.search(r"run '(apm approve [^']+)' to pin", text)
+    assert run and "gitpkg" not in run.group(1) and "otherpkg" in run.group(1), text
+    argv = shlex.split(run.group(1))
+    assert world.apm(consumer, *argv[1:]).returncode == 0
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    assert [k.rsplit("/", 1)[-1] for k in allow] == ["otherpkg"], allow

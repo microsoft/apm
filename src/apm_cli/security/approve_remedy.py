@@ -344,6 +344,30 @@ def deny_cause(layer: str) -> str:
     return _DENY_CAUSES.get(layer, f"a deny ({layer}) approving cannot lift denies it")
 
 
+def approvable_split(
+    declarations: Iterable[Any], blocked: dict, denied: dict, refuses: Any, identity: Any
+) -> tuple[list[Any], list[str], list[str]]:
+    """``(approvable, layers, causes)`` for approve's printed commands (#7371).
+
+    The *declarations* no deny holds (*blocked* by layer, *denied* by org dependency
+    policy) and approve does not *refuse*; the layers holding the rest, which
+    approving cannot lift; and one line per held package naming why (5004059840):
+    the policy's reason, which already says so, else the cause of its deny.
+    """
+    declarations = list(declarations)
+    held = set(blocked) | {id(d) for d in declarations if refuses(d)}
+    approvable = [d for d in declarations if id(d) not in held and identity(d) not in denied]
+    layers = set(blocked.values()) | ({"org policy"} if denied else set())
+    causes = [
+        f"{identity(d)}: {denied[identity(d)]}"
+        if identity(d) in denied
+        else f"{identity(d)}: {deny_cause(blocked[id(d)])}; approving cannot lift it."
+        for d in declarations
+        if identity(d) in denied or id(d) in blocked
+    ]
+    return approvable, sorted(layers), causes
+
+
 def unliftable_deny(
     ctx: Any, keys: Iterable[str], exec_types: Iterable[str], *, user_store=False
 ) -> str | None:
