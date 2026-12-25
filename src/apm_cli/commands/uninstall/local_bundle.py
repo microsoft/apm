@@ -363,12 +363,22 @@ def local_bundle_truth(package: str) -> str | None:
             f"{package} is not an APM dependency, and no local bundle with hooks has that "
             f"name. {_TRACKED_BY_HOOKS}"
         )
-    # The by-name remedy (local-bundle-uninstall-by-name), naming this bundle unless the
-    # name reads as an option; then the catalog's placeholder stays.
-    step = _by_name_remedy(scope)
+    # The by-name remedy (local-bundle-uninstall-by-name), naming this bundle only where
+    # uninstall's one bare-name rule selects it (#7944); a bundle-shaped ./<name> is taken
+    # as a path first, so it is moved aside first. name_step renders either step.
+    from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE
+
     name = max(names, key=len)
-    if not name.startswith("-"):
-        step = step.with_command(step.command.replace("<installed-name>", name))
+    installed = _installed_slugs(bundle_scope)
+    if name_selects(name, installed):
+        step = _by_name_remedy(scope).with_command(name_step([name], user_scope=False))
+    elif selects_once_moved(name, installed):
+        step = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, False, name=name)
+    else:
+        return (
+            f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} Local bundle "
+            f"'{name}' cannot be selected by name here, so no step is printed."
+        )
     return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} {step.sentence()}"
 
 

@@ -782,10 +782,9 @@ def test_a_keyless_bundle_with_no_hooks_keeps_its_source_and_is_refused(lifecycl
     by_path, path_said = _run(world, "uninstall", typed_m)
 
     assert by_name.returncode == 1 and _REMOVED not in name_said, name_said
-    assert (
-        f"{_SLOT} is not installed: no apm.yml dependency or local bundle has that name"
-        in name_said
-    ), name_said
+    # #7534: a deployed bundle is never called not installed; no hooks, so no step.
+    assert f"{_SLOT} is not an APM dependency" in name_said, name_said
+    assert "not installed" not in name_said and "Run '" not in name_said, name_said
     assert by_path.returncode == 1 and _NO_HOOKS in path_said, path_said
     assert _state(world) == before
 
@@ -1213,10 +1212,10 @@ def test_a_dependency_named_like_the_slot_is_never_removed_by_the_printed_text(
         # Uninstall by the bare name selects neither that entry nor the bundle.
         by_name, by_name_said = _run(world, "uninstall", _SLOT)
         assert by_name.returncode == 1, by_name_said
-        assert (
-            f"{_SLOT} is not installed: no apm.yml dependency or local bundle has that name"
-            in by_name_said
-        ), by_name_said
+        # #7534: a deployed bundle is never called not installed; no step is printed.
+        assert f"{_SLOT} is not an APM dependency" in by_name_said, by_name_said
+        assert "not installed" not in by_name_said, by_name_said
+        assert "run '" not in by_name_said and "Run '" not in by_name_said, by_name_said
         assert _state(world) == before, by_name_said
         return
     done, done_said = _follow(world, said)

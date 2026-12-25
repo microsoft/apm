@@ -2332,6 +2332,58 @@ journeys:
     forbidden_lines: []
     files: []
     oracles: []
+  - n: 25
+    cmd: copy bundle A into the folder ./nb-inst again
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 26
+    cmd: apm install <bundle B>
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 27
+    cmd: apm uninstall _local/nb-inst-1.0.0 (the line names the move-aside step)
+    argv:
+    - - apm
+      - uninstall
+      - _local/nb-inst-1.0.0
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 28
+    cmd: move ./nb-inst aside (step 27's printed remedy, first half)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 29
+    cmd: apm uninstall nb-inst (step 27's printed remedy, run as printed)
+    argv:
+    - - apm
+      - uninstall
+      - nb-inst
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
 - id: J12
   persona: consumer
   title: Local edit, drift and recovery

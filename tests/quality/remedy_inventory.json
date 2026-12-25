@@ -2390,6 +2390,18 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::local_bundle_truth | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-slot-move"
+      ],
+      "step": "J11:29",
+      "outcome": "once ./nb-inst is moved aside, the printed apm uninstall nb-inst removes slot nb-inst's hooks: .github/hooks/nb-inst-hooks.json is gone and the bundle installed as 'other' keeps its hooks"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::select_local_bundles | apm uninstall -g <bundle>",
       "command": "apm uninstall -g <bundle>",
       "placeholders": [

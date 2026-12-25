@@ -833,7 +833,8 @@ _BUNDLE_HOOKS = "src/apm_cli/install/local_bundle_hooks.py"
 _NAME_RULE = "src/apm_cli/install/local_bundle_selection.py"
 # Each site that selects a local bundle by name, or prints a name step, asks the one
 # bare-name rule (#7277): uninstall's selector, its replaced-path refusal, its
-# unproven-hook step, its retry step, and install's line for a source it could not keep.
+# unproven-hook step, its retry step, the line for an unmatched name or _local/ key
+# (#7944), and install's line for a source it could not keep.
 # Each printed name step is rendered by name_step, which owns the '--' before a slug
 # that reads as an option.
 _NAME_RULE_SITES: dict[str, tuple[str, ...]] = {
@@ -842,10 +843,12 @@ _NAME_RULE_SITES: dict[str, tuple[str, ...]] = {
         "    if name_selects(slug, installed):",
         "if all(name_selects(slug, _installed_slugs(bundle_scope)) for slug in slugs)",
         "moves = [slug for slug in slugs if not name_selects(slug, installed)]",
+        "    if name_selects(name, installed):",
         'name_step([values["name"]], user_scope=user_scope)',
         ".with_command(name_step(slugs, user_scope=user_scope))",
         "step = f\"then run '{name_step(slugs, user_scope=user)}' again\"",
         "name_step([slug], user_scope=is_user_scope(scope))",
+        "step = _by_name_remedy(scope).with_command(name_step([name], user_scope=False))",
     ),
     "src/apm_cli/install/local_bundle_pending.py": (
         "    if name_selects(slug, {slug}):",
