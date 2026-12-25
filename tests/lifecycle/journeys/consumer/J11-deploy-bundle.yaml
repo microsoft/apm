@@ -1,6 +1,7 @@
 # J11 Deploy a bundle: install a packed plugin bundle into a project, a bundle
 # without its lockfile, a dry run, the CI gate, and the deprecated unpack path
-# for a legacy --format apm bundle (#4110). Schema: test_journeys.py.
+# for a legacy --format apm bundle (#4110), and a refused --skill whose printed
+# command installs the bundle (#7538). Schema: test_journeys.py.
 # Setup packs the producer my-pkg 1.0.0 (one local skill plus the world's
 # p-skill dependency) in the project, then resets it to a fresh consumer.
 schema: 1
@@ -214,6 +215,29 @@ steps:
     files: ["*"]
     key_lines: ["Removed hooks from local bundle 'nb-inst'"]
     forbidden_lines: ["Removed hooks from local bundle 'other'"]
+  # Step 25: --skill does not apply to a bundle; the refusal names the same command
+  # without it, and prints no usage block or elapsed line (#7538).
+  - n: 25
+    run: [apm install ./dist/my-pkg-1.0.0.zip --target claude --skill review]
+    exit: 2
+    files: []
+    key_lines:
+      - "[x] The following flag(s) are not valid with a local bundle install (./dist/my-pkg-1.0.0.zip): --skill."
+      - "Run 'apm install ./dist/my-pkg-1.0.0.zip --target claude' to install the bundle without --skill."
+      - "To pick skills, declare the package in apm.yml with a skills: selection."
+    forbidden_lines: ["Install interrupted", "Usage:", "apm install --help"]
+  # Step 26 runs step 25's printed command as printed: the bundle deploys to Claude.
+  - n: 26
+    hint:
+      from: 25
+      advice: apm install ./dist/my-pkg-1.0.0.zip --target claude
+      outcome:
+        has: {.claude/skills/review/SKILL.md: [Review the change.]}
+    run: [apm install ./dist/my-pkg-1.0.0.zip --target claude]
+    exit: 0
+    files: [apm.lock.yaml, .gitattributes, .claude/skills/review/SKILL.md, .claude/skills/p-skill/SKILL.md]
+    key_lines: ["[*] Installed 2 file(s) from local bundle"]
+    forbidden_lines: ["[x]"]
 known_cells:
   - id: local-bundle-uninstall-unannounced
     law: O6

@@ -866,5 +866,9 @@ def personal_kept_notice(
     return f"Not deploying your {harness}: {kept}. {way.sentence()} {team}", details
 
 
+# A local bundle install refused for flags it does not take: the same line without them (#7538).
+LOCAL_BUNDLE_WITHOUT_FLAGS = _entry(
+    "local-bundle-without-flags", "apm install {args}", "install the bundle without {flags}"
+)
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------

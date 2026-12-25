@@ -1,0 +1,20 @@
+{
+  "issue": 7538,
+  "pr": 7850,
+  "fixed_in": "Unreleased",
+  "summary": "A local bundle install given a flag it does not take (--skill, --dry-run, --runtime, ...) failed with Click's usage block, whose only command (apm install --help) installs nothing, plus 'Install interrupted' and an elapsed line for work that never ran. The refusal is now LocalBundleFlagRefusal (install/errors.py): exit 2, one [x] block on stderr naming this command line without the rejected flags, a skills hint when --skill was rejected, and no elapsed line (finalization.owes_elapsed_line).",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_bundle_flag_refusal_lifecycle.py::test_a_refused_flag_names_the_command_that_installs_the_bundle[user-skill-star]",
+    "tests/integration/test_local_bundle_flag_refusal_lifecycle.py::test_a_refused_flag_names_the_command_that_installs_the_bundle[user-dry-run]",
+    "tests/integration/test_local_bundle_flag_refusal_lifecycle.py::test_a_refused_flag_names_the_command_that_installs_the_bundle[project-skill-runtime]",
+    "tests/integration/test_local_bundle_flag_refusal_lifecycle.py::test_a_bundle_install_without_a_rejected_flag_installs"
+  ],
+  "why_missed": "The local bundle refusal cells (replay cover-13 'apm install p-exec --update', test_local_bundle_hook_config_edits_lifecycle) asserted exit 2, the refusal text once and an unchanged tree; none executed the printed next step (O8a) or forbade Click's usage block, 'Install interrupted' and the elapsed line, so a refusal whose only printed command (apm install --help) installs nothing passed the promise that a printed remedy converges.",
+  "negative_control": "On main 91509238 src (tests at the fix), the three refusal cells [user-skill-star], [user-dry-run] and [project-skill-runtime] fail: the refusal names no command without the flags and prints Usage:/Install interrupted; the control test_a_bundle_install_without_a_rejected_flag_installs passes on main and at the fix. J11 step 25 fails on main on its key lines and its forbidden Usage:/Install interrupted/apm install --help lines."
+}

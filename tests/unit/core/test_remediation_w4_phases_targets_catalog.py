@@ -111,6 +111,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "test_personal_kept_file_remedy.py::test_a_kept_personal_file_names_a_way_out_for_that_"
     "target_that_runs_as_printed (#7712): move the kept file aside, then the printed install "
     "replaces it for that harness only",
+    "local-bundle-without-flags": "executed as printed by journey J11 step 26 and "
+    "tests/integration/test_local_bundle_flag_refusal_lifecycle.py (#7538)",
     "local-bundle-uninstall-slot": "printed command run as printed by "
     "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py and journey J11:19 "
     "(#7261)",
