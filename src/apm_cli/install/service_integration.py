@@ -60,12 +60,9 @@ class ServiceIntegrationResult:
         #2796 verdict is judged as on v1.0.0. An ``--exclude``d runtime is one the
         writers skipped, an explicit ``--runtime`` included: it vouches for nothing.
         """
-        from apm_cli.install.overlay_services import personal_only_projection
-
         decision = self.target_decision
-        if self.runtime:  # a personal-only list skipped the MCP writer: it vouches for none
-            mcp = [] if personal_only_projection(self.mcp_decision) else [self.runtime]
-            lsp = [self.runtime]
+        if self.runtime:
+            mcp, lsp = [self.runtime], [self.runtime]
         elif decision is None:
             return frozenset(), frozenset()
         else:
@@ -367,13 +364,7 @@ def run_service_integrations(  # noqa: PLR0913
 
 
 def service_deploying_owners(
-    lock_path: Path,
-    *,
-    mcp: bool,
-    lsp: bool,
-    runtimes: tuple[frozenset[str], frozenset[str]],
-    project_root: Path | None = None,
-    user_scope: bool = False,
+    lock_path: Path, *, mcp: bool, lsp: bool, runtimes: tuple[frozenset[str], frozenset[str]]
 ) -> frozenset[str]:
     """Declaring packages whose MCP or LSP servers reconciliation left on a target (#7559).
 
@@ -392,21 +383,11 @@ def service_deploying_owners(
     if lock is None:
         return frozenset()
     mcp_runtimes, lsp_runtimes = runtimes
-    rows: list[tuple[Any, Any, Any, frozenset[str]]] = []
+    rows = []
     if mcp:
-        from apm_cli.install.mcp.ownership import resolve_mcp_target_servers
-
-        # A legacy lock records no ownership: the MCP writer adopts the exact baselines
-        # in memory (a --frozen run never writes them), so its claims count too.
-        mcp_targets = resolve_mcp_target_servers(
-            recorded_target_servers={k: set(v) for k, v in lock.mcp_target_servers.items()},
-            ownership_present=lock._mcp_target_servers_present,
-            server_names=set(lock.mcp_servers),
-            stored_configs=lock.mcp_configs,
-            project_root=project_root,
-            user_scope=user_scope,
+        rows.append(
+            (lock.mcp_target_servers, lock.mcp_config_provenance, _mcp_dependency, mcp_runtimes)
         )
-        rows.append((mcp_targets, lock.mcp_config_provenance, _mcp_dependency, mcp_runtimes))
     if lsp:
         rows.append(
             (lock.lsp_target_servers, lock.lsp_config_provenance, _lsp_dependency, lsp_runtimes)
@@ -535,8 +516,6 @@ class ServiceReconciliation:
             runtimes=result.reconciled_runtimes(
                 user_scope=self._ctx.scope is InstallScope.USER, exclude=self._ctx.exclude
             ),
-            project_root=self._ctx.project_root,
-            user_scope=self._ctx.scope is InstallScope.USER,
         )
         settle_service_deployments(install_result, owners)
         return owners
