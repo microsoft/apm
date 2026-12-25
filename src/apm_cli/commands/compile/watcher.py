@@ -166,6 +166,7 @@ class APMFileHandler:
         logger: CommandLogger,
         effective_target: CompileTargetType | None = None,
         cli_target: str | list[str] | None = None,
+        root: str | Path | None = None,
     ) -> None:
         self.output = output
         self.chatmode = chatmode
@@ -183,11 +184,13 @@ class APMFileHandler:
         self.reported_failure: tuple[int, int, int] | None = None
         self.empty_recheck: threading.Timer | None = None
         self.rebuilding = threading.Lock()
+        self._missing_manifest_warned = False
+        self.root = Path(root).resolve() if root is not None else None
         # The observer thread has no Click context: keep the command's reader gate (#6383).
         self.recheck = lifecycle_recheck()
 
     def on_modified(self, event: Any) -> None:
-        self._changed(event, getattr(event, "src_path", ""))
+        self._arrived(event, getattr(event, "src_path", ""))
 
     def on_created(self, event: Any) -> None:
         # A new primitive, or an editor that saves by writing a fresh file (#7557).
@@ -195,13 +198,44 @@ class APMFileHandler:
 
     def on_moved(self, event: Any) -> None:
         # An atomic save renames a temp file onto the target: judge where it landed (#7557).
-        self._arrived(event, getattr(event, "dest_path", ""))
+        dest_path = getattr(event, "dest_path", "")
+        src_path = getattr(event, "src_path", "")
+        if (
+            self._is_root_manifest(src_path)
+            and not os.path.lexists(src_path)
+            and not getattr(event, "is_directory", False)
+            and not self._is_root_manifest(dest_path)
+        ):
+            self._warn_missing_manifest(src_path)
+            return
+        self._arrived(event, dest_path)
 
     def _arrived(self, event: Any, path: str) -> None:
         # A path already gone again (a file moved away, as some platforms report it)
         # carries no save to rebuild from.
-        if path and os.path.lexists(path):
+        if not path or getattr(event, "is_directory", False):
+            return
+        if os.path.lexists(path):
+            if self._is_root_manifest(path):
+                self._missing_manifest_warned = False
             self._changed(event, path)
+            return
+        if self._is_root_manifest(path):
+            self._warn_missing_manifest(path)
+
+    def _is_root_manifest(self, path: str) -> bool:
+        """Return True when *path* is the watched project's root apm.yml."""
+        if not _is_manifest_path(path):
+            return False
+        if self.root is None:
+            return True
+        return Path(path).resolve() == self.root / APM_YML_FILENAME
+
+    def _warn_missing_manifest(self, path: str) -> None:
+        """Warn once per disappearance when apm.yml is moved away or missing (#7833)."""
+        if not self._missing_manifest_warned:
+            self._missing_manifest_warned = True
+            self.logger.warning(f"Manifest missing, skipping rebuild: {path}")
 
     def _changed(self, event: Any, src_path: str) -> None:
         """One filter, debounce and rebuild for every event that leaves *src_path* changed."""
@@ -346,6 +380,11 @@ class APMFileHandler:
             self.logger.error(f"  {error}")
 
 
+def _is_manifest_path(path: str) -> bool:
+    """Return True when *path* has the project manifest basename."""
+    return bool(path) and os.path.basename(path) == APM_YML_FILENAME
+
+
 def _save_signature(path: str) -> tuple[int, int, int] | None:
     """Which save of *path* a rebuild reads: its inode, mtime and size, or None if gone."""
     try:
@@ -403,6 +442,7 @@ def _watch_mode(
             logger,
             effective_target=effective_target,
             cli_target=cli_target,
+            root=Path("."),
         )
         observer = Observer()
 

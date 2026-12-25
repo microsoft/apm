@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -182,59 +183,94 @@ class TestAPMFileHandlerOnModified:
         handler.on_modified(_make_event("some/path", is_directory=True))
         handler._recompile.assert_not_called()
 
-    def test_non_md_non_apm_yml_ignored(self) -> None:
+    def test_non_md_non_apm_yml_ignored(self, tmp_path: Path) -> None:
         """Events for .py, .json, etc. are skipped."""
         handler = _make_handler()
         handler._recompile = MagicMock()
-        for path in ["script.py", "config.json", "image.png", "Makefile"]:
-            handler.on_modified(_make_event(path))
+        for name in ["script.py", "config.json", "image.png", "Makefile"]:
+            target = tmp_path / name
+            target.write_text("x\n", encoding="ascii")
+            handler.on_modified(_make_event(str(target)))
         handler._recompile.assert_not_called()
 
-    def test_non_primitive_md_ignored(self) -> None:
+    def test_non_primitive_md_ignored(self, tmp_path: Path) -> None:
         """Generic .md files (README, CHANGELOG, AGENTS output) are skipped.
 
         Only files matching APM primitive suffixes trigger recompile.
         """
         handler = _make_handler()
         handler._recompile = MagicMock()
-        for path in ["AGENTS.md", "README.md", "CHANGELOG.md", "docs/notes.md"]:
-            handler.on_modified(_make_event(path))
+        for rel in ["AGENTS.md", "README.md", "CHANGELOG.md", "docs/notes.md"]:
+            target = tmp_path / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# doc\n", encoding="ascii")
+            handler.on_modified(_make_event(str(target)))
         handler._recompile.assert_not_called()
 
-    def test_md_file_triggers_recompile(self) -> None:
+    def test_md_file_triggers_recompile(self, tmp_path: Path) -> None:
         """A primitive .md file event triggers _recompile."""
+        rule = tmp_path / ".apm/agents/foo.agent.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("agent\n", encoding="ascii")
         handler = _make_handler()
         handler._recompile = MagicMock()
-        handler.on_modified(_make_event(".apm/agents/foo.agent.md"))
-        handler._recompile.assert_called_once_with(".apm/agents/foo.agent.md")
+        handler.on_modified(_make_event(str(rule)))
+        handler._recompile.assert_called_once_with(str(rule))
 
-    def test_apm_yml_triggers_recompile(self) -> None:
+    def test_apm_yml_triggers_recompile(self, tmp_path: Path) -> None:
         """An apm.yml event triggers _recompile."""
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
         handler = _make_handler()
         handler._recompile = MagicMock()
         # Set last_compile far in the past to skip debounce
         handler.last_compile = 0.0
-        handler.on_modified(_make_event("apm.yml"))
-        handler._recompile.assert_called_once_with("apm.yml")
+        handler.on_modified(_make_event(str(manifest)))
+        handler._recompile.assert_called_once_with(str(manifest))
 
-    def test_debounce_suppresses_rapid_events(self) -> None:
+    def test_debounce_suppresses_rapid_events(self, tmp_path: Path) -> None:
         """Rapid successive events within debounce_delay are suppressed."""
+        rule = tmp_path / ".apm/agents/foo.agent.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("agent\n", encoding="ascii")
         handler = _make_handler()
         handler._recompile = MagicMock()
         # First event fires
-        handler.on_modified(_make_event(".apm/agents/foo.agent.md"))
+        handler.on_modified(_make_event(str(rule)))
         assert handler._recompile.call_count == 1
         # Second event within debounce window is suppressed
-        handler.on_modified(_make_event(".apm/agents/foo.agent.md"))
+        handler.on_modified(_make_event(str(rule)))
         assert handler._recompile.call_count == 1  # still 1
 
-    def test_event_after_debounce_fires_again(self) -> None:
+    def test_event_after_debounce_fires_again(self, tmp_path: Path) -> None:
         """After debounce_delay has elapsed, the next event fires."""
+        rule = tmp_path / ".apm/agents/foo.agent.md"
+        rule.parent.mkdir(parents=True)
+        rule.write_text("agent\n", encoding="ascii")
         handler = _make_handler()
         handler._recompile = MagicMock()
         handler.last_compile = time.time() - 2.0  # older than debounce_delay
-        handler.on_modified(_make_event(".apm/agents/foo.agent.md"))
+        handler.on_modified(_make_event(str(rule)))
         handler._recompile.assert_called_once()
+
+    def test_missing_apm_yml_warns_once_without_recompile(self, tmp_path: Path) -> None:
+        """A modified event for a missing apm.yml warns once and skips _recompile."""
+        manifest = tmp_path / "apm.yml"
+        handler = _make_handler()
+        handler._recompile = MagicMock()
+        handler.on_modified(_make_event(str(manifest)))
+        handler.on_modified(_make_event(str(manifest)))
+        handler._recompile.assert_not_called()
+        handler.logger.warning.assert_called_once()
+        assert "apm.yml" in handler.logger.warning.call_args.args[0]
+
+    def test_missing_primitive_skips_without_warning_or_recompile(self, tmp_path: Path) -> None:
+        """A modified event for a missing primitive skips _recompile without warning."""
+        handler = _make_handler()
+        handler._recompile = MagicMock()
+        handler.on_modified(_make_event(str(tmp_path / ".apm/agents/gone.agent.md")))
+        handler._recompile.assert_not_called()
+        handler.logger.warning.assert_not_called()
 
     def test_event_with_no_src_path_attr(self) -> None:
         """Events with no src_path attribute default to empty string → ignored."""
