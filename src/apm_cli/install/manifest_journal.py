@@ -36,7 +36,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from apm_cli.install.windows_shell_word import windows_word
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     folder_without_links,
@@ -189,6 +188,7 @@ def _lock_identity(workspace: Path) -> str | None:
 
 def shell_words(words: list[str], *, windows: bool | None = None) -> str:
     """*words* as one command line for this platform's shell (*windows* overrides it)."""
+    from apm_cli.install.windows_shell_word import windows_word
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     # The record is data on disk: never echo control or ANSI bytes to the terminal.
