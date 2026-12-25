@@ -130,9 +130,11 @@ def _rendered_keys(
     project_root: Path,
     user_scope: bool,
     legacy: bool = True,
+    home_reference: Any = None,
 ) -> dict[str, set[str]]:
     """Content keys of the entries install would merge for the package, per event, and
-    of its old native shapes unless *legacy* is false."""
+    of its old native shapes unless *legacy* is false. *home_reference* overrides the
+    target's home spelling (an earlier APM's render)."""
     from apm_cli.integration import hook_integrator as hooks
     from apm_cli.integration import hook_native_formats as formats
 
@@ -160,7 +162,8 @@ def _rendered_keys(
             hook_file_dir=Path(hook_file).parent,
             root_dir=target.root_dir,
             deploy_root=integrator._deploy_root_for_hook_rewrite(project_root, user_scope),
-            home_reference=integrator._home_reference_for_hook_rewrite(target, user_scope),
+            home_reference=home_reference
+            or integrator._home_reference_for_hook_rewrite(target, user_scope),
         )
         for raw_event, entries in (rewritten.get("hooks") or {}).items():
             if not isinstance(entries, list):

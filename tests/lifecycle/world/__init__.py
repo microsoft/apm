@@ -15,6 +15,7 @@ from tests.lifecycle.world.contract import PackageRef, Services, World
 from tests.lifecycle.world.scopes import (
     apm_home_outside_home,
     login_azure,
+    spaced_home,
     use_ado_pat,
     use_policy,
     use_registry,
@@ -30,6 +31,7 @@ __all__ = [
     "clone",
     "login_azure",
     "registry",
+    "spaced_home",
     "use_ado_pat",
     "use_policy",
     "use_registry",

@@ -300,9 +300,10 @@ class TestRobustRmtree:
 
     def test_ignore_errors_suppresses_final_failure(self, tmp_path):
         """When ignore_errors=True, don't raise even after all retries."""
-        with patch("shutil.rmtree", side_effect=PermissionError("denied")):
-            # Should not raise
-            robust_rmtree(tmp_path / "nonexistent", ignore_errors=True)
+        # EBUSY is transient on every platform, so the retry really runs.
+        with patch("shutil.rmtree", side_effect=OSError(errno.EBUSY, "busy")) as rmtree:
+            robust_rmtree(tmp_path / "nonexistent", ignore_errors=True, max_retries=1)
+        assert rmtree.call_count == 2  # the first attempt and its one retry
 
     def test_raises_without_ignore_errors(self, tmp_path):
         exc = OSError(errno.ENOENT, "not found")

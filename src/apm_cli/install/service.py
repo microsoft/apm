@@ -967,7 +967,7 @@ class InstallService:
             )
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
-            advice = frozen_file_advice(drifted, committed, user_scope)
+            advice = frozen_file_advice(drifted, committed, user_scope, bool(unresolved))
             tip = f"Tip: nothing was deployed. {advice}"
         raise FrozenInstallError(
             "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.",

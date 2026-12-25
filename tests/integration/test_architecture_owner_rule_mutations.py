@@ -3419,11 +3419,11 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/commands/approve.py",
         old=(
             "    packages = _canonical_specs(manifest, _bundle_paths_as_keys(manifest, packages, user_scope))\n"
-            "    allow, deny = _load_store(manifest, user_scope)"
+            "    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)"
         ),
         new=(
             "    packages = _bundle_paths_as_keys(manifest, packages, user_scope)\n"
-            "    allow, deny = _load_store(manifest, user_scope)"
+            "    allow, deny = _load_store(manifest, user_scope, migrate_legacy=False)"
         ),
         intent="apm deny keys the store by the raw install spec instead of the package identity.",
     ),
@@ -7627,8 +7627,34 @@ PACK_LOCK_EXPORTER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# Catalog prose with no 'apm' command in it, routed by an owned-prose needle.
+REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-remediation-advice",
+        rule_id="contracts-tooling-remediation-advice",
+        path="src/apm_cli/install/drift_render.py",
+        old="{edited_bundle_sentence()}",
+        new="Move the edited bundle files aside, then rerun the install command.",
+        intent="The bundle restore step is spelled outside the catalog owner (#7522).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-remediation-advice",
+        rule_id="contracts-tooling-remediation-advice",
+        path="src/apm_cli/install/drift_render.py",
+        old="lines.append(f\"  {STATUS_SYMBOLS['info']} {edited_bundle_sentence()}\")",
+        new=(
+            "lines.append(\n"
+            '                    "  Move the edited bundle "\n'
+            '                    "files aside, then rerun the install command."\n'
+            "                )"
+        ),
+        intent="The bundle restore step is split across implicitly joined literals (#7522).",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
+    + REMEDIATION_PROSE_EDGE_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
     + INIT_PIN_EDGE_MUTATIONS
     + REPLACING_POLICY_EDGE_MUTATIONS

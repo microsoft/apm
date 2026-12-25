@@ -32,7 +32,6 @@ from tests.integration.test_local_bundle_hooks_lifecycle import (
     _packed_bundle,
     _run_hook,
 )
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -89,6 +88,7 @@ def test_install_names_the_command_that_pins_a_content_blind_grant(
     installed = world.apm(consumer, "install")
 
     text = output(installed)
+    assert (installed.stdout + installed.stderr).isascii(), text
     assert not re.search(r"<\w+>", installed.stdout + installed.stderr), text
     pin = re.search(r"Pin: (apm approve \S+)", text)
     assert pin and "gitpkg" in pin.group(1), text
@@ -132,6 +132,7 @@ def test_audit_names_the_command_that_trusts_a_required_executable(
     audit = world.apm(consumer, "audit", "--ci", "-f", "json", expect=None)
 
     text = audit.stdout
+    assert (audit.stdout + audit.stderr).isascii(), text
     assert not re.search(r"<\w+>", text), text
     checks = {c.get("name"): c for c in json.loads(text).get("checks", [])}
     message = json.dumps(checks["required-executable-untrusted"])
@@ -305,13 +306,6 @@ def _printed_approve(text: str, owner: str) -> str:
     return found[0]
 
 
-_RUN_WITHOUT_LOCK = KnownFailure(
-    "#7756",
-    "with apm.lock.yaml gone, approve finds no installed git package that apm_modules holds",
-    r"not found in installed packages",
-)
-
-
 @pytest.mark.parametrize("lock", ["present", "missing-at-print", "missing-at-run"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 @pytest.mark.parametrize("owner", ["package", "bundle"])
@@ -329,9 +323,8 @@ def test_the_printed_approve_runs_as_printed_and_the_next_install_deploys(
     concrete; run as printed it exits 0 and a rerun changes no byte; the next install
     (the same command) exits 0, deploys the hooks, keeps the skill on disk, prints no
     approve remedy, and a further install changes no manifest or settings byte. A git
-    package approved with no lock left is a known failure (#7756)."""
-    if owner == "package" and lock == "missing-at-run":
-        request.applymarker(_RUN_WITHOUT_LOCK.mark())
+    package approved with no lock left is refused with the install that writes one
+    (#7756, closed by #7769); that step, run as printed, lets the approve converge."""
     if scope == "user":
         world, root = _user_world(tmp_path, apm_binary_path, {}, _POLICY)
         cwd, flag, deploy = world.isolated.work_root, ("-g",), world.isolated.home
@@ -362,6 +355,13 @@ def test_the_printed_approve_runs_as_printed_and_the_next_install_deploys(
     assert not re.search(r"<\w+>", command), command
     if lock == "missing-at-run":
         lockfile.unlink()
+        if owner == "package":
+            refused = world.apm(cwd, *shlex.split(command)[1:], expect=1)
+            step = re.search(r"Run '(apm install[^']*)'", output(refused))
+            assert step, output(refused)
+            words = shlex.split(step.group(1))
+            assert ("-g" in words) == (scope == "user"), output(refused)
+            world.apm(cwd, *words[1:])
     _run_twice(world, cwd, command, root / "apm.yml")
     installed = world.apm(cwd, "install", *flag, *target)
     assert "apm approve" not in output(installed), output(installed)
@@ -472,6 +472,9 @@ def test_audit_names_the_approve_a_deny_on_an_undeclared_type_leaves_valid(
     commands = _printed_commands(message)
     assert commands, f"no approve printed; `apm approve {_KEY}` would pin it: {message}"
     _run_twice(world, consumer, commands[0])
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    grant = next(value for name, value in allow.items() if "gitpkg" in name)
+    assert isinstance(grant.get("hooks"), dict), grant  # pinned to content
 
 
 def test_audit_omits_a_key_the_dependency_policy_now_denies(
@@ -521,3 +524,34 @@ def test_install_pin_hint_omits_a_key_a_deny_on_another_type_blocks(
     for command in re.findall(r"Pin: (apm approve \S+)", text):
         ran = world.apm(consumer, *shlex.split(command)[1:], expect=None)
         assert ran.returncode == 0, f"printed {command!r} -> rc {ran.returncode}\n{output(ran)}"
+    # Control (5005359142): nothing names the package, and the printed review step
+    # states why approving it cannot pin it.
+    assert "Pin: apm approve" not in text, text
+    review = output(world.apm(consumer, "approve", "--list", expect=None))
+    assert "your --user executables.deny denies it" in review or "user-deny" in review, review
+
+
+def test_install_pin_hint_leaves_out_a_personal_grant_for_a_package_not_installed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Threads 5045313847 and 5005359142: a --user content-blind grant for a package
+    this project does not install sits beside the project's own content-blind grant.
+    Install's 'Pin:' names only the installed key; run as printed it pins (rc 0) and a
+    rerun changes no byte. Red on 1d8b4aba: the hint also names the absent package,
+    and the printed command exits 1."""
+    world, consumer = _world(tmp_path, apm_binary_path, {"allow": {_KEY: {"hooks": True}}}, _POLICY)
+    config = world.isolated.config_root / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    absent = {"executables": {"allow": {"acme/not-here": {"hooks": True}}, "deny": {}}}
+    config.write_text(json.dumps(absent), encoding="utf-8")
+
+    installed = world.apm(consumer, "install", expect=None)
+
+    text = output(installed)
+    assert installed.returncode == 0, text
+    pin = re.search(r"Pin: (apm approve .*?)(?: \[|$)", text)
+    assert pin and "not-here" not in pin.group(1), text
+    assert shlex.split(pin.group(1))[2:] == [_KEY], pin.group(1)
+    _run_twice(world, consumer, pin.group(1))
+    allow = load_yaml(consumer / "apm.yml")["executables"]["allow"]
+    assert isinstance(allow[_KEY].get("hooks"), dict), allow  # pinned to content
