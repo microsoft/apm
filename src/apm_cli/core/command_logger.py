@@ -252,7 +252,11 @@ class CommandLogger:
 
         Keeps the info styling the tip had on stdout; only the stream moves.
         """
-        _rich_echo(message, color="blue", symbol="info", err=True, soft_wrap=soft_wrap)
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_echo(message, color="blue", symbol="info", err=True, soft_wrap=True)
+            return
+        _rich_echo(message, color="blue", symbol="info", err=True)
 
     def exception(self, message: str):
         """Log an unexpected error and own the verbose recovery hint."""
