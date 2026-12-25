@@ -547,6 +547,10 @@ _LONG_USER = "AbCdEfGhIjKlMnOpQrSt"
         (f"{_LONG_USER}/uv@github.com/o/r", True),
         ("user:FAK/x@github.com/o/r", True),
         ("FAKE0usr/x@github.com/o/r", False),
+        ("corporategitserver/owner/repo@v1", False),
+        ("corporategitserver/owner/repo@v1.2.3-rc.1", False),
+        (f"{_LONG_USER}/uv@10.0.0.1/o/r", True),
+        ("user:FAK/x@corporategitserver/o/r", True),
     ],
     ids=[
         "long-user",
@@ -555,12 +559,17 @@ _LONG_USER = "AbCdEfGhIjKlMnOpQrSt"
         "long-user-slash",
         "user-secret-slash",
         "short-user-slash",
+        "long-host-path-at-ref",
+        "long-host-path-at-version",
+        "long-user-slash-ipv4",
+        "user-secret-slash-long-host",
     ],
 )
 def test_both_url_spellings_get_one_verdict(rest: str, held: bool) -> None:
     """5055803632: a word is judged alike as "https://..." and as scheme-relative "//...".
     A long or token-shaped user and a "user:secret" are held back, cut short by a "/" too;
-    a "host/path@ref" and a user name alone are kept as typed."""
+    a "host/path@ref" and a user name alone are kept as typed. 5056298921: a long host's
+    path "@ref" (a version tag too) is no user; a long user before a host is."""
     verdicts = {
         spelling: recorded_package(spelling + rest) == UNPRINTED_PACKAGE
         for spelling in ("https://", "//")

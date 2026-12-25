@@ -1462,14 +1462,23 @@ _PACKAGE_TOKEN_RE = re.compile(
 )
 
 
+# A path's "@ref" version tag, never a host: v1, 1.2, v1.2.3-rc.1 (an IPv4 has four parts).
+_VERSION_TAG_RE = re.compile(r"v?\d+(?:\.\d+){0,2}(?:[-+][\w.-]*)?", re.IGNORECASE)
+
+
 def _cut_userinfo(url: str) -> bool:
     """A userinfo the URL parser cuts short at a "/", "?" or "#": the cut part reads as one
     by SECRET_RE's URL rules (a "user:secret", a long or token-shaped user), so a
-    "host/path@ref" holds none (5055803632)."""
+    "host/path@ref" holds none (5055803632). A long user without a password counts only
+    before a host, never before a path's "@ref" (5056298921)."""
     if _hidden_userinfo(url) is None:
         return False
-    authority = f"://{re.split(r'[/?#]', url.partition('://')[2], maxsplit=1)[0]}@"
-    return redact_secrets(authority) != authority
+    cut = re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0]
+    authority = f"://{cut}@"
+    if redact_secrets(authority) == authority:
+        return False
+    after = re.split(r"[/?#]", url.rpartition("@")[2], maxsplit=1)[0]
+    return ":" in cut or (_reads_as_host(after) and not _VERSION_TAG_RE.fullmatch(after))
 
 
 def _parse_missed_credential(form: str) -> bool:

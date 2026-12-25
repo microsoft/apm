@@ -1317,16 +1317,18 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
     [
         ("//intranet/owner/repo@v1", "Protocol-relative URLs are not supported"),
         ("https://intranet/owner/repo@v1", "Invalid Git host: 'intranet'"),
+        ("//corporategitserver/owner/repo@v1", "Protocol-relative URLs are not supported"),
+        ("https://corporategitserver/owner/repo@v1", "Invalid Git host: 'corporategitserver'"),
     ],
-    ids=["scheme-relative", "https"],
+    ids=["scheme-relative", "https", "long-host-scheme-relative", "long-host-https"],
 )
 def test_an_interrupted_install_s_retry_keeps_a_word_without_a_credential_and_runs_as_printed(
     lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, refusal: str
 ) -> None:
-    """5055803632: "//intranet/owner/repo@v1" holds no credential; its "@v1" is path, in
-    either spelling. The record and the printed retry keep it as typed, and the retry run
-    as printed installs the other package of that command and skips only the word APM
-    refuses."""
+    """5055803632, 5056298921: "//intranet/owner/repo@v1" holds no credential; its "@v1" is
+    path, in either spelling and after a long host name too. The record and the printed
+    retry keep it as typed, and the retry run as printed installs the other package of
+    that command and skips only the word APM refuses."""
     from apm_cli.install.locking import release_record_owner
     from apm_cli.install.manifest_journal import ManifestJournal
 
