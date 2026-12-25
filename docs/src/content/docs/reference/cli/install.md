@@ -294,11 +294,14 @@ still cleans up its managed files, subject to the usual user-edit protections.
   a `--dry-run`, ...) with exit 1 and the `apm install <package>` to rerun;
   `apm audit` reports its findings plus that advice and exits non-zero
   (`apm audit --strip` stops without writing). The next install puts `apm.yml`
-  back first. An install that is still running never stops a reader. A new
-  install record never keeps a credential: a package argument that carried one
-  is recorded and printed as `<your-package>`, so type the package you gave in
-  its place. An existing record is retired when that project's next install
-  replays it. `apm install` refuses `<your-package>` before any write.
+  back first. An install that is still running never stops a reader. A
+  package argument that carries a credential as URL userinfo, an scp-style user,
+  a query value, a token or a credential keyword with a value (also
+  percent-encoded, with surrounding spaces, or scheme-relative) is recorded,
+  and printed in the retry an interrupted install shows, as `<your-package>`, so
+  type the package you gave in its place. An existing record is retired when
+  that project's next install replays it.
+  `apm install` refuses `<your-package>` before any write.
   A shared config file the lockfile does not record (hook settings such as
   `.claude/settings.json`, the `apm-hooks.json` sidecar, an MCP config file) is
   restored only when it still holds exactly what the interrupted install wrote
