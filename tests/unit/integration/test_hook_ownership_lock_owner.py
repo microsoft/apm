@@ -501,7 +501,7 @@ def test_install_and_audit_agree_on_resolved_hook_source_markers(
     via resolve_hook_source_markers) must resolve identical marker sets (#7884)."""
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.hook_integrator import HookIntegrator
-    from apm_cli.integration.hook_ownership import resolve_hook_source_markers
+    from apm_cli.integration.hook_source_markers import resolve_hook_source_markers
 
     if case == "project-unambiguous":
         project = homes.tmp / "project"
@@ -649,3 +649,61 @@ def test_hook_record_replay_excludes_root_local_virtual_self_entry(homes) -> Non
     )
     expected = json.loads(replay.expected(".claude/settings.json").decode("utf-8"))
     assert "PreToolUse" in expected
+
+
+def test_prebuilt_leaf_identities_index_matches_single_call_and_scans_once(homes) -> None:
+    """lockfile_leaf_identities builds the leaf index once and matches the single-call path."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.hook_source_markers import (
+        lockfile_leaf_identities,
+        resolve_hook_source_markers,
+    )
+
+    project = homes.tmp / "project"
+    _write_lock(project, "org/alpha", "org/beta", "other/beta")
+    lock = LockFile.read(project / "apm.lock.yaml")
+    assert lock is not None
+
+    calls = 0
+    original_get_deps = lock.get_package_dependencies
+
+    def counting_get_deps():
+        nonlocal calls
+        calls += 1
+        return original_get_deps()
+
+    lock.get_package_dependencies = counting_get_deps  # type: ignore[method-assign]
+    index = lockfile_leaf_identities(lock)
+    assert calls == 1
+
+    repos = ("org/alpha", "org/beta", "other/beta")
+    indexed_results = {}
+    for repo in repos:
+        ref = DependencyReference.parse(repo)
+        marker = dependency_hook_source_marker(ref)
+        leaf = ref.get_install_path(Path("m")).name
+        indexed_results[repo] = resolve_hook_source_markers(
+            marker,
+            leaf,
+            project,
+            dependency_ref=ref,
+            lockfile=lock,
+            leaf_identities=index,
+            user_scope=False,
+        )
+    assert calls == 1  # prebuilt index never re-scans the lockfile per owner
+
+    for repo in repos:
+        ref = DependencyReference.parse(repo)
+        marker = dependency_hook_source_marker(ref)
+        leaf = ref.get_install_path(Path("m")).name
+        direct = resolve_hook_source_markers(
+            marker,
+            leaf,
+            project,
+            dependency_ref=ref,
+            lockfile=lock,
+            user_scope=False,
+        )
+        assert indexed_results[repo] == direct
+    assert calls == 4  # 1 for index + 3 for the direct single-call checks

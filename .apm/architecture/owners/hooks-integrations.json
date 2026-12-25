@@ -75,6 +75,7 @@
         "src/apm_cli/integration/hook_live_owners.py",
         "src/apm_cli/integration/hook_reserved_container.py",
         "src/apm_cli/integration/hook_source_cleanup.py",
+        "src/apm_cli/integration/hook_source_markers.py",
         "src/apm_cli/integration/hook_unrecorded_retire.py",
         "src/apm_cli/integration/hook_shared_scope.py",
         "src/apm_cli/integration/hook_candidate_scope.py",

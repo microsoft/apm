@@ -2,7 +2,7 @@
   "issue": 7884,
   "pr": 7977,
   "fixed_in": "Unreleased",
-  "summary": "HookRecordReplay checked whether a package was recorded using only its exact canonical _apm_source marker, while HookIntegrator checked both canonical and unambiguous legacy leaf markers. When apm-hooks.json held rows only under a legacy leaf marker, install did not adopt an unowned exact twin, but audit replay expected adoption and reported drift. Install and audit now share hook_ownership.resolve_hook_source_markers and hook_merge_keeps.adoption_pattern, excluding the virtual root-local self-entry from dependency marker resolution.",
+  "summary": "HookRecordReplay checked whether a package was recorded using only its exact canonical _apm_source marker, while HookIntegrator checked both canonical and unambiguous legacy leaf markers. When apm-hooks.json held rows only under a legacy leaf marker, install did not adopt an unowned exact twin, but audit replay expected adoption and reported drift. Install and audit now share hook_source_markers.resolve_hook_source_markers and hook_merge_keeps.adoption_pattern, excluding the virtual root-local self-entry from dependency marker resolution.",
   "failure_modes": [
     "ownership",
     "outcome"

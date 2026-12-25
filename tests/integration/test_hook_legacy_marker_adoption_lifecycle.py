@@ -140,7 +140,8 @@ def test_root_local_content_passes_audit_ci_without_path_traversal_error(
     world = _world(tmp_path, apm_binary_path, "claude")
     local_hooks = world.root / ".apm" / "hooks"
     local_hooks.mkdir(parents=True)
-    local_entry = {"matcher": "Write", "hooks": [{"type": "command", "command": "echo local"}]}
+    (local_hooks / "local.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    local_entry = {"matcher": "Write", "hooks": [{"type": "command", "command": "./local.sh"}]}
     (local_hooks / "hooks.json").write_text(
         json.dumps({"hooks": {"PreToolUse": [local_entry]}}), encoding="utf-8"
     )
@@ -149,7 +150,7 @@ def test_root_local_content_passes_audit_ci_without_path_traversal_error(
     lock_text = (world.root / "apm.lock.yaml").read_text(encoding="utf-8")
     assert "local_deployed_files" in lock_text
     config_text = (world.root / world.config).read_text(encoding="utf-8")
-    assert "echo local" in config_text
+    assert "local.sh" in config_text
     assert "echo hi" in config_text
 
     audit_output = world.run("audit", "--ci")

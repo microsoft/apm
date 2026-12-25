@@ -105,7 +105,6 @@ from apm_cli.integration.hook_ownership import (
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
-    resolve_hook_source_markers,
     retire_unshipped_hooks,
     sidecar_records_nothing,
     target_user_scope,
@@ -140,6 +139,7 @@ from apm_cli.integration.hook_source_cleanup import (
     still_owned,
     suppressed_hook_result,
 )
+from apm_cli.integration.hook_source_markers import resolve_hook_source_markers
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,

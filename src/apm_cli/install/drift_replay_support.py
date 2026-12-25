@@ -293,8 +293,11 @@ class HookRecordReplay:
         from apm_cli.integration.hook_ownership import (
             dependency_hook_source_marker,
             dependency_hook_sources,
-            resolve_hook_source_markers,
             target_user_scope,
+        )
+        from apm_cli.integration.hook_source_markers import (
+            lockfile_leaf_identities,
+            resolve_hook_source_markers,
         )
 
         root = self.project_root
@@ -306,6 +309,7 @@ class HookRecordReplay:
         for locked in self.lockfile.get_package_dependencies():
             ref = locked.to_dependency_ref()
             deps[dependency_hook_source_marker(ref)] = (ref, ref.get_install_path(Path("m")).name)
+        leaf_identities = lockfile_leaf_identities(self.lockfile)
         dep_sources: set[str] | None = None
         patterns: dict = {}
 
@@ -322,6 +326,7 @@ class HookRecordReplay:
                         root,
                         dependency_ref=ref,
                         lockfile=self.lockfile,
+                        leaf_identities=leaf_identities,
                         user_scope=user_scope,
                     )
                 else:

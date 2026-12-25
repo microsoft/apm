@@ -80,6 +80,8 @@ _HOOK_CONTRACT = "src/apm_cli/hook_contract.py"
 
 _HOOK_OWNERSHIP = "src/apm_cli/integration/hook_ownership.py"
 
+_HOOK_SOURCE_MARKERS = "src/apm_cli/integration/hook_source_markers.py"
+
 
 _HOOK_COMMAND_PATHS = "src/apm_cli/integration/hook_command_paths.py"
 
@@ -959,11 +961,14 @@ def _nhc_config_writes(provider: FactsProvider, rule_id: str) -> tuple[Violation
 def _nhc_ownership_markers(provider: FactsProvider, rule_id: str) -> tuple[Violation, ...]:
     """Merged-hook ownership markers must route through ``hook_ownership.py``."""
     facts_by_path, failures = _read_required(
-        provider, rule_id, (_HOOK_OWNERSHIP, _HOOK_INTEGRATOR, _DRIFT_REPLAY_SUPPORT)
+        provider,
+        rule_id,
+        (_HOOK_OWNERSHIP, _HOOK_SOURCE_MARKERS, _HOOK_INTEGRATOR, _DRIFT_REPLAY_SUPPORT),
     )
     if failures:
         return failures
     owner = facts_by_path[_HOOK_OWNERSHIP]
+    source_markers = facts_by_path[_HOOK_SOURCE_MARKERS]
     consumer = facts_by_path[_HOOK_INTEGRATOR]
     replay = facts_by_path[_DRIFT_REPLAY_SUPPORT]
     findings: list[Violation] = []
@@ -985,10 +990,10 @@ def _nhc_ownership_markers(provider: FactsProvider, rule_id: str) -> tuple[Viola
     )
     findings.extend(
         _require(
-            _count_regex_lines(owner, r"^def resolve_hook_source_markers\(") == 1,
+            _count_regex_lines(source_markers, r"^def resolve_hook_source_markers\(") == 1,
             rule_id,
-            _HOOK_OWNERSHIP,
-            "hook_ownership.py must define resolve_hook_source_markers exactly once",
+            _HOOK_SOURCE_MARKERS,
+            "hook_source_markers.py must define resolve_hook_source_markers exactly once",
         )
     )
     findings.extend(
@@ -1004,7 +1009,7 @@ def _nhc_ownership_markers(provider: FactsProvider, rule_id: str) -> tuple[Viola
             _has_fixed(consumer, "resolve_hook_source_markers("),
             rule_id,
             _HOOK_INTEGRATOR,
-            "HookIntegrator must resolve hook source markers through hook_ownership.py",
+            "HookIntegrator must resolve hook source markers through hook_source_markers.py",
         )
     )
     findings.extend(
@@ -1012,7 +1017,7 @@ def _nhc_ownership_markers(provider: FactsProvider, rule_id: str) -> tuple[Viola
             _has_fixed(replay, "resolve_hook_source_markers("),
             rule_id,
             _DRIFT_REPLAY_SUPPORT,
-            "HookRecordReplay must resolve hook source markers through hook_ownership.py",
+            "HookRecordReplay must resolve hook source markers through hook_source_markers.py",
         )
     )
     findings.extend(
