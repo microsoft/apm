@@ -642,18 +642,17 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
 
 def _approvable(
     manifest: Path, declarations: Sequence[ExecutableDeclaration], *, logger: CommandLogger
-) -> tuple[list[ExecutableDeclaration], list[str]]:
-    """``(approvable, layers)``: the *declarations* an ``apm approve`` of them would pin,
-    and the deny layers that block the rest, which approving cannot lift: the org
-    dependency policy, and a deny approve's own refusal names (#7371)."""
+) -> tuple[list[ExecutableDeclaration], list[str], list[str]]:
+    """``(approvable, layers, causes)``: the *declarations* an ``apm approve`` of them would
+    pin, the deny layers that block the rest, which approving cannot lift (the org dependency
+    policy, a deny approve's own refusal names; #7371), and one line per held package."""
     _allow, deny = _load_store(manifest, False, migrate_legacy=False)
     unliftable = _unliftable_denies(manifest, False, deny, declarations, logger=logger)
     blocked = {id(d): layer for d, layer in unliftable}
     denied = _policy_denials(manifest, list(declarations), logger=logger)
-    held = set(blocked) | {id(d) for d in declarations if _approve_refuses(d)}
-    approvable = [d for d in declarations if id(d) not in held and _identity(d) not in denied]
-    layers = set(blocked.values()) | ({"org policy"} if denied else set())
-    return approvable, sorted(layers)
+    from ..security.approve_remedy import approvable_split
+
+    return approvable_split(declarations, blocked, denied, _approve_refuses, _identity)
 
 
 def _approve_refuses(decl: ExecutableDeclaration) -> bool:
@@ -760,9 +759,10 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
             abbreviated += _echo_pins(decl, pins, states)
         _rich_echo("")
         _echo_abbreviation_footer(abbreviated)
-        # The keys are known: name the command that pins them, never an <package> template
-        # (#7371). A package org policy denies is left out: approving cannot lift it.
+        # A concrete command, never a template (#7371); a held package says why instead.
         _echo_restore_first(pending)
+        for cause in _approvable(manifest, pending, logger=logger)[2]:  # 5004059840
+            _rich_info(cause, symbol="info")
         command = _approve_line(manifest, pending, logger=logger)
         if command:
             _rich_info(EXECUTABLES_UNAPPROVED.with_command(command).sentence(), symbol="info")
