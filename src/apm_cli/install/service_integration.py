@@ -43,6 +43,41 @@ class ServiceIntegrationResult:
     mcp_count: int
     lsp_count: int
     target_decision: EffectiveTargetDecision | None
+    # The --runtime filter and MCP decision the writers used (team projected, #7570).
+    runtime: str | None = None
+    mcp_decision: EffectiveTargetDecision | None = None
+
+    def reconciled_runtimes(
+        self, *, user_scope: bool, exclude: str | None = None
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """The MCP runtimes and the LSP runtimes this reconciliation wrote or verified.
+
+        A narrowed ``--target`` (or ``--runtime``) leaves an earlier run's rows for
+        the runtimes it did not select in the lockfile; only these runtimes' rows are
+        this run's (#7635). They are the ones each writer used: the team-projected
+        ``--runtime``, else MCP's own decision and the team's LSP targets, kept apart
+        so one writer's set never vouches for the other's rows (#7570). A run whose
+        target decision names no runtime vouches for none, so no row counts and the
+        #2796 verdict is judged as on v1.0.0. An ``--exclude``d runtime is one the
+        writers skipped, an explicit ``--runtime`` included: it vouches for nothing.
+        """
+        from apm_cli.install.overlay_services import personal_only_projection
+
+        decision = self.target_decision
+        if self.runtime:  # a personal-only list skipped the MCP writer: it vouches for none
+            mcp = [] if personal_only_projection(self.mcp_decision) else [self.runtime]
+            lsp = [self.runtime]
+        elif decision is None:
+            return frozenset(), frozenset()
+        else:
+            mcp = (self.mcp_decision or decision).runtime_targets_for_scope(user_scope=user_scope)
+            mcp, lsp = list(mcp or ()), list(decision.lsp_targets or ())
+        if exclude:
+            from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
+
+            mcp = filter_excluded_mcp_runtimes(mcp, exclude)
+            lsp = filter_excluded_mcp_runtimes(lsp, exclude)
+        return frozenset(mcp), frozenset(lsp)
 
 
 def run_service_integrations(  # noqa: PLR0913
@@ -329,7 +364,76 @@ def run_service_integrations(  # noqa: PLR0913
     name_personal_service_targets(
         requested, mcp_decision, ctx.logger, writes=recorded or _stages_mcp(lock_path)
     )
-    return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)
+    return ServiceIntegrationResult(mcp_count, lsp_count, target_decision, runtime, mcp_decision)
+
+
+def service_deploying_owners(
+    lock_path: Path,
+    *,
+    mcp: bool,
+    lsp: bool,
+    runtimes: tuple[frozenset[str], frozenset[str]],
+    project_root: Path | None = None,
+    user_scope: bool = False,
+) -> frozenset[str]:
+    """Declaring packages whose MCP or LSP servers reconciliation left on a target (#7559).
+
+    Read from the lockfile the stage staged, or under ``--frozen`` verified: a
+    server counts when a target lists it and its provenance names a dependency.
+    Only the services this run's ``--only`` mode reconciles, on the *runtimes* it
+    reconciled, count: other rows are a prior run's (#7635). *runtimes* holds the
+    MCP set then the LSP set; each writer's rows match only its own (#7570). A root
+    MCP server carries no provenance, a root
+    LSP server names ``project:.`` and a local bundle names ``bundle:``: none counts.
+    """
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.mcp_config_view import BUNDLE_MCP_OWNER_PREFIX
+
+    lock = LockFile.read(lock_path)
+    if lock is None:
+        return frozenset()
+    mcp_runtimes, lsp_runtimes = runtimes
+    rows: list[tuple[Any, Any, Any, frozenset[str]]] = []
+    if mcp:
+        from apm_cli.install.mcp.ownership import resolve_mcp_target_servers
+
+        # A legacy lock records no ownership: the MCP writer adopts the exact baselines
+        # in memory (a --frozen run never writes them), so its claims count too.
+        mcp_targets = resolve_mcp_target_servers(
+            recorded_target_servers={k: set(v) for k, v in lock.mcp_target_servers.items()},
+            ownership_present=lock._mcp_target_servers_present,
+            server_names=set(lock.mcp_servers),
+            stored_configs=lock.mcp_configs,
+            project_root=project_root,
+            user_scope=user_scope,
+        )
+        rows.append((mcp_targets, lock.mcp_config_provenance, _mcp_dependency, mcp_runtimes))
+    if lsp:
+        rows.append(
+            (lock.lsp_target_servers, lock.lsp_config_provenance, _lsp_dependency, lsp_runtimes)
+        )
+    owners: set[str] = set()
+    for target_servers, provenance, names_dependency, selected_runtimes in rows:
+        selected = {
+            server
+            for runtime, servers in target_servers.items()
+            if runtime in selected_runtimes
+            for server in servers
+        }
+        for name in selected:
+            declared = provenance.get(name) or ()
+            for owner in (declared,) if isinstance(declared, str) else declared:
+                if names_dependency(owner, BUNDLE_MCP_OWNER_PREFIX):
+                    owners.add(owner)
+    return frozenset(owners)
+
+
+def _mcp_dependency(owner: str, bundle_prefix: str) -> bool:
+    return not owner.startswith(bundle_prefix)
+
+
+def _lsp_dependency(owner: str, _bundle_prefix: str) -> bool:
+    return owner.startswith("package:")
 
 
 def _stages_mcp(lock_path: Path) -> bool:
@@ -392,8 +496,13 @@ class ServiceReconciliation:
         # Options read from the pipeline's result at call time.
         self._call_options = call_options
         self._options = options
+        # --frozen writes no lockfile: the command runs this once the pipeline returns.
+        frozen = options.get("frozen_disposition")
+        self.after_pipeline = frozen is not None and frozen.withhold_lockfile_writes is True
         self.result: ServiceIntegrationResult | None = None
         self.failure: Exception | None = None
+        # Declaring packages whose servers the stage left on a target (#7559).
+        self.deploying_owners: frozenset[str] | None = None
 
     def settle(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
         """Return the reconciliation result, raising the failure the pipeline deferred."""
@@ -402,12 +511,39 @@ class ServiceReconciliation:
         return self.result or self(install_result)
 
     def __call__(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
+        # The result is cached only once the verdict is settled (#7570 review).
         try:
-            self.result = self._reconcile(install_result)
+            result = self._reconcile(install_result)
+            self.deploying_owners = self._settle_verdict(install_result, result)
         except Exception as error:
             self.failure = error
             raise
-        return self.result
+        self.result = result
+        return result
+
+    def _settle_verdict(
+        self, install_result: InstallResult | None, result: ServiceIntegrationResult
+    ) -> frozenset[str]:
+        """Settle the #2796 verdict on the servers *result* left on a target (#7559)."""
+        from apm_cli.install.outcome import service_verdict_pending, settle_service_deployments
+
+        if not service_verdict_pending(install_result):
+            return frozenset()
+        from apm_cli.core.scope import InstallScope
+
+        mode = self._ctx.install_mode
+        owners = service_deploying_owners(
+            self._options["lock_path"],
+            mcp=mode is not InstallMode.APM,
+            lsp=mode is InstallMode.ALL,
+            runtimes=result.reconciled_runtimes(
+                user_scope=self._ctx.scope is InstallScope.USER, exclude=self._ctx.exclude
+            ),
+            project_root=self._ctx.project_root,
+            user_scope=self._ctx.scope is InstallScope.USER,
+        )
+        settle_service_deployments(install_result, owners)
+        return owners
 
     def _reconcile(self, install_result: InstallResult | None) -> ServiceIntegrationResult:
         from apm_cli.install.commit_gate import refuse_blocked_mcp

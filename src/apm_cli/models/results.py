@@ -52,6 +52,10 @@ class InstallResult:
     post_install: Callable[[], object] | None = field(default=None, repr=False, compare=False)
     # Packages a selected target receives, files changed or not (#2796, #7512).
     deploy_eligible_count: int = 0
+    # Packages declaring MCP/LSP servers the services stage has not yet reported (#7559).
+    service_pending_count: int = 0
+    # The one line naming the rule that failed the run, when no diagnostic names it (#7570).
+    refusal_reason: str | None = None
 
 
 @dataclass

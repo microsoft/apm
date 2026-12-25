@@ -8729,7 +8729,7 @@ def test_frozen_preflight_uses_selected_lockfile_store() -> None:
         ),
         (
             "src/apm_cli/install/service_integration.py",
-            "    return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)",
+            "    return ServiceIntegrationResult(mcp_count, lsp_count, target_decision, runtime, mcp_decision)",
             "    raise FrozenInstallError('second frozen authority')",
         ),
         (
