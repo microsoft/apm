@@ -1444,11 +1444,7 @@ def uninstall_local_bundles(
     slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
 ) -> None:
     """Retire each selected bundle's hooks through the hook trust owner; exit 1 on failure."""
-    from ...install.local_bundle_hook_trust import (
-        bundle_hooks_in_use,
-        installed_local_bundles,
-        retire_bundle_hooks,
-    )
+    from ...install.local_bundle_hook_trust import bundle_hooks_in_use, retire_bundle_hooks
     from ...install.local_bundle_pending import (
         forget_bundle_source,
         mark_bundles_retiring,
@@ -1546,12 +1542,13 @@ def uninstall_local_bundles(
     left = _owned(bundle_scope)
     for slug, paths in unconfirmed.items():
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))
-    # Pending state goes only for a bundle whose hooks are confirmed gone.
-    record_failed = _finish_records(
-        [slug for slug in slugs if slug not in left], bundle_scope, scope=scope, logger=logger
+    failed = [slug for slug in slugs if slug in left]
+    # Pending state goes only for a bundle whose hooks are confirmed gone, and only once
+    # the staged lockfile lands; a failed commit keeps the sources it forgot (#7277).
+    _complete_once_committed(
+        slugs, failed, forgotten, bundle_scope, mcp_owners=mcp_owners, scope=scope, logger=logger
     )
     # Every failure is reported, each with its own recovery step, before exiting.
-    failed = [slug for slug in slugs if slug in left]
     for slug in failed:
         _report_kept_hooks(logger, slug, ", ".join(left[slug]) or "merged hook configuration")
     if not restore_bundle_sources(
@@ -1562,12 +1559,56 @@ def uninstall_local_bundles(
             "updated either, so the same path no longer selects those bundles; once their "
             f"files are repaired{_retry(failed, bundle_scope, user, restored=False)}"
         )
-    if failed or record_failed:
+    if failed:
         sys.exit(1)
+
+
+def _complete_once_committed(
+    slugs: list[str],
+    failed: list[str],
+    forgotten: dict[str, dict],
+    bundle_scope: _BundleScope,
+    *,
+    mcp_owners: Any,
+    scope: Any,
+    logger: Any,
+) -> None:
+    """Finish the uninstall of *slugs* once the lockfile the command staged is on disk.
+
+    A failed commit keeps the kept sources of the bundles whose hooks went, and their
+    retiring note, and claims no removal: the same command by path finishes (#7277).
+    With nothing staged it finishes now. *failed* bundles are reported by the caller.
+    """
+    from ...deps.lockfile_write_authority import after_lockfile_commit, unless_lockfile_commits
+    from ...install.local_bundle_pending import restore_bundle_sources
+
+    done = [slug for slug in slugs if slug not in failed]
+    root, lock_dir = bundle_scope.root, bundle_scope.lock_dir
+    unless_lockfile_commits(
+        lambda: restore_bundle_sources(
+            root, lock_dir, {slug: forgotten[slug] for slug in done if slug in forgotten}
+        )
+    )
+
+    def finish() -> None:
+        if _finish_records(done, bundle_scope, scope=scope, logger=logger) and not failed:
+            sys.exit(1)
+        if not failed:
+            _report_removed(slugs, bundle_scope, mcp_owners, scope, logger)
+
+    after_lockfile_commit(finish)
+
+
+def _report_removed(
+    slugs: list[str], bundle_scope: _BundleScope, mcp_owners: Any, scope: Any, logger: Any
+) -> None:
+    """Print each removed bundle and what stays installed out of uninstall's reach."""
+    from ...install.local_bundle_hook_trust import installed_local_bundles
+
     for slug in slugs:
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
     stays = []
-    if servers := _recorded_mcp_servers(mcp_owners, lock_dir):
+    if servers := _recorded_mcp_servers(mcp_owners, bundle_scope.lock_dir):
         whose = "This bundle's" if len(slugs) == 1 else "These bundles'"
         stays.append(f"{whose} MCP server(s) stay installed: {', '.join(servers)}.")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
