@@ -1466,6 +1466,26 @@ _PACKAGE_TOKEN_RE = re.compile(
 _VERSION_TAG_RE = re.compile(r"v?\d+(?:\.\d+){0,2}(?:[-+][\w.-]*)?", re.IGNORECASE)
 
 
+# A path's "@ref" branch name, never a host, even with a path after it.
+_BRANCH_WORD_RE = re.compile(
+    r"main|master|trunk|develop|dev|release|feature|hotfix|bugfix|fix", re.IGNORECASE
+)
+
+
+def _reads_as_dotless_host(rest: str) -> bool:
+    """True when *rest* (the text after a URL's last "@") starts with a dotless host: a
+    word that is no version tag or branch name, followed by "/<owner>/<repo>". A long user
+    before such a host is held as before a dotted one (QL on #8024)."""
+    word, _, path = re.split(r"[?#]", rest, maxsplit=1)[0].partition("/")
+    owner, _, repo = path.partition("/")
+    return (
+        bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", word))
+        and bool(owner and repo.split("/", 1)[0])
+        and not _VERSION_TAG_RE.fullmatch(word)
+        and not _BRANCH_WORD_RE.fullmatch(word)
+    )
+
+
 def _cut_userinfo(url: str) -> bool:
     """A userinfo the URL parser cuts short at a "/", "?" or "#": the cut part reads as one
     by SECRET_RE's URL rules (a "user:secret", a long or token-shaped user), so a
@@ -1477,8 +1497,11 @@ def _cut_userinfo(url: str) -> bool:
     authority = f"://{cut}@"
     if redact_secrets(authority) == authority:
         return False
-    after = re.split(r"[/?#]", url.rpartition("@")[2], maxsplit=1)[0]
-    return ":" in cut or (_reads_as_host(after) and not _VERSION_TAG_RE.fullmatch(after))
+    rest = url.rpartition("@")[2]
+    after = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if ":" in cut or _reads_as_dotless_host(rest):
+        return True
+    return _reads_as_host(after) and not _VERSION_TAG_RE.fullmatch(after)
 
 
 def _parse_missed_credential(form: str) -> bool:

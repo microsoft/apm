@@ -1273,8 +1273,18 @@ def test_the_step_that_hides_a_credential_is_refused_cleanly_as_typed(
         ("owner/repo/password=/Q9", "password=/Q9"),  # #8020: a slash-first keyword value
         ("%20https://user:FAKE0/x@github.com/o/r", "FAKE0/x"),  # #8020: encoded whitespace
         ("//user:FAK/x@github.com/o/r", "FAK/x"),  # #8020: scheme-relative, a slash
+        # #8024: a long user with a "/" before a dotless host, in both spellings
+        ("//AbCdEfGhIjKlMnOpQrSt/uv@host/o/r", "AbCdEfGhIjKlMnOpQrSt"),
+        ("https://AbCdEfGhIjKlMnOpQrSt/uv@host/o/r", "AbCdEfGhIjKlMnOpQrSt"),
     ],
-    ids=["userinfo", "slash-value", "encoded-space", "scheme-relative"],
+    ids=[
+        "userinfo",
+        "slash-value",
+        "encoded-space",
+        "scheme-relative",
+        "long-user-dotless-host-scheme-relative",
+        "long-user-dotless-host-https",
+    ],
 )
 def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed(
     lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, secret: str
@@ -1319,8 +1329,15 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
         ("https://intranet/owner/repo@v1", "Invalid Git host: 'intranet'"),
         ("//corporategitserver/owner/repo@v1", "Protocol-relative URLs are not supported"),
         ("https://corporategitserver/owner/repo@v1", "Invalid Git host: 'corporategitserver'"),
+        ("//corporategitserver/owner/repo@main", "Protocol-relative URLs are not supported"),
     ],
-    ids=["scheme-relative", "https", "long-host-scheme-relative", "long-host-https"],
+    ids=[
+        "scheme-relative",
+        "https",
+        "long-host-scheme-relative",
+        "long-host-https",
+        "long-host-branch-scheme-relative",
+    ],
 )
 def test_an_interrupted_install_s_retry_keeps_a_word_without_a_credential_and_runs_as_printed(
     lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, refusal: str
