@@ -89,6 +89,9 @@ def test_ssh_update_through_the_cache_makes_no_https_contact(
         # The persistent cache stays on (no APM_NO_CACHE): it is what contacted HTTPS.
         environment.update(_proxy_env(server), GIT_SSH_COMMAND=_ssh_command(shim))
         environment.pop("APM_NO_CACHE", None)
+        if host == "ado-server":
+            # Without it the host is generic Git, not an Azure DevOps Server.
+            environment["ADO_HOST"] = host_name
         project = _project(isolated, host)
         runner = ApmLifecycleRunner((str(apm_binary_path),))
         _assert_ok(
