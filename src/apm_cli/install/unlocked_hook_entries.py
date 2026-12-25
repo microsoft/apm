@@ -328,8 +328,8 @@ def remove(ctx: InstallContext) -> None:
     from apm_cli.install.phases.cleanup import _declared_hook_markers
     from apm_cli.install.target_filter import retired_hook_lines
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
+    from apm_cli.integration.hook_edited_notice import edited_entry_notice
     from apm_cli.integration.hook_ownership import (
-        edited_entry_notice,
         kept_entry_claims,
         restore_records,
     )

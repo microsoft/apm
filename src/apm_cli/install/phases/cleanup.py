@@ -732,10 +732,10 @@ def _retire_orphan_hooks(
     from types import SimpleNamespace
 
     from apm_cli.integration._hook_dropped_targets import shared_edited_entry_lines
+    from apm_cli.integration.hook_edited_notice import edited_entry_notice
     from apm_cli.integration.hook_integrator import HookIntegrator
     from apm_cli.integration.hook_ownership import (
         dependency_hook_source_marker,
-        edited_entry_notice,
         kept_entry_claims,
         restore_records,
     )
@@ -785,7 +785,9 @@ def _retire_orphan_hooks(
         shared = shared_edited_entry_lines(
             project_root, None, [target], user_scope=False, markers=frozenset({marker})
         )
-        for notice in shared or edited_entry_notice(project_root, target, {marker}, key):
+        # The shared lines never name a moved entry; its own line still does (#7744).
+        rest = edited_entry_notice(project_root, target, {marker}, key, moved_only=bool(shared))
+        for notice in [*shared, *rest]:
             ctx.diagnostics.warn(notice, package=key)
         claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
     integrator = HookIntegrator()
