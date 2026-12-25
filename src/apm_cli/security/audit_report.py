@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +16,8 @@ from .content_scanner import ScanFinding
 
 if TYPE_CHECKING:
     from ..core.deployment_ledger import DeploymentOwnerViolation
+    from ..install.drift import DriftFinding
+    from ..policy.models import NotRun
     from .file_scanner import CoverageEntry
 
 
@@ -103,19 +105,38 @@ def _owner_json(violation: DeploymentOwnerViolation) -> dict[str, Any]:
     }
 
 
-def findings_to_json(
-    findings_by_file: dict[str, list[ScanFinding]],
-    files_scanned: int,
-    exit_code: int,
-    owner_violations: tuple[DeploymentOwnerViolation, ...] = (),
-    coverage: tuple[CoverageEntry, ...] = (),
-) -> dict:
-    """Convert scan findings to APM's JSON report format."""
-    all_findings = [f for ff in findings_by_file.values() for f in ff]
+@dataclass(frozen=True)
+class AuditReport:
+    """What a bare ``apm audit`` checked and found: the one model its text and JSON
+    output render, so they cannot disagree (#7591)."""
+
+    findings_by_file: dict[str, list[ScanFinding]]
+    files_scanned: int
+    exit_code: int
+    owner_violations: tuple[DeploymentOwnerViolation, ...] = ()
+    coverage: tuple[CoverageEntry, ...] = ()
+    drift_findings: tuple[DriftFinding, ...] = ()
+    not_run: tuple[NotRun, ...] = ()
+
+    @property
+    def complete(self) -> bool:
+        """Whether every check ran and read all the prompt content it covers."""
+        return not self.not_run and not any(entry.status == "incomplete" for entry in self.coverage)
+
+    @property
+    def passed(self) -> bool:
+        """Drift is advisory for the exit code, never for the verdict."""
+        return self.exit_code == 0 and not self.drift_findings and not self.not_run
+
+
+def findings_to_json(audit: AuditReport) -> dict:
+    """Convert a bare audit's report to APM's JSON report format."""
+    owner_violations = audit.owner_violations
+    all_findings = [f for ff in audit.findings_by_file.values() for f in ff]
 
     summary = {
-        "files_scanned": files_scanned,
-        "files_affected": len(findings_by_file) + bool(owner_violations),
+        "files_scanned": audit.files_scanned,
+        "files_affected": len(audit.findings_by_file) + bool(owner_violations),
         "critical": (
             sum(1 for f in all_findings if f.severity == "critical") + len(owner_violations)
         ),
@@ -129,16 +150,21 @@ def findings_to_json(
     report = {
         "schema_version": JSON_SCHEMA_VERSION,
         "version": "1",
-        "passed": exit_code == 0,
-        "exit_code": exit_code,
+        "passed": audit.passed,
+        "exit_code": audit.exit_code,
         "summary": summary,
         "findings": items,
     }
-    if coverage:
+    if audit.coverage or audit.not_run:
         report["coverage"] = {
-            "complete": not any(entry.status == "incomplete" for entry in coverage),
-            "primitives": [asdict(entry) for entry in coverage],
+            "complete": audit.complete,
+            "primitives": [asdict(entry) for entry in audit.coverage],
+            **({"not_run": [gap.to_json() for gap in audit.not_run]} if audit.not_run else {}),
         }
+    if audit.drift_findings:
+        from ..install.drift import render_drift_json
+
+        report["drift"] = render_drift_json(list(audit.drift_findings))
     return report
 
 
