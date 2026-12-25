@@ -215,30 +215,15 @@ steps:
     key_lines: ["Removed hooks from local bundle 'nb-inst'"]
     forbidden_lines: ["Removed hooks from local bundle 'other'"]
 known_cells:
-  - id: local-bundle-sidecar-unannounced
-    law: O6
-    tracking: "#7822"
-    step: 13
-    match: 'apm-hooks\.json changed but no output line announces it'
   - id: local-bundle-uninstall-unannounced
     law: O6
     tracking: "#7822"
     step: 15
     match: 'changed but no output line announces it'
-  - id: local-bundle-reinstall-sidecar-unannounced
-    law: O6
-    tracking: "#7822"
-    step: 16
-    match: 'changed but no output line announces it'
   - id: local-bundle-uninstall-by-name-unannounced
     law: O6
     tracking: "#7822"
     step: 19
-    match: 'changed but no output line announces it'
-  - id: local-bundle-two-readings-install-unannounced
-    law: O6
-    tracking: "#7822"
-    step: 21
     match: 'changed but no output line announces it'
   - id: local-bundle-two-readings-uninstall-unannounced
     law: O6

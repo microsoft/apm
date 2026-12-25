@@ -1470,6 +1470,7 @@
     "J|J11|13|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|13|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|13|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
+    "J|J11|13|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|13|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|14|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|14|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
@@ -1483,6 +1484,7 @@
     "J|J11|16|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|16|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|16|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
+    "J|J11|16|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|16|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|17|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|18|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
@@ -1503,6 +1505,7 @@
     "J|J11|21|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|21|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|21|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
+    "J|J11|21|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|21|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|22|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
     "J|J11|22|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J11]",
@@ -2859,11 +2862,8 @@
     "G|native-plugin|org-deny|native": "#3703",
     "G|native-plugin|org-enables-gate|native": "#3703",
     "G|native-plugin|policy-dep-deny|native": "#3703",
-    "J|J11|13|O6": "#7822",
     "J|J11|15|O6": "#7822",
-    "J|J11|16|O6": "#7822",
     "J|J11|19|O6": "#7822",
-    "J|J11|21|O6": "#7822",
     "J|J11|24|O6": "#7822"
   }
 }
