@@ -141,8 +141,14 @@ def forget_ssh_sources() -> None:
 
 
 def noted_ssh_user(host: str | None, port: int | None, repo_url: str | None) -> str | None:
-    """The SSH user of a repository an SSH command-line source named this run, or None."""
-    if not _SSH_SOURCES:
+    """The SSH user of a repository an SSH command-line source named this run, or None.
+
+    While invocations overlap no run may read another's notes (the invocation memo's
+    rule, #6940 review): each falls back to its own preference.
+    """
+    from apm_cli.core.invocation_memo import invocation_overlapped
+
+    if not _SSH_SOURCES or invocation_overlapped():
         return None
     key = _source_key(host, port, repo_url)
     if key is None:

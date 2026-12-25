@@ -350,3 +350,20 @@ def test_an_ssh_source_never_outlives_its_invocation(_fresh_ssh_sources) -> None
     with invocation_scope():
         assert noted_ssh_user("github.com", None, "o/r") is None
         assert initial_transport_scheme(shorthand, ProtocolPreference.HTTPS) == "https"
+
+
+def test_overlapping_invocations_never_read_each_other_s_ssh_source(_fresh_ssh_sources) -> None:
+    """#7546 review: while invocation scopes overlap (threads, nested runners) no run
+    reads an SSH source another noted, as no run reads another's memo (#6940 review),
+    so each reads the shorthand under its own preference."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+    from apm_cli.deps.transport_selection import ProtocolPreference, initial_transport_scheme
+
+    shorthand = DependencyReference.parse("o/r")
+    with invocation_scope():
+        note_ssh_source(DependencyReference.parse("ssh://alice@github.com/o/r.git"))
+        assert noted_ssh_user("github.com", None, "o/r") == "alice"
+        with invocation_scope():  # a second invocation overlaps the first
+            assert noted_ssh_user("github.com", None, "o/r") is None
+            assert initial_transport_scheme(shorthand, ProtocolPreference.HTTPS) == "https"

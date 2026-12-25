@@ -110,6 +110,12 @@ def invocation_active() -> bool:
         return _memos is not None and not _overlapped
 
 
+def invocation_overlapped() -> bool:
+    """Whether invocation scopes overlap: no per-invocation state is read until they end."""
+    with _lock:
+        return _overlapped
+
+
 def invocation_memo(name: str) -> dict[Any, Any] | None:
     """Return the named memo of the current invocation, or ``None`` outside one.
 
