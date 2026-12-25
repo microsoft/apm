@@ -28,30 +28,47 @@ if TYPE_CHECKING:
     _Claims = tuple[list[str], dict[str, str]]
 
 
-def _may_be_respelled(row: LockedDependency) -> bool:
-    return row.replacement is None and row.source != "local"
+def _obsolete_rows(
+    rows: Mapping[str, LockedDependency], declared_keys: Collection[str]
+) -> dict[str, LockedDependency]:
+    """The rows another spelling may take over.
+
+    A row whose own key is still declared is another package and never qualifies.
+    """
+    return {
+        key: row
+        for key, row in rows.items()
+        if key not in declared_keys and row.replacement is None and row.source != "local"
+    }
+
+
+def _disagree(rows: Iterable[LockedDependency]) -> bool:
+    """Whether *rows* pin more than one version, so none can stand for the others."""
+    return len({(row.resolved_commit, row.version) for row in rows}) > 1
 
 
 class _RespelledRows(dict[str, "LockedDependency"]):
-    """Lock rows whose ``get`` also finds a row under another casing of its repository.
+    """Lock rows whose ``get`` also finds an obsolete row under another casing.
 
     ``same_declared_package`` decides, as it does for :func:`respelled_keys`. The
-    row under the exact key comes first, then the first old row, which is the one
-    the rename keeps.
+    row under the exact key comes first, then the old row. Old rows that disagree
+    answer nothing: the rename refuses them.
     """
 
-    def __init__(self, rows: Mapping[str, LockedDependency]) -> None:
+    def __init__(
+        self, rows: Mapping[str, LockedDependency], declared_keys: Collection[str]
+    ) -> None:
         super().__init__(rows)
         self._by_folded_key: dict[str, list[LockedDependency]] = {}
-        for key, row in rows.items():
-            if _may_be_respelled(row):
-                self._by_folded_key.setdefault(key.lower(), []).append(row)
+        for key, row in _obsolete_rows(rows, declared_keys).items():
+            self._by_folded_key.setdefault(key.lower(), []).append(row)
 
     def get(self, key: str, default: Any = None) -> Any:
         if key in self:
             return self[key]
         from apm_cli.install.skill_pin_identity import same_declared_package
 
+        found: list[LockedDependency] = []
         for row in self._by_folded_key.get(key.lower(), ()):
             start = key.lower().find(row.repo_url.lower())
             spelling = key[start : start + len(row.repo_url)]
@@ -59,8 +76,8 @@ class _RespelledRows(dict[str, "LockedDependency"]):
             if asked.get_unique_key() == key and same_declared_package(
                 row.to_dependency_ref(), asked.to_dependency_ref()
             ):
-                return row
-        return default
+                found.append(row)
+        return found[0] if found and not _disagree(found) else default
 
 
 @contextmanager
@@ -68,14 +85,17 @@ def respelled_rows_readable(ctx: InstallContext) -> Iterator[None]:
     """Let a partial install resolve a re-spelled package at its locked commit.
 
     Lookups only: the rows and their keys stay as read. A full install writes a
-    new row for a new spelling, so it has no old pin to resolve from.
+    new row for a new spelling, so it has no old pin to resolve from. Neither has
+    a new spelling beside an old one apm.yml still declares. The graph is not
+    built yet, so only apm.yml's own declarations are known here.
     """
     lockfile = ctx.existing_lockfile
     if not ctx.only_packages or lockfile is None:
         yield
         return
     rows = lockfile.dependencies
-    lockfile.dependencies = _RespelledRows(rows)
+    declared_keys = {ref.get_unique_key() for ref in ctx.all_apm_deps}
+    lockfile.dependencies = _RespelledRows(rows, declared_keys)
     try:
         yield
     finally:
@@ -89,14 +109,14 @@ def respelled_keys(
 
     A row whose own key the complete graph still holds (*declared_keys*) is
     another package and stays, as does any row on a host where casing counts.
-    The new key may already have a row: an earlier APM left both.
+    The new key may already have a row: an earlier APM left both. Without one,
+    old rows that pin different versions leave no pin to keep, so this refuses.
     """
     from apm_cli.install.skill_pin_identity import same_declared_package
 
     candidates = {
         key: row.to_dependency_ref()
-        for key, row in lockfile.dependencies.items()
-        if key not in declared_keys and _may_be_respelled(row)
+        for key, row in _obsolete_rows(lockfile.dependencies, declared_keys).items()
     }
     renames: dict[str, str] = {}
     for ref in selected:
@@ -107,6 +127,16 @@ def respelled_keys(
             same_source = (locked.source == "registry") == (ref.source == "registry")
             if old not in renames and same_source and same_declared_package(locked, ref):
                 renames[old] = new
+    for new in dict.fromkeys(renames.values()):
+        olds = sorted(old for old, target in renames.items() if target == new)
+        if new not in lockfile.dependencies and _disagree(
+            lockfile.dependencies[old] for old in olds
+        ):
+            raise RuntimeError(
+                f"{new} matches {' and '.join(olds)} in apm.lock.yaml, which are locked at "
+                "different versions. A partial install cannot choose one; a full install "
+                "resolves the package again."
+            )
     return renames
 
 

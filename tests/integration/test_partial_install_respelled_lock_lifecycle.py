@@ -295,6 +295,147 @@ def test_a_respelled_package_keeps_the_dependencies_of_its_locked_commit(
     apm("audit", "--ci")
 
 
+class _TwoSpellings:
+    """A project that locks Org/Repo at commit A, then also declares org/repo at B."""
+
+    old, new, third = (f"{GHES}/{name}" for name in ("Org/Repo", "org/repo", "ORG/Repo"))
+    needed = f"{GHES}/Team/Needed"
+
+    def __init__(self, tmp_path: Path, apm: Path, ref: str | None, *, b_needs: bool = False):
+        isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
+        self.repositories = LocalGitRepositoryFactory(
+            isolated.repository_root, env=isolated.subprocess_env()
+        )
+        self.moving = _skill_repo(self.repositories, "moving")
+        self.env = self.repositories.url_rewrite_subprocess_env_many(
+            [
+                *((self.moving, f"https://{key}.git") for key in (self.old, self.new, self.third)),
+                (_skill_repo(self.repositories, "needed"), f"https://{self.needed}.git"),
+            ]
+        )
+        self.env.update(
+            HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", APM_E2E_TESTS="1"
+        )
+        self.env.update(_PLATFORM_ENV)
+        self.apm_binary, self.pin = apm, {"ref": ref} if ref else {}
+        self.project = isolated.work_root / "partial"
+        self.project.mkdir()
+        self.declare("Org/Repo")
+        self.install()
+        self.commit_a = self.commits()[self.old]
+        # B ships its skill under another name, so both packages can be deployed.
+        needs = [{"git": f"https://{self.needed}.git", "ref": "v1.0.0"}] if b_needs else []
+        self.commit_b = self.publish("moving", "moved", needs)
+
+    def declare(self, *names: str) -> None:
+        """Declare *names* in order; every spelling but Org/Repo needs an alias."""
+        entries = [
+            {"git": name, **({} if name == "Org/Repo" else {"alias": "second"}), **self.pin}
+            for name in names
+        ]
+        manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+        dump_yaml({**manifest, "dependencies": {"apm": entries}}, self.project / "apm.yml")
+
+    def publish(self, skill: str, renamed: str, needs: list[dict[str, str]]) -> str:
+        package = load_yaml(self.moving.worktree / "apm.yml")
+        dump_yaml({**package, "dependencies": {"apm": needs}}, self.moving.worktree / "apm.yml")
+        folder = self.moving.worktree / ".apm" / "skills" / skill
+        body = f"---\nname: {renamed}\ndescription: d\n---\nbody {renamed}\n"
+        (folder.rename(folder.with_name(renamed)) / "SKILL.md").write_text(body, encoding="ascii")
+        return self.repositories.commit(self.moving, message=renamed).sha
+
+    def run(self, *args: str, project: Path | None = None) -> tuple[int, str]:
+        result, _ = _run(self.apm_binary, project or self.project, self.env, GHES, *args)
+        return result.returncode, result.stdout + result.stderr
+
+    def install(self, *args: str, project: Path | None = None) -> None:
+        code, output = self.run("install", *args, project=project)
+        assert code == 0, f"{args}: {output}"
+
+    def commits(self, project: Path | None = None) -> dict[str, str | None]:
+        rows = _lock(project or self.project).dependencies
+        return {key: row.resolved_commit for key, row in rows.items()}
+
+
+@pytest.mark.parametrize("ref", [None, "main"], ids=["unpinned", "branch"])
+def test_a_second_spelling_beside_the_first_resolves_as_a_full_install_does(
+    tmp_path: Path, apm_binary_path: Path, ref: str | None
+) -> None:
+    """Both spellings are declared, so the new one is no re-spelling of the old.
+
+    It has no pin yet: a partial install must resolve it to the commit a full
+    install does, not borrow the pin of the spelling that stays.
+    """
+    world = _TwoSpellings(tmp_path, apm_binary_path, ref)
+    world.declare("Org/Repo", "org/repo")
+    full = world.project.with_name("full")
+    shutil.copytree(world.project, full)
+    world.install(project=full)
+    world.install("org/repo")
+
+    expected = {world.old: world.commit_a, world.new: world.commit_b}
+    assert world.commits(full) == expected
+    assert world.commits() == expected
+
+
+@pytest.mark.parametrize("flipped", [False, True], ids=["declared-first", "declared-last"])
+def test_a_respelling_beside_a_declared_spelling_keeps_its_own_pin(
+    tmp_path: Path, apm_binary_path: Path, flipped: bool
+) -> None:
+    """org/repo becomes ORG/Repo while Org/Repo stays: B's row moves, never A's.
+
+    Only B needs Team/Needed, so a graph built from A or from upstream drops it.
+    """
+
+    def ordered(*names: str) -> tuple[str, ...]:
+        return names[::-1] if flipped else names
+
+    world = _TwoSpellings(tmp_path, apm_binary_path, "main", b_needs=True)
+    world.declare(*ordered("Org/Repo", "org/repo"))
+    world.install()
+    before = world.commits()
+    assert set(before) == {world.old, world.new, world.needed}
+    assert (before[world.old], before[world.new]) == (world.commit_a, world.commit_b)
+    world.publish("moved", "newest", [])
+    shutil.rmtree(world.project / "apm_modules")  # the package has to be downloaded again
+
+    world.declare(*ordered("Org/Repo", "ORG/Repo"))
+    world.install("ORG/Repo")
+
+    after = world.commits()
+    assert after == {
+        world.old: world.commit_a,
+        world.third: world.commit_b,
+        world.needed: before[world.needed],
+    }
+    skills = world.project / ".claude" / "skills"
+    assert sorted(path.name for path in skills.iterdir()) == ["moved", "moving", "needed"]
+
+
+@pytest.mark.parametrize("flipped", [False, True], ids=["one-order", "other-order"])
+def test_two_obsolete_spellings_at_different_commits_are_refused(
+    tmp_path: Path, apm_binary_path: Path, flipped: bool
+) -> None:
+    """ORG/Repo replaces both: neither pin is the right one, so none is guessed."""
+    world = _TwoSpellings(tmp_path, apm_binary_path, "main")
+    world.declare(*(("org/repo", "Org/Repo") if flipped else ("Org/Repo", "org/repo")))
+    world.install()
+    lock_path = world.project / "apm.lock.yaml"
+    before = lock_path.read_bytes()
+
+    world.declare("ORG/Repo")
+    code, output = world.run("install", "ORG/Repo")
+    assert code == 1, output
+    text = " ".join(output.split())
+    assert "[x]" in text
+    assert f"{world.third} matches {world.old} and {world.new} in apm.lock.yaml" in text
+    assert "a full install resolves the package again" in text
+    assert lock_path.read_bytes() == before
+
+    world.install()  # as the message says
+    assert world.commits() == {world.third: world.commit_b}
+
+
 def test_a_lock_that_already_holds_both_spellings_converges(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -159,8 +159,12 @@ def test_a_host_where_casing_counts_keeps_both_packages() -> None:
     assert respelled_keys(lock, [ref], {ref.get_unique_key()}) == {}
 
 
-def _resolving(lock: LockFile, *only: str) -> SimpleNamespace:
-    return SimpleNamespace(existing_lockfile=lock, only_packages=list(only))
+def _resolving(lock: LockFile, *only: str, declared: tuple[str, ...] = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        existing_lockfile=lock,
+        only_packages=list(only),
+        all_apm_deps=[DependencyReference.parse(name) for name in declared or only],
+    )
 
 
 def test_the_old_row_answers_for_the_new_spelling_only_while_resolving() -> None:
@@ -172,6 +176,28 @@ def test_the_old_row_answers_for_the_new_spelling_only_while_resolving() -> None
         raise RuntimeError("resolution failed")
     assert lock.get_dependency(new) is None
     assert type(lock.dependencies) is dict
+
+
+def test_a_spelling_apm_yml_still_declares_does_not_answer_for_another() -> None:
+    lock = _lock(LockedDependency(repo_url="Acme/Skills", host=GHES))
+    ctx = _resolving(lock, "acme/skills", declared=("Acme/Skills", "acme/skills"))
+    with respelled_rows_readable(ctx):
+        assert lock.get_dependency(f"{GHES}/acme/skills") is None
+        assert lock.get_dependency(f"{GHES}/Acme/Skills") is not None
+
+
+@pytest.mark.parametrize("names", [("Acme/Skills", "ACME/Skills"), ("ACME/Skills", "Acme/Skills")])
+def test_obsolete_rows_that_disagree_are_refused_in_any_order(names: tuple[str, str]) -> None:
+    pins = {"Acme/Skills": "a" * 40, "ACME/Skills": "b" * 40}
+    lock = _lock(
+        *(LockedDependency(repo_url=name, host=GHES, resolved_commit=pins[name]) for name in names)
+    )
+    ref = DependencyReference.parse("acme/skills")
+    new = ref.get_unique_key()
+    with respelled_rows_readable(_resolving(lock, "acme/skills")):
+        assert lock.get_dependency(new) is None
+    with pytest.raises(RuntimeError, match=f"{new} matches {GHES}/ACME/Skills and {GHES}/Acme"):
+        respelled_keys(lock, [ref], {new})
 
 
 def test_a_full_install_reads_rows_by_their_own_key() -> None:
