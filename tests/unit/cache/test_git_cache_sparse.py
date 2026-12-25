@@ -566,23 +566,33 @@ def test_a_later_run_over_a_warm_contact_checkout_never_reaches_its_canonical_or
 ):
     """A later run finds a file missing from a sparse checkout landed over a contact.
     It rebuilds the file over its own contact: no git call, lazy fetch included, reaches
-    the checkout's canonical HTTPS origin (#7546 review, the #7754 no-HTTPS promise)."""
-    _work, bare, sha = _contact_world(tmp_path)
-    kwargs = {"locked_sha": sha, "sparse_paths": ["alpha"], "contact_url": bare.as_uri()}
-    checkout = GitCache(tmp_path / "cache").get_checkout(_CANONICAL, sha, **kwargs)
+    the checkout's canonical origin (#7546 review, the #7754 no-HTTPS promise). The
+    canonical origin is a reachable copy, so a contact that leaked to it still lands
+    the checkout and this assertion, not a failed fetch, is what reports it."""
+    _work, contact, sha = _contact_world(tmp_path)
+    canonical = tmp_path / "canonical.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(contact), str(canonical)], check=True)
+    for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+        subprocess.run(["git", "--git-dir", str(canonical), "config", key, "true"], check=True)
+    kwargs = {"locked_sha": sha, "sparse_paths": ["alpha"], "contact_url": contact.as_uri()}
+    checkout = GitCache(tmp_path / "cache").get_checkout(canonical.as_uri(), sha, **kwargs)
     (checkout / "alpha" / "file.txt").unlink()
     trace = tmp_path / "trace.log"
     monkeypatch.setenv("GIT_TRACE", str(trace))
 
-    again = GitCache(tmp_path / "cache").get_checkout(_CANONICAL, sha, **kwargs)
+    again = GitCache(tmp_path / "cache").get_checkout(canonical.as_uri(), sha, **kwargs)
 
     assert (again / "alpha" / "file.txt").read_text(encoding="utf-8") == "alpha\n"
-    calls = trace.read_text(encoding="utf-8")
-    assert "cat-file" in calls, calls  # the trace saw the later run's git calls
-    assert "remote-https" not in calls, calls
-    # The canonical URL is only ever written as config, never fetched or listed.
-    reached = [line for line in calls.splitlines() if "git.example.invalid" in line]
-    assert all(" config remote.origin.url " in line for line in reached), reached
+    calls = trace.read_text(encoding="utf-8", errors="replace")
+    assert "upload-pack" in calls, calls  # the trace saw the rebuild's network calls
+    # The canonical URL may be written as config; no transfer ever reaches it.
+    contacts = ("upload-pack", "fetch", "ls-remote", "clone", "remote-https")
+    reached = [
+        line
+        for line in calls.splitlines()
+        if canonical.name in line and any(word in line for word in contacts)
+    ]
+    assert reached == [], reached
 
 
 def test_a_rejected_sha_fetch_over_a_contact_keeps_the_partial_bare_trusted(tmp_path: Path):
