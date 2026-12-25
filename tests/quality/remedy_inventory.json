@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 868,
+  "unmapped_ceiling": 867,
   "ceiling_history": [
     {
       "from": 848,
@@ -1278,23 +1278,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/install.py::install | apm install <bundle>",
-      "command": "apm install <bundle>",
-      "placeholders": [
-        "<bundle>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm install <org/package>",
-      "command": "apm install <org/package>",
-      "placeholders": [
-        "<org/package>"
-      ],
-      "catalog": [
-        "registry-package-install"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/install.py::install | apm install <org/repo>",
       "command": "apm install <org/repo>",
       "placeholders": [
@@ -1313,24 +1296,6 @@
       "id": "src/apm_cli/commands/install.py::install | apm pack",
       "command": "apm pack",
       "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm pack --claude-plugin --archive",
-      "command": "apm pack --claude-plugin --archive",
-      "placeholders": [],
-      "catalog": [
-        "bundle-repack-plugin"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm unpack <bundle-path>",
-      "command": "apm unpack <bundle-path>",
-      "placeholders": [
-        "<bundle-path>"
-      ],
-      "catalog": [
-        "legacy-bundle-unpack"
-      ]
     },
     {
       "id": "src/apm_cli/commands/install.py::install | apm update",
@@ -3753,6 +3718,41 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm install <bundle>",
+      "command": "apm install <bundle>",
+      "placeholders": [
+        "<bundle>"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm install <org/package>",
+      "command": "apm install <org/package>",
+      "placeholders": [
+        "<org/package>"
+      ],
+      "catalog": [
+        "registry-package-install"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm pack --claude-plugin --archive",
+      "command": "apm pack --claude-plugin --archive",
+      "placeholders": [],
+      "catalog": [
+        "bundle-repack-plugin"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm unpack <bundle-path>",
+      "command": "apm unpack <bundle-path>",
+      "placeholders": [
+        "<bundle-path>"
+      ],
+      "catalog": [
+        "legacy-bundle-unpack"
+      ]
+    },
+    {
       "id": "src/apm_cli/install/exec_gate.py::log_bin_status | apm install --trust-bin {package}",
       "command": "apm install --trust-bin {package}",
       "placeholders": [
@@ -4054,16 +4054,6 @@
       ],
       "step": "J12:1",
       "outcome": "the edited deployed skill is restored to its locked content (SKILL.md lacks the local note); apm audit --ci then exits 0"
-    },
-    {
-      "id": "src/apm_cli/install/local_edits.py::edited_file_remediations | apm install <bundle-path>",
-      "command": "apm install <bundle-path>",
-      "placeholders": [
-        "<bundle-path>"
-      ],
-      "catalog": [
-        "drift-restore-bundle-edited"
-      ]
     },
     {
       "id": "src/apm_cli/install/local_edits.py::frozen_deployed_tip | apm export-patch",
@@ -4374,6 +4364,15 @@
       "id": "src/apm_cli/install/outcome.py::local_bundle_update_next_step | apm update",
       "command": "apm update",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/install/overlay_services.py::name_personal_service_targets | apm targets add {...}",
+      "command": "apm targets add {...}",
+      "placeholders": [
+        "{...}"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/install/overlay_withhold.py::local_remedy | apm targets add {name} --local",

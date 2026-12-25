@@ -214,7 +214,7 @@ def _locked_hashes(
             )
         except (OSError, RuntimeError, ValueError):
             continue  # an unresolvable or escaping locator proves nothing
-        hashes.setdefault(str(live), []).append(record.content_hash)
+        hashes.setdefault(live.as_posix(), []).append(record.content_hash)
     return hashes
 
 
@@ -714,7 +714,7 @@ def _claim(path: str, frame) -> tuple[Path, str, Path] | None:
     if replayed is None:
         return None
     try:
-        key = str(resolve_for_containment(live))  # as the target's locator resolves
+        key = resolve_for_containment(live).as_posix()  # as the lock spells it
     except (OSError, RuntimeError, ValueError):
         return None
     return replayed, key, live
