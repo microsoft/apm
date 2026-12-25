@@ -4941,6 +4941,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Native agent-plugin registration admission loses its capability resolver.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-native-service-withheld",
+        rule_id="marketplace-integrations-native-service-withheld",
+        path="src/apm_cli/native_plugins/scopes.py",
+        old="or withheld_service_harnesses(plan.claude_native.harnesses, targets)",
+        new="or frozenset(plan.claude_native.harnesses)",
+        intent="The commit gate projects a native plugin's servers with its own harness set (#7465).",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-output-path",
         rule_id="marketplace-integrations-output-path",
         path="src/apm_cli/marketplace/output_profiles.py",
@@ -7593,8 +7601,34 @@ PACK_LOCK_EXPORTER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# Catalog prose with no 'apm' command in it, routed by an owned-prose needle.
+REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-remediation-advice",
+        rule_id="contracts-tooling-remediation-advice",
+        path="src/apm_cli/install/drift_render.py",
+        old="{edited_bundle_sentence()}",
+        new="Move the edited bundle files aside, then rerun the install command.",
+        intent="The bundle restore step is spelled outside the catalog owner (#7522).",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-remediation-advice",
+        rule_id="contracts-tooling-remediation-advice",
+        path="src/apm_cli/install/drift_render.py",
+        old="lines.append(f\"  {STATUS_SYMBOLS['info']} {edited_bundle_sentence()}\")",
+        new=(
+            "lines.append(\n"
+            '                    "  Move the edited bundle "\n'
+            '                    "files aside, then rerun the install command."\n'
+            "                )"
+        ),
+        intent="The bundle restore step is split across implicitly joined literals (#7522).",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
+    + REMEDIATION_PROSE_EDGE_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
     + INIT_PIN_EDGE_MUTATIONS
     + REPLACING_POLICY_EDGE_MUTATIONS

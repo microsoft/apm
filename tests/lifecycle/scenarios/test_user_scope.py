@@ -856,6 +856,99 @@ def test_a_parenthesised_link_an_earlier_apm_left_still_verifies(
     assert (lock.read_bytes(), (root / _LINKED_SKILL).read_bytes()) == written
 
 
+def _install_linked_at_user_scope(world, preload: str | None = None) -> Path:
+    """The parenthesised p-linked package installed with ``-g``; its deployed skill."""
+    use_policy(world, "allow")
+    _user_policy_on(world)
+    spec = _publish_linked(world, parenthesised=True)
+    installed = driver.run(
+        world, ("install", spec, "--target", "copilot"), scope="user", preload=preload
+    )
+    assert installed.returncode == 0, _said(installed)
+    return world.home / _LINKED_SKILL
+
+
+def test_a_user_respelled_link_is_kept_by_install(
+    lifecycle_world,
+) -> None:
+    """#7928 review: the user changed the deployed skill's manual link to another
+    spelling that still reaches the same file. Nothing proves APM wrote that spelling,
+    so a plain ``apm install -g`` keeps the user's skill byte for byte."""
+    world = lifecycle_world
+    skill = _install_linked_at_user_scope(world)
+    manual = world.apm_home / "apm_modules" / ORG / _LINKED / ".apm" / "context"
+    (world.home / "context").symlink_to(manual, target_is_directory=True)
+    text = skill.read_text(encoding="ascii")
+    today = re.search(r"\[the manual\]\(([^\n]*manual\(v2\)\.context\.md)\)", text).group(1)
+    mine = "../../../context/manual(v2).context.md"
+    assert os.path.realpath(skill.parent / mine) == os.path.realpath(skill.parent / today)
+    skill.write_text(text.replace(f"]({today})", f"]({mine})"), encoding="ascii")
+    edited = skill.read_bytes()
+
+    result = driver.run(world, ("install",), scope="user")
+
+    assert skill.read_bytes() == edited, _said(result)
+
+
+def test_a_user_edit_back_to_the_earlier_broken_link_is_kept_by_install(lifecycle_world) -> None:
+    """#7928 review: after a current install, the user changed the manual link to the
+    spelling apm 1.0.1 left, which leads nowhere. The bytes are not the ones the lock
+    records, so nothing proves APM wrote them: a plain ``apm install -g`` keeps the
+    user's skill byte for byte and names it."""
+    world = lifecycle_world
+    skill = _install_linked_at_user_scope(world)
+    text = skill.read_text(encoding="ascii")
+    today = re.search(r"\[the manual\]\(([^\n]*manual\(v2\)\.context\.md)\)", text).group(1)
+    broken = "../../context/manual(v2).context.md"
+    assert today != broken
+    skill.write_text(text.replace(f"]({today})", f"]({broken})"), encoding="ascii")
+    edited = skill.read_bytes()
+
+    result = driver.run(world, ("install",), scope="user")
+
+    assert skill.read_bytes() == edited, _said(result)
+    assert _LINKED_SKILL.rsplit("/", 1)[0] in result.stdout + result.stderr, _said(result)
+
+
+def test_a_broken_link_an_earlier_apm_left_is_still_adopted_by_install(lifecycle_world) -> None:
+    """#7928 control: apm 1.0.1 left the manual link as written (it leads nowhere) and
+    no receipt says APM wrote it. A plain ``apm install -g`` still proves it is APM's
+    earlier render and rewrites it with today's link, which reaches the file."""
+    world = lifecycle_world
+    skill = _install_linked_at_user_scope(world, preload=_OLD_LINK_PATTERNS)
+    old = "[the manual](../../context/manual(v2).context.md)"
+    assert old in skill.read_text(encoding="ascii")
+    shutil.rmtree(world.apm_home / "deployment-receipts")
+
+    result = driver.run(world, ("install",), scope="user")
+
+    assert result.returncode == 0, _said(result)
+    text = skill.read_text(encoding="ascii")
+    assert old not in text, _said(result)
+    _assert_links_reach(world, [world.home])
+
+
+def test_an_earlier_broken_link_with_no_recorded_hash_is_kept_by_install(lifecycle_world) -> None:
+    """#7928 review, fail safe: apm 1.0.1 left the manual link as written, no receipt
+    says APM wrote it, and the lock records no hash for the skill. Nothing proves the
+    bytes are APM's, so a plain ``apm install -g`` keeps the skill and names it."""
+    world = lifecycle_world
+    skill = _install_linked_at_user_scope(world, preload=_OLD_LINK_PATTERNS)
+    shutil.rmtree(world.apm_home / "deployment-receipts")
+    lock = world.apm_home / "apm.lock.yaml"
+    text = lock.read_text(encoding="utf-8")
+    line = re.search(rf"\n *{re.escape(_LINKED_SKILL)}: (sha256:[0-9a-f]+)", text)
+    assert line, text
+    text = text.replace(line.group(0), "").replace(line.group(1), "null")
+    lock.write_text(text, encoding="utf-8")
+    kept = skill.read_bytes()
+
+    result = driver.run(world, ("install",), scope="user")
+
+    assert skill.read_bytes() == kept, _said(result)
+    assert _LINKED_SKILL in result.stdout + result.stderr, _said(result)
+
+
 def _publish_root_linked(world) -> str:
     """A root ``SKILL.md`` package linking a parenthesised context file (#7707)."""
     source = world.root / "p-root"

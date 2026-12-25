@@ -1,12 +1,13 @@
 """APMLifecycle: ``apm update -g`` honours the parking install decided (#7419).
 
 PROMISE: install and update reach one outcome for the same state; a parked
-plugin contributes nothing, its MCP server included (source: issue #7419,
-claude_plugins/admission.native_service_runtimes).
+plugin contributes nothing to the harnesses it is routed to, its MCP server
+included, while a harness that deploys it loose gets the server (source: issues
+#7419 and #7465, claude_plugins/admission.native_service_runtimes).
 CELL: OP=install-g,update-g-y SRC=local(packed bundle) PRIM=skill+hook+mcp
 SCOPE=user TGT=claude|claude+copilot|--target copilot POLICY=enforcing(block)
 ROUTE=native-parked(skills selection) | added | re-keyed | legacy row | unparked
-| loose control; plus a project-scope control
+| loose control | admitted at mixed targets; plus a project-scope control
 
 Before the fix ``install -g`` withheld the parked plugin's ``echo-srv`` while
 ``update -g -y`` wrote it into ``~/.claude.json``.
@@ -67,9 +68,17 @@ def _assert_output_oracles(result: CommandResult) -> None:
         assert len(lines) == len(set(lines)), _evidence(result)
 
 
-def _write_producer(root: Path) -> None:
+_LSP_SERVER = "echo-lsp"
+_PRODUCER_LSP = (
+    "  lsp:\n    - name: echo-lsp\n      command: echo-lsp\n"
+    "      extensionToLanguage: {'.ech': echo}\n"
+)
+
+
+def _write_producer(root: Path, lsp: bool = False) -> None:
     root.mkdir(parents=True)
-    (root / "apm.yml").write_text(_PRODUCER_MANIFEST, encoding="utf-8")
+    manifest = _PRODUCER_MANIFEST + (_PRODUCER_LSP if lsp else "")
+    (root / "apm.yml").write_text(manifest, encoding="utf-8")
     for name in ("s0", "s1"):
         skill = root / ".apm" / "skills" / name / "SKILL.md"
         skill.parent.mkdir(parents=True)
@@ -112,14 +121,14 @@ def _changed(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> set[str
 class _UserWorld:
     """A user-scope world: a packed producer bundle and an enforcing org policy."""
 
-    def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, lsp: bool = False) -> None:
         isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
         self.env = isolated.subprocess_env()
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
         self.home = isolated.home
         self.work = isolated.work_root
         self.producer = self.work / "producer"
-        _write_producer(self.producer)
+        _write_producer(self.producer, lsp)
         packed = self.apm(self.producer, "pack")
         assert packed.returncode == 0, _evidence(packed)
         self.bundle = self.producer / "build" / "producer-1.0.0"
@@ -408,11 +417,6 @@ def test_update_merges_every_declaring_edge_as_install_does(
 
 
 _MIXED_TARGETS = "[claude, copilot]"
-_COPILOT_LEG = KnownFailure(
-    "#7465",
-    "a parked plugin's MCP server is withheld from Copilot, where it deploys loose",
-    r"copilot leg",
-)
 
 
 def test_mixed_targets_update_matches_install_on_every_harness(
@@ -433,18 +437,209 @@ def test_mixed_targets_update_matches_install_on_every_harness(
     assert _SERVER not in _claude_servers(world.home), _evidence(updated)
 
 
-@_COPILOT_LEG.mark()
+def _servers_by_harness(home: Path) -> tuple[set[str], set[str]]:
+    return _claude_servers(home), _copilot_servers(home)
+
+
+def _assert_frozen_and_audit_agree(world: _UserWorld, expected: tuple[set[str], set[str]]) -> None:
+    """I3: install --frozen and audit --ci accept the converged state and keep its servers."""
+    frozen = world.run("install", "-g", "--frozen")
+    assert _servers_by_harness(world.home) == expected, _evidence(frozen)
+    # audit has no -g: it audits the user installation from its own directory.
+    audited = world.apm(world.home / ".apm", "audit", "--ci")
+    assert audited.returncode == 0, _evidence(audited)
+    assert _servers_by_harness(world.home) == expected, _evidence(audited)
+
+
 def test_mixed_targets_configure_the_server_for_the_harness_it_deploys_to_loose(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
+    """#7465: at [claude, copilot] the parked plugin is routed to Claude alone, so
+    Copilot, where its skills and hooks deploy loose, gets its MCP server and Claude
+    does not: the first install configures the server for exactly the harnesses it
+    deploys to. A second install and update change no byte; --frozen and audit --ci
+    agree; uninstall removes it from Copilot only, Claude's config byte-equal."""
     world = _UserWorld(tmp_path, apm_binary_path)
+    claude_config = world.home / ".claude.json"
+    claude_config.write_text('{"theme": "dark"}\n', encoding="utf-8")
+    claude_bytes = claude_config.read_bytes()
     world.declare(world.bundle, targets=_MIXED_TARGETS)
+    expected = (set(), {_SERVER})
+
     installed = world.run("install", "-g")
-    config = world.home / ".copilot" / "mcp-config.json"
-    assert config.exists(), f"copilot leg: {_evidence(installed)}"
-    assert _copilot_servers(world.home) == {_SERVER}, f"copilot leg: {_evidence(installed)}"
+
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    assert _servers_by_harness(world.home) == expected, _evidence(installed)
+    assert claude_config.read_bytes() == claude_bytes, _evidence(installed)
+    after_install = world.snapshot()
+    again = world.run("install", "-g")
+    assert _changed(after_install, world.snapshot()) == set(), _evidence(again)
+    _assert_frozen_and_audit_agree(world, expected)
+
     updated = world.run("update", "-g", "-y")
-    assert _copilot_servers(world.home) == {_SERVER}, f"copilot leg: {_evidence(updated)}"
+
+    assert _servers_by_harness(world.home) == expected, _evidence(updated)
+    assert _changed(after_install, world.snapshot()) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
+    _assert_frozen_and_audit_agree(world, expected)
+
+    removed = world.run("uninstall", "-g", world.bundle.as_posix())
+
+    assert _servers_by_harness(world.home) == (set(), set()), _evidence(removed)
+    assert claude_config.read_bytes() == claude_bytes, _evidence(removed)
+
+
+def test_an_admitted_plugin_at_mixed_targets_writes_the_same_servers_on_every_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7465: the first install, with no lock record yet, withholds the server from
+    exactly the harness the record names on later runs (Claude loads it whole)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle, targets=_MIXED_TARGETS, skills=False)
+
+    first = world.run("install", "-g")
+
+    assert _PARKED not in first.stdout + first.stderr, _evidence(first)
+    assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(first)
+    again = world.run("install", "-g")
+    assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(again)
+    updated = world.run("update", "-g", "-y")
+    assert _servers_by_harness(world.home) == (set(), {_SERVER}), _evidence(updated)
+
+
+def test_a_native_plugin_declared_for_claude_keeps_its_server_out_of_copilot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7465: at targets [claude, copilot], a native plugin whose dependency declares
+    ``targets: [claude]`` deploys nothing loose to Copilot, so its MCP server reaches
+    neither harness, on install, a repeat and update; --frozen and audit --ci agree.
+    Red with the routed harnesses alone as the withheld set: the server reaches
+    Copilot."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    (world.home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+        + _edge(world.bundle.as_posix(), "claude"),
+        encoding="utf-8",
+    )
+    expected: tuple[set[str], set[str]] = (set(), set())
+
+    for args in (("install", "-g"), ("install", "-g"), ("update", "-g", "-y")):
+        ran = world.run(*args)
+        assert _servers_by_harness(world.home) == expected, _evidence(ran)
+    _assert_frozen_and_audit_agree(world, expected)
+
+
+def _lsp_by_harness(home: Path) -> tuple[set[str], set[str]]:
+    claude = home / ".claude" / "skills" / "apm-lsp" / ".claude-plugin" / "plugin.json"
+    return _servers(claude, "lspServers"), _servers(
+        home / ".copilot" / "lsp-config.json", "lspServers"
+    )
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected"),
+    [("[claude]", (set(), set())), (_MIXED_TARGETS, (set(), {_LSP_SERVER}))],
+    ids=["claude", "claude-copilot"],
+)
+def test_update_withholds_a_parked_plugin_lsp_server_as_install_does(
+    tmp_path: Path, apm_binary_path: Path, targets: str, expected: tuple[set[str], set[str]]
+) -> None:
+    """#7465: update decides a parked plugin's LSP server with the same native routes
+    as its MCP server, so the server never reaches Claude loose, where install withheld
+    it; Copilot, where the plugin deploys loose, keeps it. Red when update prepares LSP
+    without the routes: update writes it to ~/.claude/skills/apm-lsp."""
+    world = _UserWorld(tmp_path, apm_binary_path, lsp=True)
+    world.declare(world.bundle, targets=targets)
+    installed = world.run("install", "-g")
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    assert _lsp_by_harness(world.home) == expected, _evidence(installed)
+    world.run("install", "-g")
+    after_install = world.snapshot()
+
+    updated = world.run("update", "-g", "-y")
+
+    assert _lsp_by_harness(world.home) == expected, _evidence(updated)
+    assert _changed(after_install, world.snapshot()) <= set(_UPDATE_BOOKKEEPING), _evidence(updated)
+
+
+_DEPENDENCY_TARGETS_7406 = KnownFailure(
+    "#7406",
+    "a dependency's own targets do not scope an admitted native plugin's MCP server: "
+    "Copilot gets it on every run",
+    r"\(set\(\), \{'echo-srv'\}\)",
+)
+
+
+@_DEPENDENCY_TARGETS_7406.mark()
+def test_an_admitted_native_plugin_declared_for_claude_keeps_its_server_out_of_copilot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """At targets [claude, copilot], an admitted native plugin (no skills selection)
+    whose dependency declares ``targets: [claude]`` deploys nothing loose to Copilot,
+    so its MCP server should reach neither harness on any run. Once recorded, its
+    native record decides alone ({claude}), and the dependency's own targets are
+    not read there (#7406)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    (world.home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+        f"    - path: {world.bundle.as_posix()}\n      targets: [claude]\n",
+        encoding="utf-8",
+    )
+    seen = []
+    for args in (("install", "-g"), ("install", "-g"), ("update", "-g", "-y")):
+        ran = world.run(*args)
+        assert _PARKED not in ran.stdout + ran.stderr, _evidence(ran)
+        seen.append(_servers_by_harness(world.home))
+    assert seen == [(set(), set())] * 3, seen
+
+
+def test_the_commit_gate_projects_a_declared_native_plugin_server_as_install_routes_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7465 (L1): the commit gate's projected MCP merge reads the one withheld rule. At
+    targets [claude, copilot], a native plugin declared for claude deploys nothing loose
+    to Copilot, so a server of the user's own in ~/.copilot/mcp-config.json under the same
+    name is no collision: install succeeds and leaves that file byte-equal. Red when the
+    gate projects with the routed harnesses alone (it would place the server in Copilot
+    and refuse the collision)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    (world.home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ntargets: [claude, copilot]\ndependencies:\n  apm:\n"
+        + _edge(world.bundle.as_posix(), "claude"),
+        encoding="utf-8",
+    )
+    config = world.home / ".copilot" / "mcp-config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps({"mcpServers": {_SERVER: {"command": "my-own-echo"}}}), encoding="utf-8"
+    )
+    before = config.read_bytes()
+
+    ran = world.run("install", "-g")
+
+    assert config.read_bytes() == before, _evidence(ran)
+    assert _claude_servers(world.home) == set(), _evidence(ran)
+
+
+@pytest.mark.parametrize(
+    ("targets", "expected"),
+    [("[claude]", (set(), set())), ("[copilot]", (set(), {_SERVER}))],
+    ids=["claude", "copilot"],
+)
+def test_single_target_installs_configure_the_server_as_on_main(
+    tmp_path: Path, apm_binary_path: Path, targets: str, expected: tuple[set[str], set[str]]
+) -> None:
+    """Control (#7465): one target routes the bundle as before, so install and update
+    configure its server exactly as main does (parked for Claude, loose for Copilot)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    world.declare(world.bundle, targets=targets)
+
+    installed = world.run("install", "-g")
+
+    parked = targets == "[claude]"
+    assert (_PARKED in installed.stdout + installed.stderr) is parked, _evidence(installed)
+    assert _servers_by_harness(world.home) == expected, _evidence(installed)
+    updated = world.run("update", "-g", "-y")
+    assert _servers_by_harness(world.home) == expected, _evidence(updated)
 
 
 def test_the_printed_unpark_step_lets_install_and_update_load_the_server(

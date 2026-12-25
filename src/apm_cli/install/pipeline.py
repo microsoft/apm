@@ -229,8 +229,6 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
             continue
         seen.add(key)
 
-        dep_ctx = auth_resolver.resolve_for_dep(dep)
-
         from ..deps.github_downloader import GitHubPackageDownloader
 
         _dl = GitHubPackageDownloader(
@@ -244,6 +242,17 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
             dep.repo_url,
             use_ssh=_use_ssh,
             dep_ref=dep,
+        )
+        # An SSH probe resolves through the SSH remote's policy, which looks up no
+        # HTTPS credential (#7754); an HTTPS probe keeps the dependency's own chain.
+        from ..deps.host_backends import https_port_of
+
+        dep_ctx = (
+            auth_resolver.resolve_for_remote(
+                host, probe_url, org, port=https_port_of(dep), host_type=dep.host_type
+            )
+            if _use_ssh
+            else auth_resolver.resolve_for_dep(dep)
         )
         probe_env = auth_resolver.git_env_for_remote(
             dep_ctx,

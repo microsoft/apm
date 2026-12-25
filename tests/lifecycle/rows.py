@@ -155,6 +155,8 @@ class RowReplay:
         self.kinds = {name: world.packages[name].kinds for name in row.packages}
         self.model = ModelState(targets=frozenset(row.targets))
         self.last: CommandResult | None = None
+        # (audit, frozen) results of the latest I3 pair step.
+        self.last_pair: tuple[CommandResult, CommandResult] | None = None
         self.expected_seen: set[str] = set()
         for cell in row.known_cells:
             assert re.fullmatch(r"#\d+", cell["tracking"]), cell
@@ -174,7 +176,7 @@ class RowReplay:
         if isinstance(step, Mapping) and "pair" in step:
             audit_line, frozen_line = step["pair"]
             audit = self._run(audit_line, read_only=True)
-            self._run(frozen_line, paired={"audit": audit.returncode})
+            self.last_pair = (audit, self._run(frozen_line, paired={"audit": audit.returncode}))
         elif isinstance(step, Mapping):
             self._run(step["run"], pinned_exit=step.get("exit"))
         else:
