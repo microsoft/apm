@@ -131,7 +131,11 @@ def noted_ssh_source(dep_ref):
 
 
 def forget_ssh_sources() -> None:
-    """Start a new run's record of SSH command-line sources (tests run many per process)."""
+    """Start a new run's record of SSH command-line sources.
+
+    The invocation boundary (``invocation_memo.invocation_scope``) calls it when a
+    command ends, so a later command in the same process never inherits them.
+    """
     with _LOCK:
         _SSH_SOURCES.clear()
 

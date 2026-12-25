@@ -332,3 +332,21 @@ def test_every_other_dependency_contacts_its_key(declared: str) -> None:
     dep = DependencyReference.parse(declared)
     pref = ProtocolPreference.SSH
     assert cache_contact(dep, cli_pref=pref) == cache_remote(dep, cli_pref=pref)
+
+
+def test_an_ssh_source_never_outlives_its_invocation(_fresh_ssh_sources) -> None:
+    """#7546 review: the SSH source one command named is forgotten when that command
+    ends, so a later invocation in the same process (embedded use, several commands)
+    reads the shorthand under its own preference, never the earlier SSH user."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+    from apm_cli.deps.transport_selection import ProtocolPreference, initial_transport_scheme
+
+    shorthand = DependencyReference.parse("o/r")
+    with invocation_scope():
+        note_ssh_source(DependencyReference.parse("ssh://alice@github.com/o/r.git"))
+        assert initial_transport_scheme(shorthand) == "ssh"
+
+    with invocation_scope():
+        assert noted_ssh_user("github.com", None, "o/r") is None
+        assert initial_transport_scheme(shorthand, ProtocolPreference.HTTPS) == "https"

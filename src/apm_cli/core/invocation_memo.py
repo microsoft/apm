@@ -77,6 +77,9 @@ def invocation_scope() -> Iterator[None]:
         catalog = sys.modules.get("apm_cli.marketplace.catalog_policy")
         if ended and catalog is not None:  # whose policy the catalog gate judged
             catalog.forget_declaration()
+        origins = sys.modules.get("apm_cli.core.ssh_origins")
+        if ended and origins is not None:  # the SSH sources one command named (#7482)
+            origins.forget_ssh_sources()
         release_held()
 
 
