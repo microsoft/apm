@@ -69,7 +69,7 @@ def test_deprecated_aliases_are_accepted_but_never_advertised(tmp_path) -> None:
 _VALID_TARGETS_LINE = (
     "Valid targets: agent-skills, agy (alias of antigravity), "
     "all, antigravity, claude, codex, copilot, copilot-app, copilot-cowork, cursor, "
-    "gemini, grok-bot, grok-build, grok-cloud, hermes, intellij, kiro, openclaw, "
+    "devin, gemini, grok-bot, grok-build, grok-cloud, hermes, intellij, kiro, openclaw, "
     "opencode, pi, vscode (deprecated alias of copilot), windsurf"
 )
 

@@ -36,6 +36,7 @@ from apm_cli.core.target_catalog import (
     GOVERNANCE_SCAN_ORDER,
     TARGET_CAPABILITIES,
     TargetCapability,
+    dir_matches_detection,
     expand_all,
     normalize_target_name,
 )
@@ -541,7 +542,7 @@ class TargetProfile:
     @property
     def skills_only(self) -> bool:
         """Return ``True`` when skills are the only primitive this target deploys."""
-        return set(self.primitives) == {"skills"}
+        return set(self.primitives) == {"skills"} and self.mcp_json is None
 
     @property
     def materializes_root(self) -> bool:
@@ -713,6 +714,7 @@ class TargetProfile:
         # home; mirror that at user scope so `apm install -g` and
         # `apm compile --global` land where the tool reads.
         if self.name in USER_ROOT_VARIABLES:
+            new_root = _default_user_dir(self.name)
             configured = configured_user_root(self.name)
             if configured is not None:
                 # ``resolve`` collapses ``..`` so traversal segments cannot
@@ -1322,6 +1324,34 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             name_equivalent=("-", "_"),
         ),
     ),
+    # Devin CLI (https://docs.devin.ai/cli/reference/configuration/config-file).
+    "devin": TargetProfile(
+        capability=TARGET_CAPABILITIES["devin"],
+        root_dir=".devin",
+        governance_dirs=(".devin",),
+        primitives={
+            "skills": PrimitiveMapping(
+                "skills", "/SKILL.md", "skill_standard", deploy_root=".agents"
+            ),
+        },
+        auto_create=False,
+        detect_by_dir=True,
+        user_supported=True,
+        user_root_dir=".config/devin",
+        user_primitive_overrides={
+            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
+        },
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
+        mcp_json=McpJsonSpec(
+            adapter="apm_cli.adapters.client.pi:PiClientAdapter",
+            config_file="mcp_config.json",
+            label="Devin",
+            evidence_url="https://docs.devin.ai/cli/extensibility/mcp/configuration",
+            allowed_keys=("command", "args", "env", "transport", "type", "url", "headers"),
+            sse_type_key="transport",
+            sse_type_value="sse",
+        ),
+    ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
     # config directory.
     # Rules are markdown files with trigger/globs frontmatter under .windsurf/rules/.
@@ -1863,7 +1893,7 @@ def active_targets(
         for p in KNOWN_TARGETS.values()
         if p.detect_by_dir
         and _flag_gated(p, create_config=create_config)
-        and (root / p.root_dir).is_dir()
+        and dir_matches_detection(root / p.root_dir, p.capability.detection)
     ]
     if detected:
         return detected

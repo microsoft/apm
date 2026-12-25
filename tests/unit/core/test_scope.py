@@ -247,6 +247,7 @@ class TestTargetProfileUserScope:
             "copilot",
             "claude",
             "cursor",
+            "devin",
             "opencode",
             "codex",
             "gemini",

@@ -21,6 +21,19 @@ from typing import Any
 from ...mcp_env_reference import EnvReference
 
 _PLACEHOLDER = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_VAR_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+
+
+def _placeholder_pattern(row: EnvReference) -> re.Pattern[str]:
+    """Return the placeholder regex for ``${VAR}`` plus *row*'s own template spelling."""
+    if not row.template or row.template == "${{{name}}}":
+        return _PLACEHOLDER
+    sentinel = "__APM_VAR__"
+    rendered = row.template.format(name=sentinel)
+    if sentinel not in rendered:
+        return _PLACEHOLDER
+    native = re.escape(rendered).replace(sentinel, _VAR_NAME)
+    return re.compile(f"(?:{_PLACEHOLDER.pattern}|{native})")
 
 
 @dataclass(frozen=True)
@@ -36,16 +49,21 @@ class McpJsonSpec:
     """Server keys the harness reads; others are not written (empty: all)."""
     name_equivalent: tuple[str, ...] = ()
     """Name characters the harness treats as one: names differing only in them collide."""
+    sse_type_key: str | None = None
+    """Optional discriminator key emitted for SSE remotes (e.g. ``"transport"``); ``None`` refuses SSE."""
+    sse_type_value: str | None = None
+    """Discriminator value for SSE remotes when ``sse_type_key`` is set (e.g. ``"sse"``)."""
 
 
 def _refusal(spec: McpJsonSpec, row: EnvReference, name: str, entry: Mapping) -> str | None:
     """The one check both judgements share: name pattern, then unexpanded placeholders."""
     if row.name_pattern and not re.fullmatch(row.name_pattern, name):
         return f"its name does not match {row.name_pattern}"
+    pattern = _placeholder_pattern(row)
     for key, value in entry.items():
         written = not spec.allowed_keys or key in spec.allowed_keys
-        if written and row.fields and key not in row.fields and _PLACEHOLDER.search(str(value)):
-            found = ", ".join(dict.fromkeys(_PLACEHOLDER.findall(str(value))))
+        if written and row.fields and key not in row.fields and pattern.search(str(value)):
+            found = ", ".join(dict.fromkeys(pattern.findall(str(value))))
             return f"'{key}' holds a ${{VAR}} placeholder ({found}) {spec.label} does not expand"
     return None
 
@@ -88,18 +106,19 @@ def encode_mcp_server(
     if reason:
         return None, reason
     if row.literal_dollar:
+        pattern = _placeholder_pattern(row)
         for key in row.fields:
             if key in out:
-                out[key] = _escape_field(out[key], row.literal_dollar)
+                out[key] = _escape_field(out[key], row.literal_dollar, pattern)
     return out, None
 
 
-def _escape_field(value: Any, literal: str) -> Any:
+def _escape_field(value: Any, literal: str, pattern: re.Pattern[str]) -> Any:
     if isinstance(value, dict):
-        return {key: _escape(item, literal) for key, item in value.items()}
+        return {key: _escape(item, literal, pattern) for key, item in value.items()}
     if isinstance(value, list):  # registry ``[{name, value}]`` form
         return [
-            {**item, "value": _escape(item["value"], literal)}
+            {**item, "value": _escape(item["value"], literal, pattern)}
             if isinstance(item, dict) and "value" in item
             else item
             for item in value
@@ -107,8 +126,8 @@ def _escape_field(value: Any, literal: str) -> Any:
     return value
 
 
-def _escape(value: Any, literal: str) -> Any:
+def _escape(value: Any, literal: str, pattern: re.Pattern[str]) -> Any:
     if not isinstance(value, str):
         return value
-    parts = re.split(f"({_PLACEHOLDER.pattern})", value)
+    parts = re.split(f"({pattern.pattern})", value)
     return "".join(p if i % 2 else p.replace("$", literal) for i, p in enumerate(parts))
