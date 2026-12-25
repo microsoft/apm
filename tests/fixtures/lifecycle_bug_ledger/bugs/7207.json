@@ -1,5 +1,6 @@
 {
   "issue": 7207,
+  "pr": 8052,
   "fixed_in": "Unreleased",
   "summary": "Install prefers an existing explicit context link within its authoring package over a registered file with the same name. Old renders report audit drift and require a non-frozen refresh before their hashes pass frozen install.",
   "failure_modes": [
