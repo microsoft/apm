@@ -186,24 +186,15 @@ def _lock_identity(workspace: Path) -> str | None:
         return None
 
 
-_WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
-
-
-def _windows_word(word: str) -> str:
-    """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes."""
-    if word and not _WINDOWS_SPECIAL.intersection(word):
-        return word
-    return '"' + word.replace('"', '""') + '"'
-
-
 def shell_words(words: list[str], *, windows: bool | None = None) -> str:
     """*words* as one command line for this platform's shell (*windows* overrides it)."""
+    from apm_cli.install.windows_shell_word import windows_word
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     # The record is data on disk: never echo control or ANSI bytes to the terminal.
     safe = [printable_ascii_text(w) for w in words]
     if os.name == "nt" if windows is None else windows:
-        return " ".join(_windows_word(w) for w in safe)
+        return " ".join(windows_word(w) for w in safe)
     return " ".join(shlex.quote(w) for w in safe)
 
 

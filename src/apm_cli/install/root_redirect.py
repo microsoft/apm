@@ -59,24 +59,30 @@ def _remedy_root_word(root: Path, cwd: Path) -> tuple[str, str | None]:
     """*root* as the ``--root`` word a remedy run from *cwd* prints, and the step that
     must come first, if any (#7721).
 
-    Output stays printable ASCII, so a root whose path is not is never printed inside a
-    command: its path relative to *cwd* when that one is printable ASCII (sources stay in
-    the cwd, so the remedy still runs as printed there), else a ``<deploy-root>``
-    placeholder the step before it names.
+    Try the absolute path, then the path relative to *cwd*, for a printable word that
+    survives shell expansion. Otherwise use ``<deploy-root>`` and a substitution step.
     """
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
+    from .windows_shell_word import windows_word_requires_placeholder
 
-    words = [str(root)]
+    absolute = str(root)
+    words = [absolute]
     with contextlib.suppress(ValueError):  # another drive on Windows: no relative path
         words.append(os.path.relpath(root, cwd))
     for word in words:
-        if printable_ascii_text(word) == word:
-            return shell_words([word]), None
-    shown = printable_ascii_text(str(root))
-    return "<deploy-root>", (
-        f"replace <deploy-root> with the path of {shown} (its name is not printable ASCII)"
+        if printable_ascii_text(word) != word:
+            continue
+        if os.name == "nt" and windows_word_requires_placeholder(word):
+            continue
+        return shell_words([word]), None
+    shown = printable_ascii_text(absolute)
+    reason = (
+        "its name is not printable ASCII"
+        if shown != absolute
+        else "Windows shells can interpret characters in its name"
     )
+    return "<deploy-root>", f"replace <deploy-root> with the path of {shown} ({reason})"
 
 
 @contextmanager
