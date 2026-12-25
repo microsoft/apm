@@ -186,7 +186,7 @@ class APMFileHandler:
         self._empty_rechecks: dict[str, threading.Timer] = {}
         self._empty_recheck_tokens: dict[str, object] = {}
         self._pending_empty: set[str] = set()
-        self._in_flight_signatures: dict[str, tuple[int, int, int] | None] = {}
+        self._in_flight_signatures: dict[str, tuple[tuple[int, int, int] | None, object]] = {}
         self._pending_lock = threading.Lock()
         self.rebuilding = threading.Lock()
         self._missing_manifest_warned = False
@@ -272,18 +272,17 @@ class APMFileHandler:
                 self._pending_empty.add(src_path)
                 self._recheck_when_settled(src_path, saved)
                 return
-            if (
-                src_path in self._in_flight_signatures
-                and self._in_flight_signatures[src_path] == saved
-            ):
+            entry = self._in_flight_signatures.get(src_path)
+            if entry is not None and entry[0] == saved:
                 return
             current_time = time.time()
             if current_time - self.last_compile < self.debounce_delay:
                 return
             self._clear_pending_recheck(src_path)
-            self._in_flight_signatures[src_path] = saved
+            token = object()
+            self._in_flight_signatures[src_path] = (saved, token)
             self.last_compile = current_time
-        self._recompile(src_path)
+        self._recompile_with_reservation(src_path, token)
 
     def _clear_pending_recheck(self, src_path: str) -> None:
         self._pending_empty.discard(src_path)
@@ -322,9 +321,19 @@ class APMFileHandler:
                 return  # file vanished or moved away before the timer settled
             if current != saved and not still_pending:
                 return  # a later write completed the save, and its own event rebuilt it
-            self._in_flight_signatures[src_path] = current
+            token = object()
+            self._in_flight_signatures[src_path] = (current, token)
             self.last_compile = time.time()
-        self._recompile(src_path)
+        self._recompile_with_reservation(src_path, token)
+
+    def _recompile_with_reservation(self, changed_file: str, token: object) -> None:
+        try:
+            self._recompile(changed_file)
+        finally:
+            with self._pending_lock:
+                entry = self._in_flight_signatures.get(changed_file)
+                if entry is not None and entry[1] is token:
+                    self._in_flight_signatures.pop(changed_file, None)
 
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
@@ -341,9 +350,6 @@ class APMFileHandler:
             except Exception as e:
                 self._report_failure(changed_file, read, e)
                 return
-            finally:
-                with self._pending_lock:
-                    self._in_flight_signatures.pop(changed_file, None)
             self.reported_failure = None
 
     def _report_failure(

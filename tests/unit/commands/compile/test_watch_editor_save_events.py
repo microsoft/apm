@@ -471,3 +471,60 @@ def test_slow_queued_rebuild_dedups_late_duplicate_and_allows_new_save(tmp_path:
 
     assert rebuilt == [(str(target), "Initial.\n"), (str(target), "Updated.\n")]
     assert target.read_text(encoding="ascii") == "Updated.\n"
+
+
+def test_overlapping_saves_preserve_newer_in_flight_reservation(tmp_path: Path) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("V1.\n", encoding="ascii")
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=MagicMock(), verbose_detail=MagicMock()
+    )
+    handler = APMFileHandler("AGENTS.md", None, False, True, logger)
+    handler.recheck = None
+    handler.debounce_delay = 0.05
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    release_second = threading.Event()
+    rebuilt: list[tuple[str, str]] = []
+
+    def slow_recompile(changed: str) -> None:
+        rebuilt.append((changed, Path(changed).read_text(encoding="ascii")))
+        if len(rebuilt) == 1:
+            first_started.set()
+            release_first.wait(timeout=5)
+        elif len(rebuilt) == 2:
+            second_started.set()
+            release_second.wait(timeout=5)
+
+    handler._recompile_locked = slow_recompile
+
+    first_thread = threading.Thread(target=handler.on_modified, args=(_event(target),), daemon=True)
+    first_thread.start()
+    assert first_started.wait(timeout=5)
+
+    # Wait past debounce, then save V2 while V1 is still compiling.
+    time.sleep(0.08)
+    target.write_text("V2.\n", encoding="ascii")
+    second_thread = threading.Thread(
+        target=handler.on_modified, args=(_event(target),), daemon=True
+    )
+    second_thread.start()
+    time.sleep(0.02)
+
+    # V1 finishes and must NOT clear V2's in-flight reservation while V2 is still compiling.
+    release_first.set()
+    first_thread.join(timeout=5)
+    assert second_started.wait(timeout=5)
+
+    # A duplicate V2 event after debounce must still be suppressed by V2's reservation.
+    time.sleep(0.08)
+    handler.on_modified(_event(target))
+
+    release_second.set()
+    second_thread.join(timeout=5)
+
+    assert rebuilt == [(str(target), "V1.\n"), (str(target), "V2.\n")]
+    assert handler._in_flight_signatures == {}
+    assert target.read_text(encoding="ascii") == "V2.\n"
