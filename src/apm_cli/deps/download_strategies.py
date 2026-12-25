@@ -64,6 +64,7 @@ from .host_backends import (
     anonymous_https_transport,
     backend_for,
     https_api_reference,
+    noted_ssh_reference,
     ssh_port_reference,
 )
 from .transport_selection import (
@@ -358,7 +359,9 @@ class DownloadDelegate:
             from .transport_selection import ProtocolPreference
 
             prefer_ssh = getattr(self._host, "_protocol_pref", None) == ProtocolPreference.SSH
-            return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=prefer_ssh))
+            # A shorthand row an SSH command-line source named keeps that source's user (#7482).
+            ssh_ref = noted_ssh_reference(dep_ref)
+            return backend.build_clone_ssh_url(ssh_port_reference(ssh_ref, prefer_ssh=prefer_ssh))
         if is_insecure:
             return backend.build_clone_http_url(dep_ref)
         return backend.build_clone_https_url(dep_ref)
