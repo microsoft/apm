@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 864,
+  "unmapped_ceiling": 860,
   "ceiling_history": [
     {
       "from": 848,
@@ -568,13 +568,6 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/commands/approve.py::_list_decisions | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/approve.py::_record_and_save | apm approve {...}{...}",
       "command": "apm approve {...}{...}",
       "placeholders": [
@@ -610,16 +603,6 @@
       ],
       "catalog": [
         "executables-unapproved"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/approve.py::_show_pending_bundles | apm install <bundle>",
-      "command": "apm install <bundle>",
-      "placeholders": [
-        "<bundle>"
-      ],
-      "catalog": [
-        "bundle-executables-allow"
       ]
     },
     {
@@ -6614,25 +6597,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve --recommended",
-      "command": "apm approve --recommended",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::_check_required_executable_untrusted | apm approve {pkg}",
-      "command": "apm approve {pkg}",
-      "placeholders": [
-        "{pkg}"
-      ]
-    },
-    {
       "id": "src/apm_cli/policy/policy_checks.py::_check_required_packages_deployed | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -6729,6 +6693,19 @@
       "catalog": [
         "llm-tls-bootstrap-missing"
       ]
+    },
+    {
+      "id": "src/apm_cli/security/approve_remedy.py::approve_blocker | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "installed-files-differ"
+      ]
+    },
+    {
+      "id": "src/apm_cli/security/approve_remedy.py::untrusted_remedy | apm approve --recommended",
+      "command": "apm approve --recommended",
+      "placeholders": []
     },
     {
       "id": "src/apm_cli/security/audit_report.py::findings_to_markdown | apm audit --strip",
@@ -6926,13 +6903,6 @@
       "id": "src/apm_cli/security/trust.py::warn_content_blind_grants_once | apm approve --list",
       "command": "apm approve --list",
       "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/security/trust.py::warn_content_blind_grants_once | apm approve <package>",
-      "command": "apm approve <package>",
-      "placeholders": [
-        "<package>"
-      ]
     },
     {
       "id": "src/apm_cli/security/trust.py::warn_one_off_trust | apm approve {first_package}",

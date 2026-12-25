@@ -1887,8 +1887,14 @@ def test_gated_hooks_retire_and_replay_through_trust_owner(path: str, old: str, 
         ),
         (
             "src/apm_cli/commands/approve.py",
-            "        lambda d: pkg == d.package_name,",
-            "        lambda d: pkg == d.package_name or d.package_name.startswith(pkg),",
+            "    found = find_declaration(declarations, pkg)",
+            "    found = next((d for d in declarations if (lambda d: pkg == d.package_name)(d)), None)",
+        ),
+        (
+            "src/apm_cli/security/approve_remedy.py",
+            '        lambda d: pkg == getattr(d, "package_name", None),',
+            '        lambda d: pkg == getattr(d, "package_name", None)\n'
+            '        or str(getattr(d, "package_name", "")).startswith(pkg),',
         ),
         (
             "src/apm_cli/install/local_bundle_handler.py",
@@ -2608,6 +2614,40 @@ def test_overwrite_evidence_guard_is_closed_world(path: str, old: str, new: str)
 
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "    _grant_bundles(allow, bundles)\n    if (successes or bundles) and not user_scope:\n",
+            "    if (successes or bundles) and not user_scope:\n",
+        ),
+        (
+            "    pending, bundles, effective, ctx = _pending_set(manifest, logger=logger)\n",
+            "    pending, bundles, effective, ctx = [], [], None, None\n",
+        ),
+        (
+            "        bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, "
+            "logger=logger)\n",
+            "        pass\n",
+        ),
+    ],
+    ids=["all-skips-bundles", "pending-lists-its-own-set", "all-lifts-a-deny"],
+)
+def test_approve_pending_and_all_share_one_pending_set(old: str, new: str) -> None:
+    """#7371: --all approves exactly what --pending lists, through one owner."""
+    path = "src/apm_cli/commands/approve.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new)
+
+    report = run_selected_rules(
+        ROOT, ("install-deployment-approve-command",), source_overrides={path: mutated}
+    )
+
+    assert report.failures == ()
+    assert any("_pending_set" in violation.message for violation in report.violations)
 
 
 @dataclass(frozen=True)
