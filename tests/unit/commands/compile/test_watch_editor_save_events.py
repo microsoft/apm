@@ -156,3 +156,22 @@ def test_moving_apm_yml_outside_project_warns_and_does_not_rebuild(tmp_path: Pat
     outside_manifest.replace(root_manifest)
     handler.on_moved(_event(outside_manifest, root_manifest))
     assert rebuilt == [str(root_manifest)]
+
+
+def test_deleted_event_and_nested_manifest_arrival_do_not_rebuild(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    nested = project / ".apm" / "archive" / "apm.yml"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
+    rule = project / ".apm" / "instructions" / "style.instructions.md"
+    rule.parent.mkdir(parents=True, exist_ok=True)
+    rule.write_text("rule\n", encoding="ascii")
+    handler, rebuilt, warning = _handler(root=project)
+
+    handler.on_deleted(_event(project / "apm.yml"))
+    handler.on_created(_event(nested))
+    handler.on_modified(_event(rule))
+
+    assert rebuilt == []
+    warning.assert_called_once()
+    assert "apm.yml" in warning.call_args.args[0]

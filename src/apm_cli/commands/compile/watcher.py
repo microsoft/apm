@@ -210,6 +210,13 @@ class APMFileHandler:
             return
         self._arrived(event, dest_path)
 
+    def on_deleted(self, event: Any) -> None:
+        if getattr(event, "is_directory", False):
+            return
+        src_path = getattr(event, "src_path", "")
+        if self._is_root_manifest(src_path) and not os.path.lexists(src_path):
+            self._warn_missing_manifest(src_path)
+
     def _arrived(self, event: Any, path: str) -> None:
         # A path already gone again (a file moved away, as some platforms report it)
         # carries no save to rebuild from.
@@ -229,7 +236,8 @@ class APMFileHandler:
             return False
         if self.root is None:
             return True
-        return Path(path).resolve() == self.root / APM_YML_FILENAME
+        # Resolve only the parent directory so a symlinked apm.yml keeps its root path.
+        return manifest_file(Path(path).parent.resolve()) == manifest_file(self.root)
 
     def _warn_missing_manifest(self, path: str) -> None:
         """Warn once per disappearance when apm.yml is moved away or missing (#7833)."""
@@ -249,6 +257,10 @@ class APMFileHandler:
         # save. See #1533 follow-up.
         basename = os.path.basename(src_path)
         is_manifest = basename == APM_YML_FILENAME
+        if is_manifest and not self._is_root_manifest(src_path):
+            return
+        if self.root is not None and not os.path.lexists(manifest_file(self.root)):
+            return
         is_skill = basename == _SKILL_FILENAME
         is_primitive = any(src_path.endswith(suffix) for suffix in PRIMITIVE_SUFFIXES)
         if not is_manifest and not is_primitive and not is_skill:

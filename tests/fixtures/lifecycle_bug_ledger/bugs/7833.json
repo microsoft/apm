@@ -17,6 +17,7 @@
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_modified_event_for_missing_primitive_neither_warns_nor_rebuilds",
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_moving_apm_yml_into_subdirectory_warns_and_does_not_rebuild",
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_moving_apm_yml_outside_project_warns_and_does_not_rebuild",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_deleted_event_and_nested_manifest_arrival_do_not_rebuild",
     "tests/unit/compilation/test_watcher_events.py::TestAPMFileHandlerOnModified::test_missing_apm_yml_warns_once_without_recompile",
     "tests/unit/compilation/test_watcher_events.py::TestAPMFileHandlerOnModified::test_missing_primitive_skips_without_warning_or_recompile"
   ],
