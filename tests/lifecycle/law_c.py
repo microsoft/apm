@@ -135,7 +135,10 @@ def _verdict_store(root_id: str, path: str) -> bool:
 
 def exempt(root_id: str, path: str, report: str | None = None, change: str = "changed") -> bool:
     """A per-process file, git's own internals, the report the command was asked for, or
-    a verdict-store removal (*change* is ``added``, ``removed`` or ``changed``)."""
+    a verdict-store removal (*change* is ``added``, ``removed`` or ``changed``). A watched
+    folder (a user root's target) is not APM's: none of these exemptions covers it."""
+    if root_id not in _RESERVED_ROOT_IDS:
+        return False
     if path.rsplit("/", 1)[-1] in PER_PROCESS_NAMES:
         return True
     if root_id == "project" and _within(path, _RECLAIMED_STAGING):

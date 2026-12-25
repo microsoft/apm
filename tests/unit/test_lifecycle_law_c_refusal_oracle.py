@@ -829,3 +829,23 @@ def test_a_watched_folder_never_takes_a_root_id_the_oracle_reads(
 
     with pytest.raises(ValueError, match=f"watched folder id '{root_id}' is reserved"):
         law_c.world_roots(world)
+
+
+@pytest.mark.parametrize("name", ["device-id", ".git/config", ".apm-lifecycle.lock"])
+def test_a_watched_package_file_that_looks_exempt_is_still_a_write(
+    tmp_path: Path, name: str
+) -> None:
+    """Per-process names and .git internals are exempt only in APM's own roots; in a
+    watched package folder a change to such a file is a write like any other."""
+    world, package = _rootlink_world(tmp_path, True)
+    target = package / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("package bytes\n", encoding="utf-8")
+    roots = law_c.world_roots(world)
+    before = law_c.capture(roots)
+    target.write_text("changed\n", encoding="utf-8")
+    result = CommandResult(("apm", "uninstall", "-g", "b"), 1, "[x] refused", "", tmp_path)
+
+    found = law_c.unexempt(before, law_c.capture(roots), result=result)
+
+    assert found == [f"root-claude:{name}"], found

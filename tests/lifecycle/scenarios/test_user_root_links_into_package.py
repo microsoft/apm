@@ -129,7 +129,7 @@ def _keeps_keyless_sources() -> bool:
     if is_engine_command(command):
         python = Path(command[0]).parent / ("python.exe" if os.name == "nt" else "python")
         probe = subprocess.run(
-            [str(python), "-c", _KEEPER_PROBE],
+            [str(python), "-I", "-c", _KEEPER_PROBE],  # the selected venv's package only
             capture_output=True,
             text=True,
             check=False,
@@ -190,6 +190,23 @@ def _traces(world: World, folder: Path) -> list[str]:
     )
 
 
+def _errors(stderr: str) -> list[str]:
+    """Each ``[x]`` diagnostic of *stderr* with its wrapped continuation lines, as one
+    whitespace-normalized string."""
+    blocks: list[list[str]] = []
+    for line in stderr.splitlines():
+        if line.lstrip().startswith("["):
+            blocks.append([line] if line.lstrip().startswith("[x]") else [])
+        elif blocks and blocks[-1]:
+            blocks[-1].append(line)
+    return [" ".join(" ".join(block).split()) for block in blocks if block]
+
+
+def _hook_scripts(folder: Path) -> list[Path]:
+    """The bundle's hook scripts on disk under *folder* (a lock claim is not one)."""
+    return [p for p in folder.rglob("start.sh") if _NAME in p.as_posix() and p.is_file()]
+
+
 def _refused(world: World, package: Path, root: Path, target: str) -> None:
     """Law C over ``uninstall -g``: refused with one error on stderr, not a byte
     changed; twice."""
@@ -205,9 +222,9 @@ def _refused(world: World, package: Path, root: Path, target: str) -> None:
         assert (result.returncode, changed) == (1, []), said
         assert said.isascii(), said
         assert "Removed hooks" not in said, said
-        errors = [line for line in result.stderr.splitlines() if line.lstrip().startswith("[x]")]
+        errors = _errors(result.stderr)
         assert len(errors) == 1, result.stderr
-        error = " ".join(result.stderr.split())
+        error = errors[0]
         variable = USER_ROOT_VARIABLES[target].env_var
         assert (
             f"Local bundle '{_NAME}' placed files inside the package at {real / 'apm.yml'} "
@@ -239,7 +256,7 @@ def test_uninstall_g_through_a_root_linked_into_a_package_is_refused_before_any_
     root, _folder = link_user_root(world, target, where)
     installed = _install(world, target, bundle)
     assert installed.returncode == 0, _said(installed)
-    assert _traces(world, Path(os.path.realpath(root))), _said(installed)
+    assert _hook_scripts(Path(os.path.realpath(root))), _said(installed)
 
     package = root_into_package(world, root)
 
@@ -260,7 +277,7 @@ def test_uninstall_g_after_the_root_is_repointed_into_a_package_is_refused_befor
     root, folder = link_user_root(world, "claude", "outside")
     installed = _install(world, "claude", bundle)
     assert installed.returncode == 0, _said(installed)
-    assert _traces(world, folder), _said(installed)
+    assert _hook_scripts(folder), _said(installed)
     if _keeps_keyless_sources():  # the engine's own keeper decides, never the file (#7277)
         sources = world.home / ".apm-local" / "local-bundle-sources.json"
         assert _NAME in sources.read_text("utf-8"), _said(installed)
@@ -278,8 +295,17 @@ def test_uninstall_g_after_the_root_is_repointed_into_a_package_is_refused_befor
         changed = law_c.unexempt(before, law_c.capture(roots), result=result)
         assert (result.returncode, changed) == (1, []), said
         assert said.isascii(), said
-        assert "no changes were made" in said, said
-    assert _traces(world, folder), "the old root lost the bundle's files"
+        assert "Removed hooks" not in said, said
+        # Nothing of the bundle is deployed under the current root: stderr says this
+        # bundle is not installed and the uninstall aborted (no hook removal attempted).
+        assert _errors(result.stderr) == [
+            f"[x] {_NAME} is not installed: no apm.yml dependency or local bundle has that "
+            "name. Use 'owner/repo', 'plugin-name@marketplace', a local path, or a key "
+            "copied from 'apm deps list'.",
+            "[x] Uninstall aborted: 1 requested package could not be selected. Resolve the "
+            "errors above and retry; no changes were made.",
+        ], result.stderr
+    assert _hook_scripts(folder), "the old root lost the bundle's files"
 
 
 @pytest.mark.lifecycle_smoke
@@ -356,9 +382,9 @@ def test_project_prune_never_touches_a_user_root_linked_into_a_package(
     # This project's deployment receipts live under APM's user state by design; the
     # receipts the -g install wrote are the user's and keep every byte.
     prefix = f"home:{receipts.relative_to(world.home).as_posix()}/"
-    project_receipts = [
-        p for p in found if p.startswith(prefix) and p[len(prefix) :] not in user_receipts
-    ]
+    # Only the receipts the project install added (the two pre-prune snapshots).
+    added = set(kept) - user_receipts
+    project_receipts = [p for p in found if p.startswith(prefix) and p[len(prefix) :] in added]
     outside = [p for p in found if not p.startswith("project:") and p not in project_receipts]
     assert outside == [], said
     after = _files(receipts)

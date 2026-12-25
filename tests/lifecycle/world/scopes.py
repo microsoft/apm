@@ -121,6 +121,9 @@ def root_into_package(world: World, root: Path) -> Path:
         link_relative(root, package)
         world.watched = {k: v for k, v in world.watched.items() if v != root}
         world.watched[f"package-{root.name}"] = package
+        # The link itself sits outside every root: watch its folder too, so Law C
+        # compares the link entry (a rewrite to an equivalent target is a write).
+        world.watched[f"link-{root.name}"] = root.parent
     (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
     return package
 
