@@ -554,12 +554,13 @@ def _trusted_link_entry(
     return entry
 
 
-def keeps_stale_render(path: Path, rendered: str) -> bool:
+def keeps_stale_render(path: Path, rendered: str, *, record: bool = True) -> bool:
     """Whether a frozen install keeps *path*, a retired render, instead of writing *rendered*.
 
     Only when the file differs from *rendered*, its hash is the one hash the
     committed lock records for it, and its bytes equal a retired render of the
-    inputs this install captured (line endings aside). Writes nothing.
+    inputs this install captured (line endings aside). Writes nothing. A plan passes
+    *record* ``False``: the run itself announces the kept file.
     """
     if not _FROZEN or not path.is_file() or path.is_symlink():
         return False
@@ -588,7 +589,8 @@ def keeps_stale_render(path: Path, rendered: str) -> bool:
     entry = _retired_entry(inputs, deployed)
     if entry is None:
         return False
-    scope.kept.append((rel, entry))
+    if record:
+        scope.kept.append((rel, entry))
     return True
 
 

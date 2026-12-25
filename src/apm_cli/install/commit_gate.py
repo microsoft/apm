@@ -861,7 +861,7 @@ def _planned_keeps(
         for target in targets:
             if target.primitives.get(primitive) is None:
                 continue
-            if primitive not in gated_primitives(target):
+            if primitive not in gated_primitives(target, user_scope=is_user_scope(ctx.scope)):
                 continue
             planned: list[tuple[Path, str | None]] = []
             integrator._overwrite_plan = planned
