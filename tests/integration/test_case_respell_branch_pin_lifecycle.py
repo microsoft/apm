@@ -116,6 +116,9 @@ def test_a_case_only_respell_never_moves_a_branch_pin_on_a_partial_install(
     print(summary)
     assert converged.returncode == 0, summary
     assert [row["resolved_commit"] for row in locked] == [first], summary
+    # The partial install succeeds: a refusal that leaves the old lock would pass below.
+    assert partial.returncode == 0, summary
+    assert "Content hash mismatch" not in f"{partial.stdout}\n{partial.stderr}", summary
     assert len(after) == 1, summary
     assert after[0]["resolved_commit"] == first, summary
     assert after[0]["resolved_ref"] == "main", summary
