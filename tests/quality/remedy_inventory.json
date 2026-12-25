@@ -4394,9 +4394,14 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
-      "id": "src/apm_cli/install/package_resolution.py::apply_cli_skill_pin | apm install",
-      "command": "apm install",
-      "placeholders": []
+      "id": "src/apm_cli/install/package_resolution.py::_skill_reset_retry | apm install {package} --skill '*'",
+      "command": "apm install {package} --skill '*'",
+      "placeholders": [
+        "{package}"
+      ],
+      "catalog": [
+        "skill-reset-case"
+      ]
     },
     {
       "id": "src/apm_cli/install/phases/audit.py::run | apm audit",
