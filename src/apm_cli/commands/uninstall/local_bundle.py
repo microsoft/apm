@@ -192,11 +192,16 @@ def _candidates(
         | {slug for slug, recorded in retiring.items() if recorded == key}
     )
     elsewhere: set[str] = set()
+    sources = recorded_sources(bundle_scope.lock_dir, bundle_scope.root)
+    resolved = bundle_source(package)
+    from_here = sorted(slug for slug, source in sources.items() if source == resolved)
     if not matches:
-        sources = recorded_sources(bundle_scope.lock_dir, bundle_scope.root)
-        resolved = bundle_source(package)
-        matches = sorted(slug for slug, source in sources.items() if source == resolved)
+        matches = from_here
         elsewhere = set(sources) - set(matches) if matches else set()
+    elif from_here and not set(from_here) & set(matches):
+        # The content names one slot, the recorded source another: both are candidates,
+        # so the path is refused rather than taken for either.
+        matches = sorted({*matches, *from_here})
 
     # Any hooks installed while the executables gate admitted everything recorded
     # no content identity, so such a copy could be this bundle under an alias.
@@ -1757,24 +1762,56 @@ def _stop_after_failed_retirement(
 ) -> NoReturn:
     """Exit 1 after a retirement step raised before the lockfile write staged (#7277).
 
-    The bundles in *gone* are removed, their lockfile rows included, so their records
-    finish; every other forgotten source is kept again, and the step printed selects
-    just those bundles, by name where the name selects them, else by the same paths.
+    The bundles in *gone* are removed, their lockfile rows staged, so their records
+    finish once that lockfile is on disk; a failed commit keeps their sources and
+    notes. Every other forgotten source is kept again. The step is printed once the
+    lockfile write settles: on disk, it selects only the bundles left, as the removed
+    ones' paths now refuse; not written, it selects them all again.
     """
     from ...core.scope import is_user_scope
+    from ...deps.lockfile_write_authority import after_lockfile_commit, unless_lockfile_commits
 
     user = is_user_scope(scope)
-    _finish_records(gone, bundle_scope, scope=scope, logger=logger)
     left = [slug for slug in slugs if slug not in gone]
     cause = f"Local bundle hooks were not all removed ({exc})."
-    if not left:
-        logger.error(cause)
-    elif _restore_or_report(
+    if left and not _restore_or_report(
         left, forgotten, bundle_scope, user, logger, "it is fixed", installed, cause=cause
     ):
-        then = _retry(left, bundle_scope, user, restored=True, installed=installed - set(gone))
-        logger.error(f"{cause} Fix that{then}")
+        cause = ""  # reported, with the file that keeps the retry from selecting them
+
+    def uncommitted() -> None:
+        restored = _restore_or_report(
+            gone, forgotten, bundle_scope, user, logger, "apm.lock.yaml can be written", installed
+        )
+        if cause and left and restored:
+            then = _retry(slugs, bundle_scope, user, restored=restored, installed=installed)
+            logger.error(f"{cause} Fix that{then}")
+
+    def committed() -> None:
+        _finish_records(gone, bundle_scope, scope=scope, logger=logger)
+        if cause and left:
+            logger.error(
+                f"{cause} Fix that{_retry_left(left, gone, bundle_scope, user, installed)}"
+            )
+
+    if cause and not left:
+        logger.error(cause)
+    unless_lockfile_commits(uncommitted)
+    after_lockfile_commit(committed)
     sys.exit(1)
+
+
+def _retry_left(
+    left: list[str], gone: list[str], bundle_scope: _BundleScope, user: bool, installed: set[str]
+) -> str:
+    """The step for *left* once *gone* left the lockfile: the same command would now
+    refuse *gone*'s path, so it is never printed; the name step, else each path (#7277)."""
+    if not gone:
+        return _retry(left, bundle_scope, user, restored=True, installed=installed)
+    if by_name := _rerun_by_name(left, bundle_scope, user, installed - set(gone)):
+        return f", {by_name}."
+    shown = ", ".join(f"'{slug}'" for slug in left)
+    return f", then run it again with only the path {shown} was installed from."
 
 
 def _complete_once_committed(
