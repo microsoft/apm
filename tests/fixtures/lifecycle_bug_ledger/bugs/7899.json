@@ -1,0 +1,20 @@
+{
+  "issue": 7899,
+  "fixed_in": "Unreleased",
+  "summary": "Two refusals split their output across streams: the apm approve and apm deny unread-folder refusal printed its lead line on stderr but the folder list on stdout, and apm deps clean printed its symlink refusal on stderr but its only recovery command on stdout. Both details now go to stderr with their refusal; the approve --pending warning and its list keep stdout.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_the_unread_refusal_names_each_folder_on_stderr_on_one_line[approve-all]",
+    "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_the_unread_refusal_names_each_folder_on_stderr_on_one_line[deny]",
+    "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_pending_keeps_its_warning_and_folders_on_stdout",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_deps_clean_prints_a_remedy_that_removes_only_the_link[yes]",
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_deps_clean_prints_a_remedy_that_removes_only_the_link[no-prompt]"
+  ],
+  "why_missed": "The refusal cells joined stdout and stderr before asserting, and the deps clean cell pinned the remedy on stdout as the expected stream.",
+  "negative_control": "On main beed596d src: the refusal cells fail with assert '  bad\\nname/...: 1 hook(s)\\n' == '' (folder lines on stdout) and both deps clean rows fail with assert \"[i] Run 'rm ...y the link.\\n\" == '' (remedy on stdout). Mutants: _report_unread with err=False -> both refusal rows fail; deps clean back to logger.info -> both deps clean rows fail."
+}

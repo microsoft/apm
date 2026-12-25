@@ -247,12 +247,12 @@ class CommandLogger:
         """
         _rich_echo(message, err=err)
 
-    def error_tip(self, message: str):
+    def error_tip(self, message: str, *, soft_wrap: bool = False):
         """Log a tip that belongs to an error, on stderr with that error.
 
         Keeps the info styling the tip had on stdout; only the stream moves.
         """
-        _rich_echo(message, color="blue", symbol="info", err=True)
+        _rich_echo(message, color="blue", symbol="info", err=True, soft_wrap=soft_wrap)
 
     def exception(self, message: str):
         """Log an unexpected error and own the verbose recovery hint."""

@@ -1186,8 +1186,8 @@ def _org_denied_bundles(manifest: Path, bundles: list, *, user_scope: bool) -> s
 
 def _report_unread(manifest: Path, unread: list[str], report: Callable[[str], None]) -> None:
     report(unlocked_packages_remedy(_install_command(manifest)))
-    for line in unread:
-        _rich_echo(f"  {line}", soft_wrap=True)
+    for line in unread:  # on the stream of the line they detail (#7899)
+        _rich_echo(f"  {line}", soft_wrap=True, err=report is _rich_error)
 
 
 def _refuse_unread_packages(manifest: Path) -> None:
