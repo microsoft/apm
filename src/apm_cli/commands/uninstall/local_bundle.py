@@ -28,7 +28,7 @@ from typing import Any
 from ...bundle.local_bundle import detect_local_bundle
 from ...install.local_bundle_selection import is_bare_name as _is_bare_name
 from ...install.local_bundle_selection import is_bundle_path as _is_bundle_path
-from ...install.local_bundle_selection import name_selects, selects_once_moved
+from ...install.local_bundle_selection import name_selects, name_step, selects_once_moved
 from ...models.dependency.selection import DependencySelectionStatus, select_manifest_dependency
 
 
@@ -284,8 +284,9 @@ def _refuse_two_readings(name: str, slug: str, scope: Any, logger: Any) -> None:
 
 
 def _slot_remedy(entry: Any, user_scope: bool, **values: str):
-    """*entry* bound to *values*, in the ``-g`` form at user scope."""
-    return entry.for_scope(user_scope=user_scope).bind(**values)
+    """*entry* bound to *values*, run as the name step for slot ``name`` in its scope."""
+    bound = entry.for_scope(user_scope=user_scope).bind(**values)
+    return bound.with_command(name_step([values["name"]], user_scope=user_scope))
 
 
 def _resolve_scope(scope: Any, manifest_path: Path, logger: Any) -> _BundleScope | str:
@@ -589,7 +590,7 @@ def _refuse_unproven_bundle_hooks(
 ) -> None:
     """Refuse, before any write and in a dry run too, a bundle hook APM cannot prove (R94b)."""
     from ...core.remediation import UNINSTALL_HOOK_ENTRY_UNPROVEN
-    from .recorded_targets import scoped_uninstall_remedy, stop_refused_uninstall
+    from .recorded_targets import stop_refused_uninstall
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
     lines = [
@@ -598,9 +599,9 @@ def _refuse_unproven_bundle_hooks(
     if lines:
         then = _retry(slugs, bundle_scope, user_scope, restored=True)
         remedy = (
-            scoped_uninstall_remedy(
-                UNINSTALL_HOOK_ENTRY_UNPROVEN, " ".join(slugs), user_scope=user_scope
-            )
+            UNINSTALL_HOOK_ENTRY_UNPROVEN.bind(packages=" ".join(slugs))
+            .with_command(name_step(slugs, user_scope=user_scope))
+            .sentence()
             if all(name_selects(slug, _installed_slugs(bundle_scope)) for slug in slugs)
             else f"Restore or delete each hook entry or file named above{then}"
         )
@@ -611,11 +612,6 @@ _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
 _SOURCES_RECORD = ".apm-local/local-bundle-sources.json"
 
 
-def _uninstall_command(user_scope: bool) -> str:
-    """The uninstall command a retry step names, in the ``-g`` form at user scope."""
-    return "apm uninstall -g" if user_scope else "apm uninstall"
-
-
 def _rerun_by_name(slugs: list[str], bundle_scope: _BundleScope, user: bool) -> str | None:
     """``then run '<uninstall> <slugs>' again``, selecting exactly *slugs* by name through
     the one bare-name rule, first moving aside each bundle-shaped ``./<slug>`` a path
@@ -624,7 +620,7 @@ def _rerun_by_name(slugs: list[str], bundle_scope: _BundleScope, user: bool) -> 
     moves = [slug for slug in slugs if not name_selects(slug, installed)]
     if not all(selects_once_moved(slug, installed) for slug in moves):
         return None
-    step = f"then run '{_uninstall_command(user)} {' '.join(slugs)}' again"
+    step = f"then run '{name_step(slugs, user_scope=user)}' again"
     return f"rename or move {', '.join('./' + slug for slug in moves)}, {step}" if moves else step
 
 
@@ -764,8 +760,9 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     files = f": {', '.join(placed)}. Delete those files" if placed else ""
     if folders := _left_empty(placed, Path(os.path.realpath(link)), slug):
         files += f", then the folders they leave empty: {', '.join(folders)}"
-    remedy = _by_name_remedy(scope)
-    remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
+    from ...core.scope import is_user_scope
+
+    remedy = _by_name_remedy(scope).with_command(name_step([slug], user_scope=is_user_scope(scope)))
     logger.error(
         f"Local bundle '{slug}' placed files inside the package at {package} through "
         f"the link {link}{files}. Replace {link} with a regular directory, then "

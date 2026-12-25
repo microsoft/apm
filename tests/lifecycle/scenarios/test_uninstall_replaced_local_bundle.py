@@ -1598,3 +1598,51 @@ def test_a_name_that_is_also_a_bundle_folder_of_another_slot_is_refused(lifecycl
     assert done.returncode == 0 and _REMOVED in done_said, done_said
     assert not _slot_files(world.project, _SLOT), done_said
     assert _slot_files(world.project, "cc") == kept, done_said
+
+
+@pytest.mark.parametrize(("scope", "slot"), [("project", "-g"), ("user", "-g"), ("user", "--help")])
+def test_a_name_step_for_an_option_like_slot_runs_as_printed(lifecycle_world, scope, slot):
+    """A bundle installed with --as=-g (or --help) beside nb-other; its hook file was
+    edited, so 'apm uninstall -- <slot>' refuses and names the step. The step ends the
+    options with '--' after any -g: once the file is restored, running it as printed
+    removes that slot's hooks only and the other scope keeps every byte (#7277 review)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    other = _twin(world, "o", inline=True, name="nb-other")
+    _consumer(world, "keyless", a, other, scope=scope)
+    root = world.home if scope == "user" else world.project
+    for args in ((_typed(world, a, scope), f"--as={slot}"), (_typed(world, other, scope),)):
+        installed, said = _run(world, "install", *args, scope=scope)
+        assert installed.returncode == 0, said
+    kept = _slot_files(root, "nb-other")
+    (rel, original), *_ = sorted(_slot_files(root, slot).items())
+    (root / rel).write_bytes(original + b"\n")
+    before = _state(world)
+
+    # The driver adds no -g once an argument is '-g': this command names its own scope.
+    scoped = "apm uninstall -g" if scope == "user" else "apm uninstall"
+    refused, said = _run(world, *shlex.split(scoped)[1:], "--", slot, scope=scope)
+
+    assert refused.returncode == 1, said
+    assert _state(world) == before, said
+    step = _printed_step(said)
+    assert step == f"{scoped} -- {slot}", said
+    (root / rel).write_bytes(original)
+    # The other scope's files; deployment receipts are keyed by deploy root, not scope.
+    label = "project:" if scope == "user" else "home:"
+    receipts = "home:.apm/deployment-receipts/"
+
+    def outside() -> dict[str, bytes]:
+        return {
+            k: v
+            for k, v in _state(world).items()
+            if k.startswith(label) and not k.startswith(receipts)
+        }
+
+    other_scope = outside()
+    done, done_said = _run(world, *shlex.split(step)[1:], scope=scope)
+    assert done.returncode == 0, done_said
+    assert f"Removed hooks from local bundle '{slot}'" in done_said, done_said
+    assert not _slot_files(root, slot), done_said
+    assert _slot_files(root, "nb-other") == kept, done_said
+    assert outside() == other_scope, done_said

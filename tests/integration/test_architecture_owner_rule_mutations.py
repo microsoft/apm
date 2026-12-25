@@ -7606,6 +7606,15 @@ LOCAL_BUNDLE_NAME_RULE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         intent="A replaced-path refusal prints a name step from an inline name compare, "
         "not the one bare-name rule.",
     ),
+    MutationCase(
+        guard_id="install-deployment-local-bundle-hook-retirement",
+        rule_id="install-deployment-local-bundle-hook-retirement",
+        path="src/apm_cli/commands/uninstall/local_bundle.py",
+        old="    step = f\"then run '{name_step(slugs, user_scope=user)}' again\"\n",
+        new="    step = f\"then run 'apm uninstall {' '.join(slugs)}' again\"\n",
+        intent="A retry step prints the bundle names inline, without the '--' name_step "
+        "owns for a slug that reads as an option.",
+    ),
 )
 
 _EDGE_MUTATIONS = (

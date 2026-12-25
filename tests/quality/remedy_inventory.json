@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 868,
+  "unmapped_ceiling": 866,
   "ceiling_history": [
     {
       "from": 848,
@@ -2388,16 +2388,6 @@
       "catalog": [
         "uninstall-hook-entry-unproven"
       ]
-    },
-    {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_uninstall_command | apm uninstall",
-      "command": "apm uninstall",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_uninstall_command | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
     },
     {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::select_local_bundles | apm uninstall -g <bundle>",

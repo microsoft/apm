@@ -265,18 +265,19 @@ def unkept_source_warning(slug: str, *, user_scope: bool) -> str:
     from ..core.deployment_ledger import LOCAL_STATE_DIR
     from ..core.remediation import LOCAL_BUNDLE_UNINSTALL_BY_NAME as by_name
     from ..core.remediation import LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE as move
-    from .local_bundle_selection import name_selects, selects_once_moved
+    from .local_bundle_selection import name_selects, name_step, selects_once_moved
 
     shown = f"~/{LOCAL_STATE_DIR}" if user_scope else LOCAL_STATE_DIR
     said = f"Could not record where local bundle '{slug}' came from in {shown}, so "
     if name_selects(slug, {slug}):
-        step = by_name.with_command(by_name.command.replace("<installed-name>", slug))
+        step = by_name.with_command(name_step([slug], user_scope=user_scope))
         return (
             f"{said}uninstalling it by its path will not work; uninstall it by name. "
-            f"{step.for_scope(user_scope=user_scope).sentence()}"
+            f"{step.sentence()}"
         )
     if selects_once_moved(slug, {slug}):  # a bundle-shaped ./<slug> is here
         step = move.for_scope(user_scope=user_scope).bind(name=slug)
+        step = step.with_command(name_step([slug], user_scope=user_scope))
         return f"{said}uninstalling it by its path will not work. {step.sentence()}"
     return f"{said}uninstalling it by its path or by its name will not work."
 
