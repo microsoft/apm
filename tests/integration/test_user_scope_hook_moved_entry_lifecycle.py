@@ -18,7 +18,8 @@ place, is not called a moved entry. When one package deploys the same entry
 under two events and the user edits one copy, that copy is named as edited
 whichever event it sits under, and again on the next install; when the user
 moves both copies into one third event, each is named in its own line, every
-run. An entry edited
+run; a copy left in its own event, its twin deleted, is never named as the
+other event's moved copy, and the deleted twin's record is dropped. An entry edited
 in place, not moved, is named on every later command once a retire leaves it;
 an uninstall of it refuses and changes nothing, as for any edited entry, and
 its printed remedy, followed as printed, finishes the uninstall. Once the
@@ -417,6 +418,54 @@ def test_both_copies_of_a_two_event_package_moved_to_one_event_are_named_each_ru
         hooks = json.loads(world.config.read_text(encoding="utf-8"))["hooks"]
         assert len(hooks[_THIRD]) == 2  # both moved copies are kept
         assert sorted(_FROM_EVENT.findall(out)) == sorted([_FROM, _TO]), out
+
+
+def _recorded_events(world: MovedWorld) -> dict:
+    """Each event of the record file holding a test/hookpkg record, with its kept tags."""
+    sidecar = (
+        json.loads(world.sidecar.read_text(encoding="utf-8")) if world.sidecar.exists() else {}
+    )
+    return {
+        event: sorted("_apm_kept" in r for r in records if "hookpkg" in str(r.get("_apm_source")))
+        for event, records in sidecar.items()
+        if isinstance(records, list)
+        and any("hookpkg" in str(r.get("_apm_source")) for r in records)
+    }
+
+
+def test_a_copy_left_in_its_own_event_is_never_named_as_the_other_events_moved_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: one copy in place answers its own kept record only, never the other event's.
+
+    An approved redeploy then a denied retire leave a kept record under each event;
+    the user puts one copy back where it was recorded and deletes the other. No
+    later run calls that copy moved from the other event, and the record of the
+    deleted copy is dropped.
+    """
+    world = MovedWorld(tmp_path, apm_binary_path, package=_two_event_package)
+    world.install()
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    settings["hooks"] = {_THIRD: [settings["hooks"].pop(_FROM)[0], settings["hooks"].pop(_TO)[0]]}
+    write(world.config, json.dumps(settings, indent=2) + "\n")
+    rc, out = world.run("install", "-g")
+    assert rc == 0, out
+    world.deny()
+    rc, out = world.run("install", "-g")
+    assert rc == 0, out
+    assert _recorded_events(world) == {_FROM: [True], _TO: [True]}  # positive control
+    settings = json.loads(world.config.read_text(encoding="utf-8"))
+    (back, _deleted) = settings["hooks"].pop(_THIRD)
+    settings["hooks"][_FROM] = [back]
+    write(world.config, json.dumps(settings, indent=2) + "\n")
+
+    for _run in range(2):
+        rc, out = world.run("install", "-g")
+
+        assert rc == 0, out
+        assert world.hooks() == {_FROM: [back]}, out
+        assert f"matches test/hookpkg's {_TO}/Bash entry" not in out, out
+        assert _TO not in _recorded_events(world), out
 
 
 def test_merge_and_uninstall_name_the_moved_entry_by_the_same_owner(

@@ -17,7 +17,6 @@ entry first, reading only.
 from __future__ import annotations
 
 import json
-from collections import Counter
 
 _MEMO = "hook-moved-entries"
 
@@ -61,15 +60,16 @@ def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
     *records* are ``(event, record)`` pairs of one owner or several. A repeated
     content in an event is one record per owner (:func:`owner_of`). A copy in
     place counts for its own owner only, or for any owner when unmarked, so
-    another package's identical copy never stands in for this owner's.
+    another package's identical copy never stands in for this owner's. A copy
+    taken in place is reserved by identity: no record matches it cross-event.
     """
-    in_place = Counter(
-        (event, _key(entry), owner_of(entry.get("_apm_source")))
-        for event, entries in hooks.items()
-        if isinstance(entries, list)
-        for entry in entries
-        if isinstance(entry, dict)
-    )
+    in_place: dict[tuple, list[dict]] = {}
+    for event, entries in hooks.items():
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict):
+                slot = (event, _key(entry), owner_of(entry.get("_apm_source")))
+                in_place.setdefault(slot, []).append(entry)
+    claimed: set[int] = set()
     free, seen = [], set()
     # Live records take their copies first; a kept one takes only an unmarked copy left over.
     for event, record in sorted(records, key=lambda pair: is_kept(pair[1])):
@@ -78,12 +78,11 @@ def _matches(hooks: dict, records: list) -> list[tuple[str, dict, dict]]:
             continue
         seen.add((*slot, kept))
         slots = ((*slot[:2], None),) if kept else (slot, (*slot[:2], None))
-        if (taken := next((s for s in slots if in_place[s]), None)) is not None:
-            in_place[taken] -= 1
+        if (taken := next((s for s in slots if in_place.get(s)), None)) is not None:
+            claimed.add(id(in_place[taken].pop(0)))
         else:
             free.append((slot, record))
     found: list[tuple[str, dict, dict]] = []
-    claimed: set[int] = set()
     for (recorded, key, _owner), record in free:
         match = next(
             (
