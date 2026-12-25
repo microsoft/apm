@@ -1,5 +1,6 @@
 {
   "issue": 7898,
+  "pr": 7984,
   "fixed_in": "Unreleased",
   "summary": "The apm approve and apm deny refusal for folders apm_modules holds without apm.lock.yaml printed each folder name as it is on disk, so a name holding a newline split one entry across two lines. unread_packages now renders each folder name as printable ASCII (a control character as a visible \\xNN escape), one line per folder.",
   "failure_modes": [

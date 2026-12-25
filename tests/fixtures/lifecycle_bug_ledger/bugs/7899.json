@@ -1,5 +1,6 @@
 {
   "issue": 7899,
+  "pr": 7984,
   "fixed_in": "Unreleased",
   "summary": "Two refusals split their output across streams: the apm approve and apm deny unread-folder refusal printed its lead line on stderr but the folder list on stdout, and apm deps clean printed its symlink refusal on stderr but its only recovery command on stdout. Both details now go to stderr with their refusal; the approve --pending warning and its list keep stdout.",
   "failure_modes": [

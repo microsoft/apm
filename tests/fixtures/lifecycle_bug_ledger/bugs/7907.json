@@ -1,5 +1,6 @@
 {
   "issue": 7907,
+  "pr": 7984,
   "fixed_in": "Unreleased",
   "summary": "Under a HOME with a space a packaged-script user hook is written as \"$HOME\"/..., but the shared packaged-script matcher (_root_forms in hook_merge_keeps) knew only $HOME/..., so after apm-hooks.json was deleted a reinstall kept the package's own entry as an unowned twin and recorded nothing, and uninstall left it. The matcher now also reads the quoted spelling. Introduced in train #7896; unreleased.",
   "failure_modes": [

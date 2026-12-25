@@ -1,5 +1,6 @@
 {
   "issue": 7912,
+  "pr": 7984,
   "fixed_in": "Unreleased",
   "summary": "With apm.lock.yaml missing, an apm_modules/_local apm approve could not read (no access, search-only or read-only) stopped apm approve --pending and apm approve --all with 'Error: [Errno 13] Permission denied' and exit 1: expands_local() read _local outside any OSError handling. It now treats an unreadable _local as not expandable, so _local is listed with the lockfile remedy like any other unread folder. Introduced via #7769; unreleased.",
   "failure_modes": [
