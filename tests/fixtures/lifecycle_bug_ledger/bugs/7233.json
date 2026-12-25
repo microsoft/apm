@@ -1,5 +1,6 @@
 {
   "issue": 7233,
+  "pr": 8044,
   "fixed_in": "Unreleased",
   "summary": "With the hook ownership record (such as .claude/apm-hooks.json) missing or unreadable, apm audit called the untouched settings file modified and told the user to edit it. Audit now names the record, says it cannot verify APM's entries in that settings file, and prints the step that restores the record: apm install, after moving an unreadable record aside, since install refuses to change it. A settings file that lost a locked hook is still called modified.",
   "failure_modes": [
