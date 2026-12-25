@@ -58,6 +58,9 @@ _CASES = [
     (" https://user:FAKE0/x@github.com/owner/repo", "FAKE0/x"),  # a leading space
     ("owner/repo/password=FAK", "FAK"),  # a short value after a credential keyword
     ("owner/repo/token:FAK", "FAK"),  # the same with ":"
+    ("owner/repo/password=/Q9", "password=/Q9"),  # a short value that starts with "/"
+    ("%20https://user:FAKE0/x@github.com/owner/repo", "FAKE0/x"),  # an encoded leading space
+    ("//user:FAK/x@github.com/owner/repo", "FAK/x"),  # scheme-relative, a slash in the password
 ]
 # Userinfo without a password, long or token-shaped user: printed and recorded as typed.
 _AS_TYPED = [
@@ -126,6 +129,9 @@ def _said(logger: MagicMock) -> str:
         "leading-space",
         "short-password-in-path",
         "short-token-in-path",
+        "slash-value-in-path",
+        "encoded-leading-space",
+        "scheme-relative-slash-in-password",
     ],
 )
 def test_the_record_and_its_advice_never_hold_the_credential(
@@ -237,8 +243,14 @@ def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, wor
 
 @pytest.mark.parametrize(
     "word",
-    ["C:\\pkgs\\a@b\\c", "C:/pkgs/a@b", "owner/repo/tokenizer", "acme/password-manager"],
-    ids=["backslash-drive", "slash-drive", "keyword-prefix", "keyword-name"],
+    [
+        "C:\\pkgs\\a@b\\c",
+        "C:/pkgs/a@b",
+        "owner/repo/tokenizer",
+        "acme/password-manager",
+        "//github.com/owner/repo",
+    ],
+    ids=["backslash-drive", "slash-drive", "keyword-prefix", "keyword-name", "scheme-relative"],
 )
 def test_a_word_that_only_looks_like_a_credential_is_recorded_and_printed_as_typed(
     workspace: Path, word: str

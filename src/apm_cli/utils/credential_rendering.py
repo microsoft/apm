@@ -1443,9 +1443,10 @@ _SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
 # the scheme-less parse stops at; a "//" after the colon is a scheme (5054533178).
 _SCHEMELESS_PASSWORD_RE = re.compile(r"^[^@/:\s]+:(?!//).+@[^@/:\s]+(?:[:/]|$)")
 # A credential keyword with any value in a package word: SECRET_RE's keywords, without the
-# four-character floor its free-text rule needs (5054670890).
+# four-character floor its free-text rule needs, also a value that starts with "/"
+# (5054670890, 5054972228).
 _PACKAGE_KEYWORD_RE = re.compile(
-    r"(?:token|password|secret|authorization|api[_-]?key)\s*[:=]\s*[^\s/]", re.IGNORECASE
+    r"(?:token|password|secret|authorization|api[_-]?key)\s*[:=]\s*\S", re.IGNORECASE
 )
 
 
@@ -1465,9 +1466,11 @@ def _parse_missed_credential(form: str) -> bool:
     """A credential the URL and scheme-less parses miss in *form*: a credential keyword with
     any value, a userinfo the parser cuts short at a "/", "?" or "#" (also after a space),
     or a scheme-less password holding a "/" or whitespace (never a drive path)."""
+    # A scheme-relative "//user:..." reads as a URL; the cut is judged the same (5055420078).
+    url = f"https:{form}" if form.startswith("//") else form
     return bool(
         _PACKAGE_KEYWORD_RE.search(form)
-        or _hidden_userinfo(re.sub(r"\s", "%20", form)) is not None
+        or _hidden_userinfo(re.sub(r"\s", "%20", url)) is not None
         or (_SCHEMELESS_PASSWORD_RE.match(form) and not _LOCAL_PATH_RE.match(form))
     )
 
@@ -1483,10 +1486,11 @@ def holds_credential(word: str) -> bool:
     token shape anywhere in the word, and a ``key=value`` with a credential keyword.
     Each form is judged in every bounded decoded spelling.
     """
-    # Whitespace around the word never hides a credential (5054670872).
-    if is_hostile_encoding(word) or (word != word.strip() and holds_credential(word.strip())):
+    if is_hostile_encoding(word):
         return True
-    for form in _decodings(word):
+    # Whitespace around a spelling, typed or decoded, never hides a credential
+    # (5054670872, 5054972262).
+    for form in (spelling.strip() for spelling in _decodings(word)):
         if _parse_missed_credential(form):
             return True
         users = [schemeless_userinfo(form)]  # a later "://" never hides it

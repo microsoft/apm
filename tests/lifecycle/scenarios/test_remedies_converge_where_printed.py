@@ -1266,23 +1266,30 @@ def test_the_step_that_hides_a_credential_is_refused_cleanly_as_typed(
     assert not (world.project / "apm_modules").exists(), _output(refused)
 
 
+@pytest.mark.parametrize(
+    ("word", "secret"),
+    [
+        ("https://x-access-token:FAKE0secret@github.com/o/r", "FAKE0secret"),
+        ("owner/repo/password=/Q9", "password=/Q9"),  # #8020: a slash-first keyword value
+        ("%20https://user:FAKE0/x@github.com/o/r", "FAKE0/x"),  # #8020: encoded whitespace
+        ("//user:FAK/x@github.com/o/r", "FAK/x"),  # #8020: scheme-relative, a slash
+    ],
+    ids=["userinfo", "slash-value", "encoded-space", "scheme-relative"],
+)
 def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed(
-    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, secret: str
 ) -> None:
-    """#7891: an install killed after it wrote apm.yml left its record. The next install
-    restores apm.yml and prints the retry; neither it nor the record holds the credential
-    the package argument carried, and the retry run as printed refuses before any write,
-    naming what to type."""
+    """#7891, #8020: an install killed after it wrote apm.yml left its record. The next
+    install restores apm.yml and prints the retry; neither it nor the record holds the
+    credential the package argument carried, and the retry run as printed refuses before
+    any write, naming what to type."""
     from apm_cli.install.manifest_journal import ManifestJournal
 
     world = lifecycle_world
     manifest = world.project / "apm.yml"
     before = manifest.read_bytes()
-    secret = "FAKE0secret"
     monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
-    journal = ManifestJournal(
-        manifest, world.project, before, [f"https://x-access-token:{secret}@github.com/o/r"]
-    )
+    journal = ManifestJournal(manifest, world.project, before, [word])
     journal.expect(before.decode() + "# added\n")
     manifest.write_bytes(before + b"# added\n")  # the kill lands here
 
