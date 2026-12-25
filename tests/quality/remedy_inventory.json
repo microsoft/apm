@@ -1278,23 +1278,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/install.py::install | apm install <bundle>",
-      "command": "apm install <bundle>",
-      "placeholders": [
-        "<bundle>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm install <org/package>",
-      "command": "apm install <org/package>",
-      "placeholders": [
-        "<org/package>"
-      ],
-      "catalog": [
-        "registry-package-install"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/install.py::install | apm install <org/repo>",
       "command": "apm install <org/repo>",
       "placeholders": [
@@ -1313,24 +1296,6 @@
       "id": "src/apm_cli/commands/install.py::install | apm pack",
       "command": "apm pack",
       "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm pack --claude-plugin --archive",
-      "command": "apm pack --claude-plugin --archive",
-      "placeholders": [],
-      "catalog": [
-        "bundle-repack-plugin"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/install.py::install | apm unpack <bundle-path>",
-      "command": "apm unpack <bundle-path>",
-      "placeholders": [
-        "<bundle-path>"
-      ],
-      "catalog": [
-        "legacy-bundle-unpack"
-      ]
     },
     {
       "id": "src/apm_cli/commands/install.py::install | apm update",
@@ -3751,6 +3716,41 @@
       "id": "src/apm_cli/install/errors.py::log_authentication_error | apm doctor",
       "command": "apm doctor",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm install <bundle>",
+      "command": "apm install <bundle>",
+      "placeholders": [
+        "<bundle>"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm install <org/package>",
+      "command": "apm install <org/package>",
+      "placeholders": [
+        "<org/package>"
+      ],
+      "catalog": [
+        "registry-package-install"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm pack --claude-plugin --archive",
+      "command": "apm pack --claude-plugin --archive",
+      "placeholders": [],
+      "catalog": [
+        "bundle-repack-plugin"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/errors.py::refuse_non_bundle_archive | apm unpack <bundle-path>",
+      "command": "apm unpack <bundle-path>",
+      "placeholders": [
+        "<bundle-path>"
+      ],
+      "catalog": [
+        "legacy-bundle-unpack"
+      ]
     },
     {
       "id": "src/apm_cli/install/exec_gate.py::log_bin_status | apm install --trust-bin {package}",
