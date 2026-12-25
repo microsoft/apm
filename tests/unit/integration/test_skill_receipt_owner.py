@@ -12,7 +12,7 @@ from apm_cli.integration.skill_integrator import SkillIntegrator
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
 
 @pytest.mark.parametrize(
@@ -25,7 +25,8 @@ def test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt(
 ) -> None:
     """Every file of the deployed folder still holds bytes this installation
     receipted for org/pa, and no lock row claims it. Installing org/pa adopts the
-    member; installing org/pb, which ships the same skill, adopts nothing."""
+    member; installing org/pb, which ships the same skill, adopts nothing. Either way
+    the decision only reads: the deployed file keeps its bytes."""
     source = tmp_path / "source"
     source.mkdir()
     (source / "SKILL.md").write_text("---\nname: s\n---\nBody.\n", encoding="ascii")
@@ -56,3 +57,4 @@ def test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt(
     )
 
     assert baselines == ({skill: digest} if adopted else {})
+    assert skill.read_bytes() == (source / "SKILL.md").read_bytes()
