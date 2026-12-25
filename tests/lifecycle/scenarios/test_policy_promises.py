@@ -2698,6 +2698,29 @@ def test_an_add_refused_for_its_mcp_server_never_says_apm_yml_was_updated(lifecy
     assert (world.project / "apm.yml").read_bytes() == before
 
 
+def test_an_add_that_fails_never_says_apm_yml_was_updated(lifecycle_world) -> None:
+    """A plugin with a missing component path fails the add; only the restore shows (#8014)."""
+    world = lifecycle_world
+    plugin = world.root / "g8014" / "broken-paths"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "broken-paths", "version": "1.0.0", "commands": ["./missing-commands/"]}\n',
+        encoding="utf-8",
+    )
+    world.services.publish("g8014/broken-paths", plugin, tag=None)
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+
+    result = driver.run(world, ["install", "g8014/broken-paths"])
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "missing-commands" in output, output
+    assert "Updated apm.yml" not in output, output
+    assert "apm.yml restored to its previous state." in output, output
+    assert manifest.read_bytes() == before
+
+
 @pytest.mark.parametrize("with_policy", [True, False], ids=["policy", "no-policy"])
 def test_an_allowed_add_says_once_that_apm_yml_was_updated(lifecycle_world, with_policy) -> None:
     """Control: an add nothing refuses still reports the update, once (#8014)."""

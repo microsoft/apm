@@ -1597,8 +1597,6 @@ def install(  # noqa: PLR0913
                 install_ctx,
                 outcome,
             )
-            # Package and MCP policy checks have passed: the new entries stay (#8014).
-            logger.report_manifest_update()
 
             from apm_cli.install.outcome import finalize_install_result
 
@@ -1615,6 +1613,8 @@ def install(  # noqa: PLR0913
                 force=force,
             )
             command_result = transaction.complete(command_result)
+            if transaction.committed:  # a refused or failed add is restored (#8014)
+                logger.report_manifest_update()
 
             command_result = attest_clean_install(
                 _post_install_summary(
