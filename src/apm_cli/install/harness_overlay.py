@@ -618,8 +618,8 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         if not writers or not writers <= personal:
             continue
         if not conflict.untrusted:
-            for name in writers:
-                dropped.setdefault(name, []).append(conflict.path)
+            for name in writers:  # the path, and the skill folder it moves aside with (#7712)
+                dropped.setdefault(name, []).append((conflict.path, conflict.directory))
         elif _team_owner(conflict.path, owners) is not None:
             # INT (c), #5955: a personal file that would replace a team-owned one at
             # the same path is refused; the team's bytes are never changed.
@@ -629,7 +629,9 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         return False
     ctx.targets = [t for t in ctx.targets if t.name not in {*dropped, *collided}]
     ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in {*dropped, *collided})
-    name_conflict_withholds(ctx.logger, dropped, collided)
+    name_conflict_withholds(
+        ctx.logger, dropped, collided, legacy=bool(getattr(ctx, "legacy_skill_paths", False))
+    )
     return True
 
 

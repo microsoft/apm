@@ -788,5 +788,63 @@ NATIVE_PLUGIN_UPDATE_HELD = _entry(
 PACKAGE_FILE_NOT_REGULAR = _entry(
     "package-file-not-regular", "apm install", "finish the install", before="remove it"
 )
+# A personal harness kept files APM cannot prove it wrote (#7712): the way past them for
+# that harness alone, never 'apm targets add' (it changes the team's targets) and never
+# --force (it also deploys despite critical findings, RA-008). {aside} names each skill
+# folder (a skill installs only into a folder APM owns); {flags} repeats the install's
+# '--legacy-skill-paths' and '--root DIR', so the command deploys where it kept them.
+PERSONAL_KEPT_REPLACE = _entry(
+    "personal-kept-replace",
+    "apm install --target {harness}{flags}",
+    "replace {them} with the package's copy for {harness} only",
+    before="move {aside} aside",
+    project_only=True,  # a personal harness is a project overlay
+)
+# The kept-file notice names this many files and folders; --verbose lists every one.
+_KEPT_SHOWN = 5
+
+
+def _kept_list(items: list[str]) -> str:
+    more = len(items) - _KEPT_SHOWN
+    return ", ".join(items[:_KEPT_SHOWN] + [f"and {more} more (--verbose lists them)"] * (more > 0))
+
+
+def personal_kept_notice(
+    harness: str, entries: list[tuple[str, str | None]], *, team: str, legacy: bool = False
+) -> tuple[str, list[str]]:
+    """The one line for personal *harness* withheld over files APM did not write, and the
+    ``--verbose`` lines listing every file and folder that line shortens (#7712).
+
+    *entries* pairs each kept path with its skill folder (``None`` outside a skill). Under
+    ``apm install --root DIR`` the install runs in DIR, so the folders and the command
+    name DIR; *legacy* is the install's ``--legacy-skill-paths``.
+    """
+    from pathlib import Path
+
+    from apm_cli.core.scope import get_source_root_override
+    from apm_cli.install.manifest_journal import shell_words
+
+    root = Path.cwd() if get_source_root_override() is not None else None
+    files = sorted({path for path, _ in entries})
+    aside = sorted({f"{folder.rstrip('/')}/" if folder else path for path, folder in entries})
+    if root is not None:
+        aside = [(root / a).as_posix() + ("/" if a.endswith("/") else "") for a in aside]
+    flags = " --legacy-skill-paths" if legacy else ""
+    flags += f" --root {shell_words([root.as_posix()])}" if root is not None else ""
+    way = PERSONAL_KEPT_REPLACE.bind(
+        harness=harness,
+        them="it" if len(aside) == 1 else "them",
+        aside=_kept_list(aside),
+        flags=flags,
+    )
+    if len(files) == 1:
+        kept = f"{files[0]} already exists and APM did not write it, so it is kept"
+    else:
+        kept = f"{len(files)} files already exist and APM did not write them, so they are kept: {_kept_list(files)}"
+    details = [f"    kept: {path}" for path in files] if len(files) > _KEPT_SHOWN else []
+    details += [f"    move aside: {path}" for path in aside] if len(aside) > _KEPT_SHOWN else []
+    return f"Not deploying your {harness}: {kept}. {way.sentence()} {team}", details
+
+
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------

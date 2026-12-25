@@ -107,6 +107,10 @@ COMPONENT_ONLY: dict[str, str] = {
     "tests/integration/test_local_bundle_hooks_lifecycle.py (#3700)",
     "local-bundle-uninstall-by-name": "printed command run by the alias uninstall in "
     "tests/integration/test_local_bundle_hooks_lifecycle.py (#3700)",
+    "personal-kept-replace": "executed as printed by tests/lifecycle/scenarios/"
+    "test_personal_kept_file_remedy.py::test_a_kept_personal_file_names_a_way_out_for_that_"
+    "target_that_runs_as_printed (#7712): move the kept file aside, then the printed install "
+    "replaces it for that harness only",
 }
 
 
