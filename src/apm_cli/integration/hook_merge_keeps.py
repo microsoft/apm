@@ -667,7 +667,9 @@ def _root_forms(target, root: Path, user_scope: bool) -> list[str]:
     forms = [re.escape(f"{r}/") for r in sorted(roots)]
     if user_scope:
         reference = getattr(getattr(target, "user_hook_home_reference", None), "reference", None)
-        homes = {"~", "$HOME", "${HOME}", *([reference] if isinstance(reference, str) else [])}
+        references = [reference] if isinstance(reference, str) else []
+        # A spaced home writes the reference as one shell word, ``"$HOME"/`` (#7907).
+        homes = {"~", "$HOME", "${HOME}", *references, *(f'"{r}"' for r in ["$HOME", *references])}
         return forms + [re.escape(f"{home}/") for home in sorted(homes)]
     forms.append(re.escape("./"))
     if target.name == "claude":

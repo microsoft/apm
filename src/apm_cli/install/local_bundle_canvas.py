@@ -188,13 +188,14 @@ def record_bundle_canvas(
     An install write: the hook record file's write is classified at this scope.
     """
     from ..integration.hook_ownership import BUNDLE_RECORD_CANVAS, write_per_file_bundle_record
+    from .local_bundle_hook_retirement import record_sidecar_change
 
     root = Path(project_root)
     for target in _canvas_targets(targets):
         files = sorted(_contained(root, deployed, _canvas_prefixes([target])))
         sidecar = _sidecar(root, target)
         if files or sidecar.is_file():
-            write_per_file_bundle_record(
+            if write_per_file_bundle_record(
                 sidecar,
                 slug,
                 approval_key,
@@ -202,7 +203,8 @@ def record_bundle_canvas(
                 kind=BUNDLE_RECORD_CANVAS,
                 project_root=root,
                 user_scope=user_scope,
-            )
+            ):
+                record_sidecar_change(target.root_dir, sidecar.name)
 
 
 def _canvas_records(
@@ -401,6 +403,7 @@ def _retire(
     from ..integration.base_integrator import BaseIntegrator
     from ..integration.hook_ownership import BUNDLE_RECORD_CANVAS, write_per_file_bundle_record
     from ..utils.content_hash import compute_file_hash
+    from .local_bundle_hook_retirement import record_sidecar_change
     from .local_bundle_hook_trust import (
         _drop_lock_rows,
         _relative_value,
@@ -440,7 +443,8 @@ def _retire(
         for target in _canvas_targets(targets):
             sidecar = _sidecar(root, target)
             if sidecar.is_file():
-                write_per_file_bundle_record(
+                if write_per_file_bundle_record(
                     sidecar, holding.slug, holding.key, remaining, kind=BUNDLE_RECORD_CANVAS
-                )
+                ):
+                    record_sidecar_change(target.root_dir, sidecar.name)
     return bool(dropped)

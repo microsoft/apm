@@ -948,6 +948,30 @@ def test_a_refused_record_names_what_it_is_and_the_way_out(
     assert "apm " not in line, line
 
 
+@pytest.mark.parametrize("command", ["install", "list", "audit"])
+def test_a_narrow_terminal_keeps_the_refused_records_path_whole(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """#7519: the path to fix or delete copies as one piece from the installer, a command
+    that stops, and audit's report."""
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+    from apm_cli.install.locking import release_record_owner
+
+    journal = _begun(ManifestJournal(workspace / "apm.yml", workspace, _PRIOR, ["./x"]))
+    journal.path.write_bytes(b"[" * 200_000)
+    release_record_owner(journal.path)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv("TTY_COMPATIBLE", "1")
+    monkeypatch.setenv("COLUMNS", "40")
+
+    result = CliRunner().invoke(cli, [command])
+
+    assert result.exit_code == 1, result.output
+    assert f"or delete {journal.path}, then" in result.output, result.output
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symbolic link")
 @pytest.mark.parametrize(
     ("target", "shown"),

@@ -250,10 +250,19 @@ def _debug_file_op(message: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _is_link(path: str) -> bool:
-    """Whether *path* is a symlink or a Windows junction (never its target)."""
-    isjunction = getattr(os.path, "isjunction", None)
-    return os.path.islink(path) or bool(isjunction and isjunction(path))
+def is_link(path: str) -> bool:
+    """Whether *path* is a symlink or a Windows junction (never its target).
+
+    One ``lstat``, classified by :func:`apm_cli.utils.path_security.is_link_stat`:
+    a junction is a name-surrogate reparse point on every Python version, where
+    ``os.path.isjunction`` exists only from 3.12. A path that cannot be read is no link.
+    """
+    from .path_security import is_link_stat  # path_security imports this module
+
+    try:
+        return is_link_stat(os.lstat(path))
+    except OSError:
+        return False
 
 
 def _without_trailing_separators(path: str) -> str:
@@ -375,7 +384,7 @@ def _on_readonly_retry(
         if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
             # The guard above proved the parent a real directory inside the tree.
             _grant_owner_access(parent)
-        if func is os.path.islink or _is_link(path):
+        if func is os.path.islink or is_link(path):
             _remove_link(path)  # the link itself: its target is never followed or changed
             return
         if not _is_walk_lookup(func):

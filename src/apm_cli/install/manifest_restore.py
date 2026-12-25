@@ -251,3 +251,15 @@ def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
         return False
     report_dropped(journal, logger)  # discards the record, then names the outcome
     return True
+
+
+def redact_record(record: dict[str, Any]) -> None:
+    """Every read of a record: no package word keeps a credential in memory (#7891).
+
+    Never writes: the next install's replay retires the record, and one it refuses stays
+    as it is for the user to resolve.
+    """
+    from apm_cli.utils.credential_rendering import holds_credential, recorded_package
+
+    if any(holds_credential(word) for word in record["packages"]):
+        record["packages"] = [recorded_package(word) for word in record["packages"]]

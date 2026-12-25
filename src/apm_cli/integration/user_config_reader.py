@@ -177,7 +177,7 @@ def warn_unparseable_once(exc: UnparseableUserConfigError, path: Path, next_step
     _NAMED.add(key)
     from apm_cli.core.command_logger import library_logger
 
-    library_logger().warning(f"{exc} {next_step}", symbol="warning")
+    library_logger().warning(f"{exc} {next_step}", symbol="warning", soft_wrap=True)
 
 
 def parse_mcp_json_or_warn(text: str, path: Path, root: Path | None) -> Any:

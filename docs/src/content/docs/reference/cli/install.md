@@ -191,10 +191,12 @@ still cleans up its managed files, subject to the usual user-edit protections.
 ## Behavior
 
 - **Changed config files are named.** A merged hook line names the config and
-  its `apm-hooks.json` sidecar (`1 hook integrated -> .claude/settings.json,
-  .claude/apm-hooks.json`), and each MCP server line names the config file it
-  wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
-  neither names neither.
+  its changed `apm-hooks.json` sidecar (`1 hook(s) integrated -> .claude/settings.json,
+  .claude/apm-hooks.json`). A local bundle for Copilot lists the hook folder
+  and the changed sidecar (`1 hook(s) integrated -> .github/hooks/, .github/apm-hooks.json`).
+  If only the sidecar changes, `hook state updated` names it. An unchanged
+  bundle reinstall omits both paths from the hook summary. Each MCP server
+  line names the config file it wrote (`+- wrote: .cursor/mcp.json (Cursor)`).
 - **Hook entries are never written twice.** When a merged hook config already
   holds an entry identical to a package's hook, and APM has no record of
   writing it, install leaves that entry alone, does not own it, and names it
@@ -294,7 +296,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
   a `--dry-run`, ...) with exit 1 and the `apm install <package>` to rerun;
   `apm audit` reports its findings plus that advice and exits non-zero
   (`apm audit --strip` stops without writing). The next install puts `apm.yml`
-  back first. An install that is still running never stops a reader.
+  back first. An install that is still running never stops a reader. A new
+  install record never keeps a credential: a package argument that carried one
+  is recorded and printed as `<your-package>`, so type the package you gave in
+  its place. An existing record is retired when that project's next install
+  replays it. `apm install` refuses `<your-package>` before any write.
   A shared config file the lockfile does not record (hook settings such as
   `.claude/settings.json`, the `apm-hooks.json` sidecar, an MCP config file) is
   restored only when it still holds exactly what the interrupted install wrote

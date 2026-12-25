@@ -1213,6 +1213,10 @@ def install(  # noqa: PLR0913
         )
     if root and global_:
         raise click.UsageError("--root is not valid with --global (user scope)")
+    from ..utils.credential_rendering import placeholder_refusal
+
+    if refusal := placeholder_refusal(packages):
+        raise click.UsageError(refusal)
     from ..core.install_audit import resolve_audit_override_from_cli
     from ..install.root_redirect import install_root_redirect
 

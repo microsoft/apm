@@ -174,7 +174,11 @@ def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         diagnostics=diagnostics,
         targets=ctx.targets,
         prior=ctx.existing_lockfile,
-        deployed=[value for values in ctx.package_deployed_files.values() for value in values],
+        # A member kept on disk unwritten (its folder kept for an edit) is still claimed (#7911).
+        deployed=[
+            *(value for values in ctx.package_deployed_files.values() for value in values),
+            *(getattr(ctx, "kept_deployed_values", None) or ()),
+        ],
         withheld=cleanup_withheld(ctx),
     )
     if ctx.logger:
@@ -280,9 +284,9 @@ def _run_cleanup(
                 orphan_cleanup_retained.setdefault(_orphan_key, {}).update(
                     {path: _orphan_dep.deployed_file_hashes.get(path) for path in kept_scripts}
                 )
-            orphan_only_files = [
-                path for path in decision.removed_files[_orphan_key] if path not in kept_scripts
-            ]
+            orphan_only_files = unclaimed_orphan_files(
+                decision.removed_files[_orphan_key], kept_scripts
+            )
             orphan_only_files = _keep_linked_orphan_legacy(
                 ctx,
                 user_scope,
@@ -846,6 +850,11 @@ def _linked_config_scripts(targets, script_root, deployed) -> set[str]:
         if t.name in _MERGE_HOOK_TARGETS
     )
     return {str(path) for path in deployed or () if prefixes and str(path).startswith(prefixes)}
+
+
+def unclaimed_orphan_files(removed, kept_scripts) -> list[str]:
+    """The orphan's deployed files cleanup removes: all but the scripts a kept entry runs."""
+    return [path for path in removed if path not in kept_scripts]
 
 
 def _held_scripts(project_root: Path, targets, script_root, marker, deployed, preview=False):

@@ -1867,6 +1867,9 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     LOCAL_BUNDLE_EXECUTABLES_UNAPPROVED,
     LOCAL_BUNDLE_UNINSTALL_APART,
     LOCAL_BUNDLE_UNINSTALL_BY_NAME,
+    LOCAL_BUNDLE_UNINSTALL_SLOT,
+    LOCAL_BUNDLE_UNINSTALL_SLOT_FROM,
+    LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE,
     LOCAL_BUNDLE_UPDATE,
     LOCAL_DEPENDENCY_GRAPH_CORRUPT,
     LOCAL_EDITS_EXPORT,
@@ -1895,6 +1898,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     NATIVE_PLUGIN_UPDATE_HELD,
     ORPHANED_PACKAGES,
     PACKAGE_FILE_NOT_REGULAR,
+    PERSONAL_KEPT_REPLACE,
     POLICY_FETCH_FAILURE_BLOCKED,
     REF_MISMATCH_INSTALL,
     REF_MISMATCH_UPDATE,
@@ -1935,6 +1939,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     WITHHELD_HOOK_FILE_UNRECORDED,
     WITHHELD_HOOK_PATHS_UNCHECKED,
     claude_native_switch_loose_hooks,
+    personal_kept_notice,
 )
 
 # Drift finding kind -> the remediation that clears it. A plain 'apm install'

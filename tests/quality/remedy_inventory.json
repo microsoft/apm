@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 867,
+  "unmapped_ceiling": 864,
   "ceiling_history": [
     {
       "from": 848,
@@ -2319,14 +2319,30 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_finish_records | apm uninstall",
-      "command": "apm uninstall",
-      "placeholders": []
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_replaced_slot | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-slot",
+        "local-bundle-uninstall-slot-from",
+        "local-bundle-uninstall-slot-move"
+      ],
+      "step": "J11:19",
+      "outcome": "over a record with no source, the printed apm uninstall nb-inst removes the installed bundle's hooks: .github/hooks/nb-inst-hooks.json is gone"
     },
     {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_finish_records | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_two_readings | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-slot-move"
+      ],
+      "step": "J11:24",
+      "outcome": "once ./nb-inst is moved aside, the printed apm uninstall nb-inst removes slot nb-inst's hooks: .github/hooks/nb-inst-hooks.json is gone and the bundle installed as 'other' keeps its hooks"
     },
     {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_unproven_bundle_hooks | apm uninstall {packages}",
@@ -3257,6 +3273,19 @@
       ]
     },
     {
+      "id": "src/apm_cli/core/remediation_install_policy.py::personal_kept_notice | apm install --target {harness}{flags}",
+      "command": "apm install --target {harness}{flags}",
+      "placeholders": [
+        "{flags}",
+        "{harness}"
+      ],
+      "catalog": [
+        "personal-kept-replace"
+      ],
+      "step": "E08:18",
+      "outcome": ".claude/skills/live/SKILL.md holds the package's live skill"
+    },
+    {
       "id": "src/apm_cli/core/scope.py::<module> | apm lock -g",
       "command": "apm lock -g",
       "placeholders": []
@@ -3810,13 +3839,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/frozen_retirement.py::vcs_metadata_remedy | apm install --root {root} --no-frozen",
-      "command": "apm install --root {root} --no-frozen",
-      "placeholders": [
-        "{root}"
-      ]
-    },
-    {
       "id": "src/apm_cli/install/frozen_selection.py::_changed_selections | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4084,6 +4106,14 @@
       "placeholders": [],
       "catalog": [
         "drift-resync"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/local_edits.py::frozen_local_content_tip | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-local-content-changed"
       ]
     },
     {
@@ -4594,11 +4624,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {...}",
-      "command": "apm install {scope}--verbose {...}",
+      "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {word}",
+      "command": "apm install {scope}--verbose {word}",
       "placeholders": [
-        "{...}",
-        "{scope}"
+        "{scope}",
+        "{word}"
       ],
       "step": "E04:4",
       "outcome": "diagnostic: names the credential source and the git ls-remote host tried; O8b asserts no durable root changes"
@@ -4680,14 +4710,6 @@
       "placeholders": [],
       "catalog": [
         "frozen-target-dropped"
-      ]
-    },
-    {
-      "id": "src/apm_cli/install/service.py::InstallService._verify_frozen_local_content | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-local-content-changed"
       ]
     },
     {
