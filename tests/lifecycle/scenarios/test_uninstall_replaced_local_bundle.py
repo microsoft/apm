@@ -733,6 +733,40 @@ def test_a_kept_source_that_cannot_be_dropped_stops_the_uninstall_and_the_retry_
         _assert_lock_matches_disk(world)
 
 
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_the_last_kept_source_under_edited_ignore_rules_stops_the_uninstall(
+    lifecycle_world, scope
+):
+    """The one keyless bundle's uninstall would empty the kept-source record while its
+    folder's ignore file holds rules APM did not write. It refuses as with two bundles:
+    exit 1, nothing changed, and once the rules are APM's again the same command
+    removes the hooks and the record (#7277 review)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    _consumer(world, "keyless", a, scope=scope)
+    typed_a = _typed(world, a, scope)
+    root = world.home if scope == "user" else world.project
+    installed, said = _run(world, "install", typed_a, scope=scope)
+    assert installed.returncode == 0, said
+    assert set(_kept(root)) == {_SLOT}
+    ignore = root / ".apm-local" / ".gitignore"
+    ignore.write_text("*\n!notes.txt\n", encoding="utf-8")
+    before = _state(world)
+
+    failed, said = _run(world, "uninstall", typed_a, scope=scope)
+
+    shown = f"~/{_SOURCES.as_posix()}" if scope == "user" else _SOURCES.as_posix()
+    assert failed.returncode == 1, said
+    assert f"Local bundle hooks were not removed: {shown} could not be updated" in said, said
+    assert _REMOVED not in said, said
+    assert _state(world) == before, said
+    ignore.write_text("*\n", encoding="utf-8")
+    retried, retried_said = _run(world, "uninstall", typed_a, scope=scope)
+    assert retried.returncode == 0 and _REMOVED in retried_said, retried_said
+    assert not _slot_files(root, _SLOT), retried_said
+    assert not (root / _SOURCES).exists(), retried_said
+
+
 def test_a_keyless_bundle_with_no_hooks_keeps_its_source_and_is_refused(lifecycle_world):
     """A keyless bundle that ships an MCP server and no hooks keeps its source, yet
     has no hooks to remove: by name and by path the uninstall exits 1 and changes
