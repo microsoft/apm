@@ -51,7 +51,7 @@ def without_flags_remedy(bad: list[str]) -> str:
     options = {
         name: param
         for param in ctx.command.params
-        if isinstance(param, click.Option)
+        if isinstance(param, click.Option) and any(flag in param.opts for flag in bad)
         for name in (*param.opts, *param.secondary_opts)
     }
     kept: list[str] = []
