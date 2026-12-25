@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import os
 import re
+import select
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -43,6 +45,8 @@ _REMEDY = re.compile(
     r"to install the bundle without (?P<flags>.+)\."
 )
 _SKILL = "---\nname: demo\ndescription: demo skill\n---\nbody\n"
+# How long the pseudo-terminal cell waits for the refusal before it fails.
+_TERMINAL_DEADLINE_SECONDS = 180.0
 # An elapsed line ("Installed in 0.4s", "Install failed after 0.3s"): a refusal owes none.
 _ELAPSED = re.compile(r"Installed in|\b(?:in|after) \d+(?:\.\d+)?s\b")
 
@@ -209,17 +213,21 @@ def test_a_narrow_terminal_never_wraps_the_printed_command(
     kept = ["--target", "claude", str(bundle)]
     leader, follower = pty.openpty()
     env = {**world.env, "COLUMNS": "60", "LINES": "40", "TERM": "xterm"}
-    with subprocess.Popen(
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + _TERMINAL_DEADLINE_SECONDS
+    process = subprocess.Popen(
         [str(apm_binary_path), "install", *kept, "--update"],
         cwd=world.project,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=follower,
         stderr=follower,
-    ) as process:
+    )
+    try:
         os.close(follower)
-        chunks = []
-        while True:
+        while (left := deadline - time.monotonic()) > 0:
+            if not select.select([leader], [], [], left)[0]:
+                continue
             try:
                 chunk = os.read(leader, 65536)
             except OSError:  # EIO: the child closed the terminal
@@ -227,8 +235,14 @@ def test_a_narrow_terminal_never_wraps_the_printed_command(
             if not chunk:
                 break
             chunks.append(chunk)
-        returncode = process.wait(timeout=180)
-    os.close(leader)
+        else:
+            pytest.fail(f"apm still running after the deadline; it printed {b''.join(chunks)!r}")
+        returncode = process.wait(timeout=max(deadline - time.monotonic(), 1.0))
+    finally:
+        if process.poll() is None:  # a hung child is killed and reaped, never leaked
+            process.kill()
+            process.wait()
+        os.close(leader)
     text = b"".join(chunks).decode("ascii")
     plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).replace("\r\n", "\n")
     refused = CommandResult(
