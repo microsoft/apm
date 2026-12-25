@@ -344,15 +344,17 @@ entry, delete the server under `mcp_servers` (Hermes) or `mcpServers` (Windsurf)
 in that file; your own entries are not touched.
 
 When another bundle installed under the same name has replaced it, the old
-bundle's path is refused (exit 1, nothing changed): the message names the bundle
-now installed, "installed from" the path given to its install, and the command
-to uninstall that bundle instead. The command uses that path while it still
-leads to that bundle from where you run it; otherwise it uses the bundle's full
-recorded path; if that is gone too, it is `apm uninstall <name>`, and the
-message says which source that name removes. A record from APM 1.0.1 has only
-the resolved path, which the message shows. A record from APM 1.0.0 has no path,
-so the message names the installed bundle and `apm uninstall <name>`; any later
-install records the path.
+bundle's path is refused (exit 1, nothing changed). The message names the bundle
+now installed and, when its install recorded one, the path it was "installed
+from" (APM 1.0.1 recorded only the resolved path; APM 1.0.0 recorded none, and
+any later install records it). It then gives the step that uninstalls that
+bundle by its installed name, naming the source that step removes when one is
+recorded:
+`apm uninstall <name>`, or `apm uninstall -g <name>` at user scope. A name that
+starts with `-` follows `--`, as in `apm uninstall -- -g`. If a bundle folder
+`./<name>` is in the way, the step says to rename or move it first, because
+uninstall reads it as a path. If the name cannot select that bundle from where
+you run it, the message says so and prints no step.
 
 ### Supply-chain guard
 
