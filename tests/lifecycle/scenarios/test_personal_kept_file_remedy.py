@@ -191,17 +191,20 @@ def test_a_changed_file_of_a_skill_is_replaced_by_moving_its_folder_as_printed(
     assert _deployed(bob) == _V1, args
 
 
+@pytest.mark.parametrize("root", ["out", "out dir"], ids=["root", "root-with-a-space"])
 def test_under_root_the_printed_way_out_replaces_the_file_in_the_deploy_folder(
-    tmp_path: Path, lifecycle_world
+    tmp_path: Path, lifecycle_world, root: str
 ) -> None:
-    """Copilot on #7755: with --root DIR the command keeps --root, so it deploys into DIR."""
+    """Copilot on #7755: with --root DIR the command keeps --root, so it deploys into DIR.
+    O13a review: it names the redirect's bound root word, which survives the shell even
+    when DIR holds a space, so the way out runs as printed."""
     world = TeamWorld(tmp_path, base=lifecycle_world)
     _team(world)
     bob = world.dev("bob")
     own = "my own review notes\n"
-    bob.write(f"out/{_DEPLOYED}", own)
+    bob.write(f"{root}/{_DEPLOYED}", own)
 
-    result = bob.apm("install", "--root", "out", *_TARGET)
+    result = bob.apm("install", "--root", root, *_TARGET)
 
     args = _args(result)
     assert result.returncode == 0, args
@@ -210,14 +213,51 @@ def test_under_root_the_printed_way_out_replaces_the_file_in_the_deploy_folder(
     printed = _PRINTED.search(notices[0])
     assert printed is not None and "--root" in printed.group("command"), (notices, args)
     folder = Path(_ASIDE.search(notices[0]).group(1))
-    assert folder == (bob.project / "out" / _FOLDER).resolve(), (notices, args)
+    assert folder == (bob.project / root / _FOLDER).resolve(), (notices, args)
     shutil.move(str(folder), str(tmp_path / "aside"))
     followed = bob.apm(*shlex.split(printed.group("command"))[1:])
 
     args = _args(followed)
     assert followed.returncode == 0 and not _notices(followed), args
-    assert (bob.project / "out" / _DEPLOYED).read_text(encoding="utf-8") == _V1, args
+    assert (bob.project / root / _DEPLOYED).read_text(encoding="utf-8") == _V1, args
     assert not (bob.project / _DEPLOYED).exists(), ("deployed outside --root", args)
+    assert (tmp_path / "aside" / "SKILL.md").read_text(encoding="utf-8") == own, args
+
+
+def test_under_a_non_ascii_root_on_a_cp1252_console_the_way_out_names_its_placeholder(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """O13a review: a root no shell word can carry is printed as <deploy-root> with its
+    substitution step, on a cp1252 console without a crash; the step, done as printed,
+    deploys into that root."""
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _team(world)
+    bob = world.dev("bob")
+    bob.env["PYTHONIOENCODING"] = "cp1252"
+    root = "caf\u00e9"
+    own = "my own review notes\n"
+    bob.write(f"{root}/{_DEPLOYED}", own)
+
+    result = bob.apm("install", "--root", root, *_TARGET)
+
+    args = _args(result)
+    assert result.returncode == 0 and "Traceback" not in result.stderr, args
+    notices = _notices(result)
+    assert len(notices) == 1, (notices, args)
+    printed = _PRINTED.search(notices[0])
+    assert printed is not None, (notices, args)
+    assert printed.group("command") == "apm install --target opencode --root <deploy-root>", args
+    assert "Replace <deploy-root> with the path of" in notices[0], (notices, args)
+    assert notices[0].isascii(), notices
+    # The step as printed: fill in the root, move the skill folder aside, run the command.
+    deploy = (bob.project / root).resolve()
+    command = printed.group("command").replace("<deploy-root>", shlex.quote(str(deploy)))
+    shutil.move(str(deploy / _FOLDER), str(tmp_path / "aside"))
+    followed = bob.apm(*shlex.split(command)[1:])
+
+    args = _args(followed)
+    assert followed.returncode == 0 and not _notices(followed), args
+    assert (deploy / _DEPLOYED).read_text(encoding="utf-8") == _V1, args
     assert (tmp_path / "aside" / "SKILL.md").read_text(encoding="utf-8") == own, args
 
 

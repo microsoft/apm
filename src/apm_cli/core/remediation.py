@@ -107,6 +107,12 @@ def bound_remedy_root(root_word: str, before: str | None = None) -> Iterator[Non
         _COMMAND_ROOT.pop()
 
 
+def bound_root_word() -> str | None:
+    """The ``--root`` word the running redirect bound (a shell-safe word, or a placeholder
+    whose substitution step the remedy prints first), or ``None`` outside one (#7721)."""
+    return _COMMAND_ROOT[-1][0] if _COMMAND_ROOT else None
+
+
 def _names_scope(command: str) -> bool:
     """Whether *command* already names ``-g``, ``--global`` or ``--root``."""
     try:

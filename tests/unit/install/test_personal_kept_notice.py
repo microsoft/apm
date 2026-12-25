@@ -78,8 +78,26 @@ def test_under_root_the_way_out_names_the_deploy_folder_and_its_command(
     (notice,) = logger.warnings
     root = deploy.resolve().as_posix()
     assert f"Move {root}/.agents/skills/s0/ aside" in notice, notice
-    # Quoted for this platform's shell: single quotes on POSIX, double on Windows.
-    assert f"apm install --target opencode --root {shell_words([root])}" in notice, notice
+    # The redirect's bound word, quoted for this platform's shell (#7721).
+    word = shell_words([str(deploy.resolve())])
+    assert f"apm install --target opencode --root {word}" in notice, notice
+
+
+def test_under_a_root_no_shell_word_can_carry_the_way_out_names_the_placeholder_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O13a review: a root whose name is not printable ASCII is printed as the redirect's
+    <deploy-root> placeholder with its substitution step, never as a mangled path."""
+    deploy = tmp_path / "caf\u00e9"
+    monkeypatch.chdir(tmp_path)
+    logger = _Logger()
+
+    with install_root_redirect(deploy):
+        name_conflict_withholds(logger, {"opencode": _entries(1)}, {})
+
+    (notice,) = logger.warnings
+    assert "apm install --target opencode --root <deploy-root>" in notice, notice
+    assert "Replace <deploy-root> with the path of" in notice, notice
 
 
 def test_many_kept_files_are_counted_and_listed_once_in_full_only_under_verbose() -> None:

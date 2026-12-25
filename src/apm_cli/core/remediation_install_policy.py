@@ -863,8 +863,8 @@ def personal_kept_notice(
     """
     from pathlib import Path
 
+    from apm_cli.core.remediation import bound_root_word
     from apm_cli.core.scope import get_source_root_override
-    from apm_cli.install.manifest_journal import shell_words
 
     root = Path.cwd() if get_source_root_override() is not None else None
     files = sorted({path for path, _ in entries})
@@ -872,7 +872,8 @@ def personal_kept_notice(
     if root is not None:
         aside = [(root / a).as_posix() + ("/" if a.endswith("/") else "") for a in aside]
     flags = " --legacy-skill-paths" if legacy else ""
-    flags += f" --root {shell_words([root.as_posix()])}" if root is not None else ""
+    # The redirect's bound word: one that survives the shell, or a placeholder and its step.
+    flags += f" --root {bound_root_word()}" if root is not None and bound_root_word() else ""
     way = PERSONAL_KEPT_REPLACE.bind(
         harness=harness,
         them="it" if len(aside) == 1 else "them",
