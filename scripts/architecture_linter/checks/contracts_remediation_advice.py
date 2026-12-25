@@ -9,7 +9,8 @@ implicit concatenation is one literal; an f-string is flattened with ``{}``
 for each placeholder) and skips docstrings, bare-expression strings,
 ``help=``/``short_help=``/``epilog=`` values and pure navigation hints
 ("run 'apm deps list' to see ..."). Catalog prose that names no ``apm`` command
-(``OWNED_PROSE``) is matched by a needle: it appears in no scanned file. A shrink-only, per-file baseline in
+(``OWNED_PROSE``) is matched by a needle in the same literals, case and
+whitespace folded: it appears in no scanned file. A shrink-only, per-file baseline in
 ``.apm/architecture/remediation-advice-baseline.json`` holds the sites not yet
 migrated: a file over its count fails, and a file under its count fails until
 the baseline is lowered.
@@ -146,6 +147,20 @@ def advice_lines(
     return lines
 
 
+def owned_prose_lines(
+    nodes: Iterable[ast.AST], parent_of: Callable[[ast.AST], ast.AST | None]
+) -> list[tuple[int, str]]:
+    """Return ``(line, needle)`` for every literal among *nodes* that spells catalog prose."""
+    found: list[tuple[int, str]] = []
+    for node in nodes:
+        text = literal_text(node)
+        if text is None or isinstance(parent_of(node), ast.JoinedStr | ast.Expr):
+            continue
+        folded = " ".join(text.lower().split())
+        found.extend((node.lineno, needle) for needle in OWNED_PROSE if needle in folded)
+    return found
+
+
 def _scanned(path: str) -> bool:
     return path.startswith(_SRC) and path.endswith(".py") and path not in _OWNER_PARTS
 
@@ -177,6 +192,7 @@ def _check_advice(provider: FactsProvider) -> Iterable[Violation]:
             continue
         index = facts.tree_index
         lines = [] if index is None else advice_lines(index.nodes, index.parent)
+        prose = [] if index is None else owned_prose_lines(index.nodes, index.parent)
         findings.extend(
             violation(
                 ADVICE_RULE_ID,
@@ -184,9 +200,7 @@ def _check_advice(provider: FactsProvider) -> Iterable[Violation]:
                 f"catalog-owned remediation prose {needle!r}: use the core/remediation.py entry",
                 line=number,
             )
-            for number, text in enumerate(facts.lines, start=1)
-            for needle in OWNED_PROSE
-            if needle in text.lower()
+            for number, needle in prose
         )
         allowed = baseline.get(path, 0)
         seen.add(path)

@@ -7603,6 +7603,19 @@ REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         new="Move the edited bundle files aside, then rerun the install command.",
         intent="The bundle restore step is spelled outside the catalog owner (#7522).",
     ),
+    MutationCase(
+        guard_id="contracts-tooling-remediation-advice",
+        rule_id="contracts-tooling-remediation-advice",
+        path="src/apm_cli/install/drift_render.py",
+        old="lines.append(f\"  {STATUS_SYMBOLS['info']} {edited_bundle_sentence()}\")",
+        new=(
+            "lines.append(\n"
+            '                    "  Move the edited bundle "\n'
+            '                    "files aside, then rerun the install command."\n'
+            "                )"
+        ),
+        intent="The bundle restore step is split across implicitly joined literals (#7522).",
+    ),
 )
 
 _EDGE_MUTATIONS = (
