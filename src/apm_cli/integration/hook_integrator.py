@@ -18,7 +18,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -44,7 +44,11 @@ from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
-from apm_cli.integration.copilot_hook_paths import copilot_hook_target, kept_unmanaged_hook_file
+from apm_cli.integration.copilot_hook_paths import (
+    copilot_hook_target,
+    kept_unmanaged_hook_file,
+    plan_copilot_hooks,
+)
 from apm_cli.integration.hook_bundle import (
     copy_deployed_hook_bundle,
     decide_relocated_hook_folders,
@@ -66,10 +70,16 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as _warn_empty
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_config_io import read_per_file_hook
+from apm_cli.integration.hook_config_ownership import read_merge_record
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_event_casing import _emit_hook_event_diagnostics
 from apm_cli.integration.hook_file_routing import hook_package_label
-from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
+from apm_cli.integration.hook_merge_keeps import (
+    merge_edited_keeps,
+    name_merge_kept_entries,
+    owned_contents,
+    without_yielded,
+)
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -97,7 +107,6 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     read_cleanup_hook_configs,
-    read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -566,6 +575,11 @@ class HookIntegrator(BaseIntegrator):
         path = f"${{{project_dir}}}/{target_rel}"
         return path if path_quote else f'"{path}"'
 
+    def _warn_unless_planning(self, warn: Callable[..., None], *args: str) -> None:
+        """Call *warn* unless this render only plans: the writer renders again and warns."""
+        if self._overwrite_plan is None:
+            warn(*args)
+
     def _rewrite_command_for_target(
         self,
         command: str,
@@ -619,10 +633,11 @@ class HookIntegrator(BaseIntegrator):
                 # project-scope (deploy_root is None) leave the variable in
                 # place -- rewriting to an absolute path would re-introduce
                 # the #1394 portability regression in committed configs.
-                _rich_warning(
+                self._warn_unless_planning(
+                    _rich_warning,
                     "Hook script not found for package "
                     f"'{printable_ascii_text(package_name)}': "
-                    f"{printable_ascii_text(str(source_file))}"
+                    f"{printable_ascii_text(str(source_file))}",
                 )
                 if deploy_root is not None:
                     edits.append((match.start(), match.end(), str(source_file)))
@@ -634,13 +649,16 @@ class HookIntegrator(BaseIntegrator):
                 continue
             package_label = printable_ascii_text(package_name)
             if residual in traversal_plugin_root_refs:
-                _rich_warning(
+                self._warn_unless_planning(
+                    _rich_warning,
                     f"Hook path escapes package '{package_label}': "
                     f"{printable_ascii_text(residual)}. "
-                    f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}"
+                    f"{HOOK_PATH_ESCAPES_PACKAGE.sentence()}",
                 )
                 continue
-            warn_unresolved_plugin_root(new_command, residual, package_label)
+            self._warn_unless_planning(
+                warn_unresolved_plugin_root, new_command, residual, package_label
+            )
 
         plugin_root_edits, edits = edits, []
         for match in iter_relative_script_paths(new_command, plugin_root_edits):
@@ -659,10 +677,11 @@ class HookIntegrator(BaseIntegrator):
             else:
                 # File absent: always warn (see ${PLUGIN_ROOT} branch above
                 # for the project-scope vs user-scope rationale).
-                _rich_warning(
+                self._warn_unless_planning(
+                    _rich_warning,
                     "Hook script not found for package "
                     f"'{printable_ascii_text(package_name)}': "
-                    f"{printable_ascii_text(str(source_file))}"
+                    f"{printable_ascii_text(str(source_file))}",
                 )
                 if deploy_root is not None:
                     edits.append((*match.span(1), str(source_file)))
@@ -1273,8 +1292,8 @@ class HookIntegrator(BaseIntegrator):
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
-        if config.schema_strict and sidecar_path.exists():
-            sidecar_data = read_merge_sidecar(sidecar_path)
+        if config.schema_strict and os.path.lexists(sidecar_path):  # a dead link too
+            sidecar_data = read_merge_record(sidecar_path, project_root, user_scope=user_scope)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:
@@ -1288,6 +1307,7 @@ class HookIntegrator(BaseIntegrator):
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
         owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
+        proven = owned_contents(json_config[container], owned_markers)  # #7843
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
@@ -1481,10 +1501,12 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
-        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+        yielded = name_merge_kept_entries(  # adopt an exact twin or give way to it (#5642, #7843)
             json_config[container], source_marker, owned_markers, package_name, config,
-            target, project_root, managed_files, target_paths, user_scope, diagnostics,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics, proven,
         )  # fmt: skip
+        pending_display = without_yielded(pending_display, yielded)
+        hooks_integrated = len(pending_display)
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
         if empty_hook_write_suppressed(hooks_integrated, owned_before, sidecar_data, owned_markers):
@@ -1659,6 +1681,19 @@ class HookIntegrator(BaseIntegrator):
         if retired_hook_target(target.name):  # The harness never read the file (#6694).
             return HookIntegrationResult(0, 0, 0, [])
         if target.name == "copilot":
+            if self._overwrite_plan is not None:
+                plan_copilot_hooks(
+                    self,
+                    package_info,
+                    project_root,
+                    target,
+                    force=force,
+                    managed_files=managed_files,
+                    diagnostics=diagnostics,
+                    user_scope=user_scope,
+                    source_plan=source_plan,
+                )
+                return HookIntegrationResult(0, 0, 0, [])
             return self.integrate_package_hooks(
                 package_info,
                 project_root,

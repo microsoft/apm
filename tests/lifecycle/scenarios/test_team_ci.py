@@ -156,6 +156,7 @@ def _failed_checks(result) -> list[str]:
     return [c["name"] for c in json.loads(result.stdout)["checks"] if not c["passed"]]
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 def test_a_forged_receipt_never_hides_a_stray_file(tmp_path: Path) -> None:
     """A receipt whose root identity is not this worktree's is ignored: the stray still fails."""
     world = TeamWorld(tmp_path)

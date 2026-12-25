@@ -184,8 +184,8 @@ def test_a_legacy_duplicate_record_proves_one_entry(
 
 
 def test_a_twin_no_record_covers_is_kept_and_named(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Partial record: the sidecar proves some of p's entries, so nothing is adopted;
-    a twin of a fresh entry that no record covers is kept and named once (R163, R133)."""
+    """Partial record: the sidecar proves some of p's entries, so nothing is adopted; an
+    entry identical to p's that no record covers is kept, named and not repeated (R163, #7843)."""
     cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
     stop = {"hooks": [{"type": "command", "command": "bash ./scripts/p.sh stop"}]}
     hooks = json.loads((cell.package / ".apm" / "hooks" / "p.json").read_text(encoding="utf-8"))
@@ -198,21 +198,23 @@ def test_a_twin_no_record_covers_is_kept_and_named(tmp_path: Path, apm_binary_pa
     sidecar.pop("Stop")  # the record of p's PreToolUse entry stays, Stop's is gone
     cell.sidecar.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
 
+    before = cell.config.read_bytes()
+
     result = cell.apm("install")
 
     text = _text(result)
     assert result.returncode == 0, text
-    assert text.count(f"[!] Kept the hook entries in {cell.shown}: ") == 1, text
-    assert "apm-hooks.json has no record of it" in text, text
-    after = _entries(cell)
-    assert after.count(("Stop", stop_entry[0])) == 2, after  # kept beside the fresh one
-    assert len([j for e, j in after if e == "PreToolUse"]) == 1, after  # proven, once
-    settled = cell.config.read_bytes()
+    assert text.count("[i] Kept a Stop/* hook entry in ") == 1, text
+    assert "it is identical to p's hook" in text, text
+    assert "[!] Kept " not in text, text
+    assert cell.config.read_bytes() == before  # no second copy beside it
+    assert "Stop" not in json.loads(cell.sidecar.read_text(encoding="utf-8"))  # not claimed
 
-    rerun = cell.apm("install")  # the record now covers the twin's content: the user's copy
+    rerun = cell.apm("install")
 
-    assert rerun.returncode == 0 and "Kept " not in _text(rerun), _text(rerun)
-    assert cell.config.read_bytes() == settled
+    assert rerun.returncode == 0, _text(rerun)
+    assert _text(rerun).count("[i] Kept a Stop/* hook entry in ") == 1, _text(rerun)
+    assert cell.config.read_bytes() == before
 
 
 _OTHER = [

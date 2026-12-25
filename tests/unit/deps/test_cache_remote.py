@@ -128,3 +128,43 @@ def test_the_bare_cache_reader_keys_the_remote_the_ssh_writer_filled() -> None:
     assert ":8443" not in written
     assert CacheRemotes(cli_pref=ProtocolPreference.SSH)(dep) == written
     assert L2BareRevParse(None, cli_pref=ProtocolPreference.SSH)._cache_remote(dep) == written
+
+
+@pytest.mark.parametrize(
+    ("declared", "contact"),
+    [
+        ("gitlab.com/acme/tools", "git@gitlab.com:acme/tools.git"),
+        ("gitea.example.org/acme/tools", "git@gitea.example.org:acme/tools.git"),
+        ("ado.corp.example.com/org/proj/_git/tools", "git@ado.corp.example.com:org/proj/tools.git"),
+    ],
+    ids=["gitlab", "generic", "ado-server"],
+)
+def test_ssh_contacts_the_ssh_url_and_keeps_the_key(declared: str, contact: str) -> None:
+    """#7754: under --ssh these shorthands key their canonical HTTPS URL and contact SSH."""
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep = DependencyReference.parse(declared)
+    assert cache_contact(dep, cli_pref=ProtocolPreference.SSH) == contact
+    assert cache_remote(dep, cli_pref=ProtocolPreference.SSH) == dep.to_github_url()
+    # Without --ssh the contact is the key, as on main.
+    assert cache_contact(dep) == cache_remote(dep) == dep.to_github_url()
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "github.com/acme/tools",  # GitHub shorthands keep their transport (out of scope)
+        "dev.azure.com/o/p/_git/r",  # Azure DevOps Services already keys SSH (#7307)
+        "git.example.com:8443/team/repo",  # --ssh moves this port: the key is SSH already
+        "ssh://git@gitlab.com/acme/tools.git",  # an explicit scheme wins
+        "https://gitlab.com/acme/tools.git",
+    ],
+)
+def test_every_other_dependency_contacts_its_key(declared: str) -> None:
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep = DependencyReference.parse(declared)
+    pref = ProtocolPreference.SSH
+    assert cache_contact(dep, cli_pref=pref) == cache_remote(dep, cli_pref=pref)

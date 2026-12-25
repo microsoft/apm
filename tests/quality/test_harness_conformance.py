@@ -12,17 +12,21 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from apm_cli.core.target_catalog import TARGET_CAPABILITIES
-from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.factory import ClientFactory
+from apm_cli.integration.targets import KNOWN_TARGETS, TargetProfile
 from tests.lifecycle import harness_contract as contract
 from tests.lifecycle import harness_ratchet as ratchet
+from tests.lifecycle.generator import factors
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-COMPAT-harness-conformance")]
 
@@ -31,6 +35,8 @@ RATCHET_TEST_SCOPE = "repository"
 pytest_plugins = ["pytester"]
 
 _ROOT = Path(__file__).resolve().parents[2]
+_EXEMPTIONS = Path(__file__).with_name("lifecycle_scenario_exemptions.json")
+_SCENARIOS = _ROOT / "tests/lifecycle/scenarios"
 _CONTRACT_MODULES = (
     "tests/lifecycle/harness_contract.py",
     "tests/lifecycle/harness_ratchet.py",
@@ -197,6 +203,85 @@ def test_a_target_added_without_cells_fails_the_ratchet() -> None:
     problems = ratchet.cell_problems(ratchet.load_ratchet(), contract.harness_obligations(registry))
     assert problems
     assert all(f"|{clone_name}|" in line for line in problems), problems
+
+
+def _check_domains(registry: Mapping[str, TargetProfile]) -> None:
+    hooks = {name for name, profile in registry.items() if "hooks" in profile.primitives}
+    staged = {
+        name for name, profile in registry.items() if "instructions" not in profile.primitives
+    }
+    actual_hooks = set(factors.AXES_FACTORS["TGT"])
+    actual_staged = set(factors.compile_staged_targets())
+    assert actual_hooks == hooks, f"Hook domain mismatch: {sorted(actual_hooks ^ hooks)}"
+    assert actual_staged == staged, f"Compile staging mismatch: {sorted(actual_staged ^ staged)}"
+
+
+def test_generator_domains_match_target_profiles() -> None:
+    _check_domains(KNOWN_TARGETS)
+
+
+def test_missing_hook_target_is_detected() -> None:
+    profile = next(p for p in KNOWN_TARGETS.values() if "hooks" in p.primitives)
+    with pytest.raises(AssertionError, match="synthetic-target"):
+        _check_domains({**KNOWN_TARGETS, "synthetic-target": profile})
+
+
+def test_harness_inventory_covers_each_target() -> None:
+    inventory = ratchet.load_ratchet()
+    cells = inventory.required.keys() | inventory.known_failing.keys() | inventory.baseline.keys()
+    # Project scope partitions the registry into targets with and without an MCP adapter.
+    supported = {
+        name
+        for name, profile in KNOWN_TARGETS.items()
+        if ClientFactory.adapter_class(profile.capability.name) is not None
+    }
+    for promise, expected in (
+        ("HC-MCP-01", supported),
+        ("HC-MCP-02", KNOWN_TARGETS.keys() - supported),
+    ):
+        assert {
+            key.split("|")[1]
+            for key in cells
+            if key.startswith(promise + "|") and key.endswith("|project")
+        } == expected
+
+
+def test_dedicated_scenarios_or_reasoned_exemptions() -> None:
+    exemptions = json.loads(_EXEMPTIONS.read_text(encoding="utf-8"))
+    assert all(isinstance(reason, str) and reason.strip() for reason in exemptions.values())
+    missing = set()
+    for name in KNOWN_TARGETS:
+        path = _SCENARIOS / f"test_{name.replace('-', '_')}_target.py"
+        if not path.exists():
+            missing.add(name)
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        doc = ast.get_docstring(tree) or ""
+        assert "PROMISE:" in doc and "CELL:" in doc, path
+        assert any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith("test_")
+            and any(arg.arg == "lifecycle_world" for arg in node.args.args)
+            for node in tree.body
+        ), path
+    assert missing == set(exemptions)
+
+
+def test_scenario_exemptions_only_shrink() -> None:
+    base = ratchet.resolve_base_commit()
+    if base is None:
+        pytest.skip("outside CI and origin/main is not available")
+    rel = _EXEMPTIONS.relative_to(_ROOT).as_posix()
+    if not subprocess.check_output(["git", "ls-tree", base, "--", rel], cwd=_ROOT):
+        # The introducing PR may exempt only targets already present on its base.
+        inventory = ratchet.ratchet_at(base)
+        assert inventory is not None
+        allowed = {key.split("|")[1] for key in inventory.required}
+    else:
+        allowed = set(
+            json.loads(subprocess.check_output(["git", "show", f"{base}:{rel}"], cwd=_ROOT))
+        )
+    assert not set(json.loads(_EXEMPTIONS.read_text(encoding="utf-8"))) - allowed
 
 
 def test_every_required_witness_exists() -> None:
