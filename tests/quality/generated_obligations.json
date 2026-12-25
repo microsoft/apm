@@ -321,6 +321,7 @@
     "G|audit-ci|revoke-approval|lsp": "tests/lifecycle/security/test_gate_removal.py::test_gate_change_removes_on_the_next_mutating_command[G|audit-ci|revoke-approval|lsp]",
     "G|audit-ci|revoke-approval|mcp": "tests/lifecycle/security/test_gate_removal.py::test_gate_change_removes_on_the_next_mutating_command[G|audit-ci|revoke-approval|mcp]",
     "G|audit-ci|revoke-approval|native": "tests/lifecycle/security/test_gate_removal.py::test_gate_change_removes_on_the_next_mutating_command[G|audit-ci|revoke-approval|native]",
+    "G|bundle-frozen|local-deny|hook": "tests/lifecycle/security/test_gate_removal.py::test_gate_change_removes_on_the_next_mutating_command[G|bundle-frozen|local-deny|hook]",
     "G|bundle-install|definition-changed|hook": "tests/lifecycle/security/test_gate_removal.py::test_gate_change_removes_on_the_next_mutating_command[G|bundle-install|definition-changed|hook]",
     "G|bundle-install|definition-changed|mcp": "tests/lifecycle/security/test_gate_removal.py::test_gate_change_removes_on_the_next_mutating_command[G|bundle-install|definition-changed|mcp]",
     "G|bundle-install|local-deny|bin": "tests/lifecycle/security/test_gate_removal.py::test_gate_change_removes_on_the_next_mutating_command[G|bundle-install|local-deny|bin]",

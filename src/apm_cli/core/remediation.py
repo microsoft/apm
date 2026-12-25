@@ -83,6 +83,11 @@ def _render_user_scope() -> bool:
     return bool(_COMMAND_USER_SCOPE) and _COMMAND_USER_SCOPE[-1]
 
 
+def bound_user_scope() -> bool:
+    """Whether the running command is bound to user scope (``-g``)."""
+    return _render_user_scope()
+
+
 @contextmanager
 def bound_remedy_root(root_word: str, before: str | None = None) -> Iterator[None]:
     """Print every install or compile remedy with ``--root <root_word>`` in this block.
@@ -179,11 +184,6 @@ def _command_form(command: str, *, user_scope: bool) -> str:
     if user_scope:
         command = _user_scope_command(command)
     return _converging_command(_root_command(command))
-
-
-def bound_user_scope() -> bool:
-    """Whether the running command is bound to user scope (``-g``)."""
-    return _render_user_scope()
 
 
 def _quoted_forms(text: str | None, form: Callable[[str], str]) -> str | None:
@@ -1787,6 +1787,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     BIN_EXECUTABLES_NOT_RETRUSTED,
     BIN_EXECUTABLES_UNAPPROVED,
     BIN_EXECUTABLES_UNTRUSTED,
+    BUNDLE_EDITS_RESTORE,
     BUNDLE_HOOK_CONFIG_RESTORE,
     BUNDLE_HOOKS_APPROVED,
     BUNDLE_HOOKS_RETIRED,
@@ -1897,7 +1898,6 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     REPLAY_CACHE_STALE,
     REPOSITORY_NOT_FOUND,
     REQUIRED_PACKAGE_UNLOCKED,
-    RESTORE_BUNDLE_EDITED,
     RESTORE_EDITED,
     RESYNC_AFTER_UNMANAGED_CONFLICT,
     RESYNC_DEPLOYED,
