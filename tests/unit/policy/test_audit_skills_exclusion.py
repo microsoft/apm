@@ -37,30 +37,35 @@ def test_an_unknown_name_is_refused_by_the_shared_resolver(tmp_path: Path) -> No
 
 
 def test_an_exclusion_stays_unverified_while_a_declaring_manifest_is_unreadable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """An unread parent could declare a positive list or another exclusion (PR #7045)."""
-    from apm_cli.deps import reachability
     from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.reference import DependencyReference
-    from apm_cli.models.dependency.subsets import EdgeSelection, merge_edge_selections
     from apm_cli.policy.ci_checks import _check_skill_subset_consistency
 
-    _package(tmp_path / "apm_modules" / "acme" / "p", "build", "lint")
-    ref = DependencyReference(repo_url="acme/p", skill_exclude=["lint"])
-    row = LockedDependency(
-        repo_url="acme/p", skill_exclude=["lint"], skill_subset=["build"], resolved_ref="v1"
+    modules = tmp_path / "apm_modules"
+    _package(modules / "acme" / "p", "build", "lint")
+    _package(modules / "acme" / "other", "x")
+    (modules / "acme" / "other" / "apm.yml").write_text("name: [unterminated\n", encoding="ascii")
+    rows = {
+        "acme/p": LockedDependency(
+            repo_url="acme/p", skill_exclude=["lint"], skill_subset=["build"], resolved_ref="v1"
+        ),
+        "acme/other": LockedDependency(repo_url="acme/other", resolved_ref="v1"),
+    }
+    lock = LockFile(dependencies={row.get_unique_key(): row for row in rows.values()})
+    manifest = APMPackage(
+        name="root",
+        version="1.0.0",
+        dependencies={
+            "apm": [
+                DependencyReference(repo_url="acme/p", skill_exclude=["lint"]),
+                DependencyReference(repo_url="acme/other"),
+            ]
+        },
     )
-    lock = LockFile(dependencies={row.get_unique_key(): row})
-    node = merge_edge_selections([EdgeSelection.from_dependency(ref)])
-    declared = reachability.DeclaredSelections(
-        selections={row.get_unique_key(): node},
-        complete=False,
-        unverifiable=(("acme/other", "unreadable"),),
-    )
-    monkeypatch.setattr(reachability, "declared_node_selections", lambda *a, **k: declared)
-    manifest = APMPackage(name="root", version="1.0.0")
     result = _check_skill_subset_consistency(manifest, lock, tmp_path)
     assert result.passed is False
     assert any("unverified" in line for line in (result.details or [result.message]))
