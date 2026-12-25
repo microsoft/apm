@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
+from apm_cli.constants import APM_YML_FILENAME
 from apm_cli.core.remediation import (
     DRY_RUN_INCOMPLETE,
     LEGACY_RENDER_MIGRATE,
@@ -500,6 +501,8 @@ class InstallLogger(CommandLogger):
         self._failed_install_residue_note = ""
         # Identities `apm install <pkg>` is adding; a refused add never reaches apm.yml.
         self._adding: frozenset[str] = frozenset()
+        # New apm.yml entries not reported yet: org policy can still refuse them.
+        self._held_manifest_additions = 0
         # Policy banners already shown; the package and MCP phases share them.
         self._policy_banners: set[tuple[str, ...]] = set()
 
@@ -1262,6 +1265,16 @@ class InstallLogger(CommandLogger):
     def record_adding(self, packages: Iterable[str]) -> None:
         """Name the packages this ``apm install <pkg>`` adds to apm.yml (RA-015b)."""
         self._adding = frozenset(filter(None, map(_dependency_identity, packages)))
+
+    def hold_manifest_update(self, count: int) -> None:
+        """Keep the "Updated apm.yml" line back until org policy allows the add."""
+        self._held_manifest_additions = count
+
+    def report_manifest_update(self) -> None:
+        """Print the held "Updated apm.yml" line, once (#8014)."""
+        count, self._held_manifest_additions = self._held_manifest_additions, 0
+        if count:
+            self.success(f"Updated {APM_YML_FILENAME} with {count} new package(s)")
 
     def _refused_add(self, *refs: str | None) -> bool:
         return any(_dependency_identity(ref) in self._adding for ref in refs if ref)

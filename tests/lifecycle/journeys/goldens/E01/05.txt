@@ -4,7 +4,6 @@ $ apm install acme/evil-pkg
 --- stdout
 [*] Validating 1 package...
 [+] acme/evil-pkg
-[*] Updated apm.yml with 1 new package(s)
 [>] Installing 1 new package...
 [!] Policy: org:contoso/.github (cached, fetched <AGE> ago) -- enforcement=block
 [i] apm.yml restored to its previous state.

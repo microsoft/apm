@@ -1597,6 +1597,8 @@ def install(  # noqa: PLR0913
                 install_ctx,
                 outcome,
             )
+            # Package and MCP policy checks have passed: the new entries stay (#8014).
+            logger.report_manifest_update()
 
             from apm_cli.install.outcome import finalize_install_result
 

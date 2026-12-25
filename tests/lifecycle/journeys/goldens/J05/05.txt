@@ -4,10 +4,10 @@ $ apm install broken-paths@claude-code-plugins
 --- stdout
 [*] Validating 1 package...
 [+] anthropics/claude-plugins-official/plugins/broken-paths#main
-[*] Updated apm.yml with 1 new package(s)
 [>] Installing 1 new package...
 [>] Resolving claude-plugins-official-broken-paths...
 [i] Targets: claude  (source: apm.yml)
+[*] Updated apm.yml with 1 new package(s)
 [i] apm.yml restored to its previous state.
 --- stderr
   [x] 1 package failed:
