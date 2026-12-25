@@ -1,0 +1,62 @@
+# J43 The quickstart's marketplace plugin, for both of its harnesses (#7965). Schema:
+# test_journeys.py. Twins (twins_consumer_a.py): the claude-code-plugins marketplace twin J05
+# uses. The project targets copilot,claude, as the quickstart's first step sets it up, so
+# step 3 replays the page's output block; J05 keeps a Claude-only project.
+schema: 1
+id: J43
+persona: consumer
+title: Add the quickstart's marketplace plugin for two harnesses
+docs: [quickstart.mdx]
+world:
+  project: empty
+  setup: ["apm init -y --target copilot,claude"]
+steps:
+  - n: 1
+    run: [apm marketplace add anthropics/claude-code --ref v2.1.328]
+    exit: 0
+    docs:
+      page: quickstart.mdx
+      commands: [apm marketplace add anthropics/claude-code --ref v2.1.328]
+    files: []
+    key_lines:
+      - "[+] Marketplace 'claude-code-plugins' registered (13 plugins)"
+    forbidden_lines: ["[!]"]
+  - n: 2
+    # As J05: browsing caches the catalog under the APM home before the install reads it.
+    run: [apm marketplace browse claude-code-plugins]
+    exit: 0
+    files: []
+    key_lines:
+      - "  commit-commands@claude-code-plugins"
+    forbidden_lines: ["[!]"]
+  - n: 3
+    run: [apm install commit-commands@claude-code-plugins]
+    # O2 (#6511): the quickstart's block; the trust notice shows the reader's own names.
+    docs:
+      page: quickstart.mdx
+      commands: [apm install commit-commands@claude-code-plugins]
+      output:
+        - "[+] anthropics/claude-plugins-official/plugins/commit-commands#main"
+        - "..."
+        - "[!] APM did not list marketplace 'apm-p-<id>' for Claude Code: Claude Code does not trust <PROJECT> yet. Open the folder in Claude and accept the trust prompt, then run 'apm install' to list the project's marketplace for Claude Code."
+        - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot). Start a new session in GitHub Copilot, or run /reload-plugins in Claude Code."
+        - "..."
+        - "  [!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106."
+        - "[*] Installed 1 APM dependency in 2.3s."
+    exit: 0
+    files:
+      - apm.yml
+      - apm.lock.yaml
+      - .gitignore
+      - apm_modules/
+      - .agents/plugins/
+      - .claude/settings.json
+      - .github/copilot/settings.json
+    key_lines:
+      - "[+] github.com/anthropics/claude-plugins-official/plugins/commit-commands #main @<SHA8>"
+      - "1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)."
+      - '[!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106.'
+    forbidden_lines:
+      - "#main #main"
+      - turned off in .github/copilot/settings.json
+      - "[x]"

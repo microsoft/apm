@@ -659,7 +659,6 @@ journeys:
     files: []
     oracles:
     - O1
-    - O2
     - O3
     - O4
     - O6
@@ -727,6 +726,72 @@ journeys:
     oracles:
     - O3
     - O5
+- id: J43
+  persona: consumer
+  title: Add the quickstart's marketplace plugin for two harnesses
+  golden: false
+  tier: pr
+  docs:
+  - quickstart.mdx
+  fixtures:
+  - local marketplace twin of anthropics/claude-code (claude-code-plugins), as J05
+  - a project with targets copilot and claude
+  steps:
+  - n: 1
+    cmd: apm marketplace add anthropics/claude-code --ref <tag>
+    argv:
+    - - apm
+      - marketplace
+      - add
+      - anthropics/claude-code
+      - --ref
+      - <tag>
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[+] Marketplace ''claude-code-plugins'' registered (<N> plugins)'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 2
+    cmd: apm marketplace browse claude-code-plugins
+    argv:
+    - - apm
+      - marketplace
+      - browse
+      - claude-code-plugins
+    kind: apm
+    exit: 0
+    key_lines:
+    - commit-commands@claude-code-plugins (full, untruncated)
+    forbidden_lines:
+    - non-ASCII
+    - truncation ellipsis
+    files: []
+    oracles:
+    - O3
+    - O4
+  - n: 3
+    cmd: apm install commit-commands@claude-code-plugins
+    argv:
+    - - apm
+      - install
+      - commit-commands@claude-code-plugins
+    kind: apm
+    exit: 0
+    key_lines:
+    - the plugin is declared for both harnesses, never turned off for GitHub Copilot
+    forbidden_lines:
+    - '#main #main'
+    files: []
+    oracles:
+    - O2
+    - O3
+    - O4
+    - O6
+    - O9
 - id: J06
   persona: consumer
   title: Add an MCP server (and LSP)
