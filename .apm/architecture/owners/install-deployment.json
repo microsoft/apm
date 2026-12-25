@@ -525,10 +525,9 @@
     {
       "id": "retired-render-stale",
       "decision": "Audit stale-render proof: a drifted file is stale, not drift, only when its lock hash matches and its bytes equal a retired renderer's output for the same locked inputs; the add-only retired render table (#6382)",
-      "owner": "install/retired_renders.py (RETIRED_RENDERS, note_render_inputs, mark_stale, split_stale, stale_check) + install/retired_render_sources.py (source lookup helpers)",
+      "owner": "install/retired_renders.py (RETIRED_RENDERS, note_render_inputs, mark_stale, split_stale, stale_check)",
       "selectors": [
-        "src/apm_cli/install/retired_renders.py",
-        "src/apm_cli/install/retired_render_sources.py"
+        "src/apm_cli/install/retired_renders.py"
       ],
       "guards": ["install-deployment-retired-render-stale"]
     },
