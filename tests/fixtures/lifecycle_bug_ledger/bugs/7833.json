@@ -17,9 +17,9 @@
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_modified_event_for_missing_primitive_neither_warns_nor_rebuilds",
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_moving_apm_yml_into_subdirectory_warns_and_does_not_rebuild",
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_moving_apm_yml_outside_project_warns_and_does_not_rebuild",
-    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_deleted_event_and_nested_manifest_arrival_do_not_rebuild",
-    "tests/unit/compilation/test_watcher_events.py::TestAPMFileHandlerOnModified::test_missing_apm_yml_warns_once_without_recompile",
-    "tests/unit/compilation/test_watcher_events.py::TestAPMFileHandlerOnModified::test_missing_primitive_skips_without_warning_or_recompile"
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_nested_manifest_create_with_root_absent_does_not_rebuild",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_modified_non_primitive_and_non_md_files_are_ignored",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_modified_primitive_and_apm_yml_rebuild_with_debounce"
   ],
   "why_missed": "Unit tests for APMFileHandler.on_modified passed nonexistent string paths instead of real files on disk, so an existence check was never exercised, and the Linux/Windows integration runner does not emit modify events on os.replace away.",
   "negative_control": "Without the existence check in APMFileHandler.on_modified, unit tests dispatching on_modified for a missing apm.yml call _recompile instead of warning once, and macOS FSEvents rebuilds on test_moving_apm_yml_away_neither_crashes_nor_rebuilds."
