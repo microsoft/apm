@@ -214,6 +214,21 @@ def _read_all_sources(state_root: Path) -> dict[str, dict]:
     return {key: value for key, value in spaces.items() if isinstance(value, dict)}
 
 
+def _sources_unreadable(state_root: Path) -> str | None:
+    """Why *state_root*'s kept-source file exists yet cannot be read, else ``None``:
+    read as empty, it would hide a source an install must forget first (#7860)."""
+    from ..utils.path_security import read_regular_file
+
+    path = _sources_path(state_root)
+    if not os.path.lexists(path):
+        return None
+    try:
+        read_regular_file(path)  # sealed-source-exempt: APM state
+    except OSError as exc:
+        return exc.strerror or str(exc)
+    return None
+
+
 def _read_sources(state_root: Path, workspace: Path) -> dict[str, dict]:
     """*workspace*'s keyless sources under *state_root*: another scope's or another
     root's state never selects a slot here."""
@@ -524,6 +539,8 @@ class BundleRecordStage:
         in this slot; a keyed entry's source wins, so it leaves nothing to forget."""
         if self.state_root is None or (self.exec_types and self.approval_key):
             return False
+        if _sources_unreadable(self.state_root):
+            return True  # it may hold the replaced bundle's source
         kept = _read_sources(self.state_root, self.scope_dir).get(self.slug)
         return isinstance(kept, dict) and (
             self.source is None or kept.get("source") != self.source.resolved
@@ -536,17 +553,24 @@ class BundleRecordStage:
         old bundle would select this one (#7277). ``None`` when the install may go on."""
         if not self._replaces_kept_source():
             return None
-        why = failed or _sources_blocker(self.state_root)
-        if why is None:
-            return None
         from ..core.deployment_ledger import LOCAL_STATE_DIR
 
         shown = f"{LOCAL_STATE_DIR}/{_SOURCES_NAME}"
+        shown = "~/" + shown if user_scope else shown
+        if unread := _sources_unreadable(self.state_root):
+            return (
+                f"Local bundle '{self.slug}' was not installed: {shown} cannot be read "
+                f"({unread}), so it may still record where the bundle this install "
+                "replaces came from; no changes were made. Fix that file, then run the "
+                "same command again."
+            )
+        why = failed or _sources_blocker(self.state_root)
+        if why is None:
+            return None
         return (
-            f"Local bundle '{self.slug}' was not installed: "
-            f"{'~/' + shown if user_scope else shown} cannot be updated ({why}), and it "
-            "still records where the bundle this install replaces came from; no changes "
-            "were made. Fix that file, then run the same command again."
+            f"Local bundle '{self.slug}' was not installed: {shown} cannot be updated "
+            f"({why}), and it still records where the bundle this install replaces came "
+            "from; no changes were made. Fix that file, then run the same command again."
         )
 
     def refuse_replaced_source(
@@ -567,6 +591,8 @@ class BundleRecordStage:
         forget is a journaled write: a deploy put back puts it back too."""
         if not self._replaces_kept_source():
             return
+        if _sources_unreadable(self.state_root):  # read as empty, it would forget nothing
+            self.refuse_replaced_source(logger, user_scope=user_scope)
         try:
             forget_bundle_source(self.state_root, self.scope_dir, self.slug)
         except (OSError, ValueError) as exc:

@@ -2006,3 +2006,130 @@ def test_a_keyless_replace_whose_source_keep_fails_never_lets_the_old_path_selec
     assert _slot_files(world.project, "nb-other") == hooks_other, removed_said
     assert _tree(a) == bundle_a, removed_said
     _assert_lock_matches_disk(world)
+
+
+# As nb-inst's hooks start to retire (after every preflight), its deployed script is
+# edited, so that retirement is held back; then nb-other's retirement fails.
+_HELD_THEN_FAILED_RETIREMENT_FAULT = _SECOND_RETIREMENT_FAULT + (
+    "from pathlib import Path\n"
+    "import apm_cli.install.local_bundle_hook_trust as trust\n"
+    "_retire = trust.retire_bundle_hooks\n"
+    "def retire_bundle_hooks(root, targets, slug, **kwargs):\n"
+    "    if slug == 'nb-inst':\n"
+    "        for script in Path(root).rglob('x.sh'):\n"
+    "            if 'nb-inst' in script.as_posix() and '.github' in script.parts:\n"
+    "                script.write_text(script.read_text() + 'echo edited\\n')\n"
+    "    return _retire(root, targets, slug, **kwargs)\n"
+    "trust.retire_bundle_hooks = retire_bundle_hooks\n"
+)
+
+
+def test_a_held_retirement_before_a_failed_one_keeps_its_source_and_record(lifecycle_world):
+    """Two keyless bundles uninstall by path in one command. The first one's script is
+    edited after preflight, so its retirement is held and its hooks stay; then the
+    second one's retirement fails. Exit 1: the held bundle keeps its hooks, its kept
+    source and its record entry, so its path still selects it."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    other = _twin(world, "o", name="nb-other")
+    _consumer(world, "keyless", a, other)
+    typed = (_typed(world, a), _typed(world, other))
+    for path in typed:
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    kept = _kept(world.project)
+    record = _entries(world, _SLOT)
+    hooks_a = _slot_files(world.project, _SLOT)
+
+    failed, said = _run(
+        world, "uninstall", *typed, preload=_HELD_THEN_FAILED_RETIREMENT_FAULT, fault=True
+    )
+
+    assert failed.returncode == 1 and "Traceback" not in said, said
+    assert "Removed hooks from local bundle" not in said, said
+    assert _slot_files(world.project, _SLOT) == hooks_a, said
+    assert _kept(world.project).get(_SLOT) == kept[_SLOT], said
+    assert _entries(world, _SLOT) == record, said
+    # The path still selects the held bundle; its retry names the edited script.
+    retried, retried_said = _run(world, "uninstall", typed[0])
+    assert retried.returncode == 1 and "cannot be matched" not in retried_said, retried_said
+    step = f"then run 'apm uninstall {_SLOT}' to remove the packages"
+    assert retried_said.count(step) == 1, retried_said
+    # Follow that step: restore the script, then uninstall by the printed name.
+    for script in world.project.rglob("x.sh"):
+        text = script.read_text()
+        if text.endswith("echo edited\n"):
+            script.write_text(text[: -len("echo edited\n")])
+    done, done_said = _run(world, "uninstall", _SLOT)
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    assert not _slot_files(world.project, _SLOT), done_said
+    assert _SLOT not in _kept(world.project), done_said
+    _assert_lock_matches_disk(world)
+
+
+# Every read and every write of the kept-source file fails.
+_SOURCES_UNREADABLE_FAULT = _SOURCES_WRITE_FAULT + (
+    "import apm_cli.utils.path_security as path_security\n"
+    "_read = path_security.read_regular_file\n"
+    "def read_regular_file(path, *args, **kwargs):\n"
+    "    if _hit(path):\n"
+    "        raise PermissionError(errno.EACCES, 'Permission denied', str(path))\n"
+    "    return _read(path, *args, **kwargs)\n"
+    "path_security.read_regular_file = read_regular_file\n"
+)
+
+
+# The kept-source file turns unreadable once the forget starts, after every preflight.
+_SOURCES_UNREADABLE_AT_FORGET_FAULT = (
+    "import errno\n"
+    "import apm_cli.utils.path_security as path_security\n"
+    "import apm_cli.install.local_bundle_pending as pending\n"
+    "_read, _late = path_security.read_regular_file, []\n"
+    "def read_regular_file(path, *args, **kwargs):\n"
+    "    if _late and str(path).endswith('local-bundle-sources.json'):\n"
+    "        raise PermissionError(errno.EACCES, 'Permission denied', str(path))\n"
+    "    return _read(path, *args, **kwargs)\n"
+    "path_security.read_regular_file = read_regular_file\n"
+    "_forget = pending.BundleRecordStage.forget_replaced_source\n"
+    "def forget_replaced_source(self, *args, **kwargs):\n"
+    "    _late.append(True)\n"
+    "    return _forget(self, *args, **kwargs)\n"
+    "pending.BundleRecordStage.forget_replaced_source = forget_replaced_source\n"
+)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [_SOURCES_UNREADABLE_FAULT, _SOURCES_UNREADABLE_AT_FORGET_FAULT],
+    ids=["at-preflight", "at-forget"],
+)
+def test_a_keyless_replace_over_an_unreadable_source_record_never_lets_the_old_path_select_it(
+    lifecycle_world, fault
+):
+    """Keyless A is installed and its source kept. Keyless B, packed under the same
+    name, would replace it while the kept-source file can be neither read nor written:
+    read as empty, A's source would outlive B's install and, once access returns, the
+    path uninstall of A would remove B's hooks. B's install exits 1 naming that file,
+    with nothing changed; once access returns, A's path removes A (#7860)."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    _consumer(world, "keyless", a, b)
+    typed_a, typed_b = _typed(world, a), _typed(world, b)
+    installed, said = _run(world, "install", typed_a)
+    assert installed.returncode == 0, said
+    assert _SLOT in _kept(world.project), said
+    before = _state(world)
+
+    refused, said = _run(world, "install", typed_b, preload=fault, fault=True)
+
+    assert refused.returncode == 1 and "Traceback" not in said, said
+    unread = (
+        f"Local bundle '{_SLOT}' was not installed: .apm-local/local-bundle-sources.json "
+        "cannot be read (Permission denied)"
+    )
+    assert said.count(unread) == 1 and "no changes were made" in said, said
+    assert _state(world) == before, said
+    removed, removed_said = _run(world, "uninstall", typed_a)
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert not _slot_files(world.project, _SLOT), removed_said
+    assert not any(world.project.rglob("x.sh")), removed_said

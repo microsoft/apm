@@ -1691,7 +1691,7 @@ def uninstall_local_bundles(
             )
             if retired.failed_paths:
                 unconfirmed[slug] = retired.failed_paths
-            else:
+            elif not retired.held:  # a held bundle keeps its hooks, record and source
                 gone.append(slug)
         if released and not unconfirmed:
             # The kept scripts no bundle runs become the user's (#7387): no lock row claims them.
