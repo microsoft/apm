@@ -353,7 +353,7 @@ class _UnscannedRecords(dict):
         raise AssertionError("scanned every receipt record")
 
 
-def _claims_session(claims: list) -> SimpleNamespace:
+def _claims_session(claims: list) -> tuple[SimpleNamespace, SimpleNamespace]:
     receipt = SimpleNamespace(locator=SimpleNamespace(key="k"))
     records = _UnscannedRecords({"k": receipt, **{f"other-{n}": object() for n in range(50)}})
     return SimpleNamespace(_records=records, _claims={"v": [*claims, receipt]}), receipt
@@ -361,7 +361,7 @@ def _claims_session(claims: list) -> SimpleNamespace:
 
 @pytest.mark.parametrize("lock_claims", [0, 1], ids=["receipt-only", "lock-claims-too"])
 def test_the_team_row_check_reads_each_claim_once_never_every_receipt(lock_claims: int) -> None:
-    """#7911 (Copilot 5049280198): a kept member's team-row check looks up each claim
+    """#7697 (Copilot 5049280198): a kept member's team-row check looks up each claim
     under its own locator key: a claim this clone's receipt holds is its own; any
     other claim (the lockfile's, even under the same key) is the team's. Red when the
     check scans every receipt record per member."""
