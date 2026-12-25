@@ -1887,8 +1887,14 @@ def test_gated_hooks_retire_and_replay_through_trust_owner(path: str, old: str, 
         ),
         (
             "src/apm_cli/commands/approve.py",
-            "        lambda d: pkg == d.package_name,",
-            "        lambda d: pkg == d.package_name or d.package_name.startswith(pkg),",
+            "    found = find_declaration(declarations, pkg)",
+            "    found = next((d for d in declarations if (lambda d: pkg == d.package_name)(d)), None)",
+        ),
+        (
+            "src/apm_cli/security/approve_remedy.py",
+            '        lambda d: pkg == getattr(d, "package_name", None),',
+            '        lambda d: pkg == getattr(d, "package_name", None)\n'
+            '        or str(getattr(d, "package_name", "")).startswith(pkg),',
         ),
         (
             "src/apm_cli/install/local_bundle_handler.py",
