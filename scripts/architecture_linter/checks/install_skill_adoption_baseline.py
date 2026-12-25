@@ -29,6 +29,10 @@ def check_skill_adoption_baseline(provider: FactsProvider) -> tuple[Violation, .
             "return LockedSkillSources(fetch, locked_commit)",
             "locked = locked_sources.plan(owner, plan, targets, commit)",
             "owner, commit = integrator._skill_current_owner, integrator._skill_current_commit",
+            # A rowless member is recovered only on the installing package's receipt (#7990).
+            "digest = owned_baseline(member, targets)",
+            "vouched = {path: own(path, targets) for path in rowless if path in shipped}",
+            "if digest is None or owner is None or receipt_owned(session, path, owner) is None:",
         ),
         "src/apm_cli/integration/skill_preflight.py": (
             "commit=installing_commit(package_info),",

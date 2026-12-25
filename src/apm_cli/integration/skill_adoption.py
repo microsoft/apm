@@ -200,21 +200,16 @@ def own_receipt_baseline(
 
     A rowless member is recovered into the package being installed only on that
     package's own receipt: another package's receipt for the same path (two packages
-    shipping one skill name) never moves the file into this package's lock row. The
-    owner's receipts are read once, on the first trusted baseline.
+    shipping one skill name) never moves the file into this package's lock row. Each
+    member is one index lookup (:func:`receipt_owned`), never a scan of every receipt.
     """
-    from apm_cli.utils.realpath import resolve_path
-
-    mine: dict[str, str] | None = None
+    from apm_cli.core._deployment_queries import receipt_owned
 
     def baseline(path: Path, targets: Sequence[Any]) -> str | None:
-        nonlocal mine
         digest = session.baseline(path, targets)
-        if digest is None or owner is None:
+        if digest is None or owner is None or receipt_owned(session, path, owner) is None:
             return None
-        if mine is None:
-            mine = session.receipt_hashes(owner)
-        return digest if resolve_path(path).as_posix() in mine else None
+        return digest
 
     return baseline
 

@@ -7611,6 +7611,22 @@ SKILL_ADOPTION_TRUST_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
         new="unchanged = may_adopt and skill_output_trusted(",
         intent="The skill copy path decides folder trust with its own helper (#7697).",
     ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_adoption.py",
+        old="digest = owned_baseline(member, targets)",
+        new="digest = session.baseline(member, targets)",
+        intent="A kept folder recovers a rowless member on any valid owner's receipt (#7990).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_adoption.py",
+        old="vouched = {path: own(path, targets) for",
+        new="vouched = {path: session.baseline(path, targets) for",
+        intent="The rowless adoption trusts any valid owner's receipt (#7990).",
+    ),
 )
 
 # Catalog prose with no 'apm' command in it, routed by an owned-prose needle.

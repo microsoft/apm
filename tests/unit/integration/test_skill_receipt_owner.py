@@ -34,12 +34,13 @@ def test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt(
     skill = destination / "SKILL.md"
     skill.write_bytes((source / "SKILL.md").read_bytes())
     digest = compute_file_hash(skill)
-    receipts = {"org/pa": {skill.resolve().as_posix(): digest}}
+    record = SimpleNamespace(content_hash=digest, owners=("org/pa",))
     integrator = SkillIntegrator()
     integrator._materialization_session = SimpleNamespace(
         baseline=lambda path, _targets: digest if path == skill else None,
         receipt_held=lambda _path: True,
-        receipt_hashes=lambda owner: receipts.get(owner, {}),
+        _physical_keys={skill.resolve().as_posix(): "k"},
+        _records={"k": record},
         locked_sources=None,
     )
 

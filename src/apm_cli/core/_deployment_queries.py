@@ -19,6 +19,19 @@ if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
 
 
+def receipt_owned(session: Any, path: Path, owner: str) -> str | None:
+    """The hash this installation receipted at *path* for *owner*, else None (#7990).
+
+    One lookup in the session's physical-path index, as ``receipt_held`` does, so a
+    caller asks per member without scanning every receipt.
+    """
+    from apm_cli.utils.realpath import resolve_path
+
+    key = session._physical_keys.get(resolve_path(path).as_posix(), "")
+    record = session._records.get(key)
+    return record.content_hash if record is not None and owner in record.owners else None
+
+
 def locator_path(path: Path | str) -> Path:
     """*path* resolved for a locator; a followed user link keeps its spelling (#5578)."""
     path = Path(path)
