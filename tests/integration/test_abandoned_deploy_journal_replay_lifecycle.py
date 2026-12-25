@@ -877,6 +877,7 @@ def test_a_local_bundle_install_killed_mid_deploy_is_replayed(
 
 
 _CANVAS = ".github/extensions/board/extension.mjs"
+_KEPT_SOURCES = ".apm-local/local-bundle-sources.json"
 
 
 def _canvas_bundle(chain: Chain, version: str, *, canvas: bool) -> Path:
@@ -910,23 +911,36 @@ def _canvas_bundle(chain: Chain, version: str, *, canvas: bool) -> Path:
     return out / f"canvasbundle-{version}"
 
 
-def test_a_local_bundle_retire_killed_mid_delete_is_replayed(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """A bundle reinstall's retire deletes are journaled like its deploys (#5130)."""
-    chain = Chain(tmp_path / "retire", apm_binary_path, dirs=(".github",))
+def _retire_killed_mid_canvas_delete(tmp_path: Path, binary: Path) -> tuple[Chain, Path, dict]:
+    """Version 2 ships no canvas: its install retires the extension, killed mid-retire.
+
+    The kill waits for the canvas delete: the install first forgets the bundle's kept
+    source, itself a journaled delete (#7277). Returns the chain, version 1 and the tree
+    before the kill.
+    """
+    chain = Chain(tmp_path / "retire", binary, dirs=(".github",))
     chain.ok("experimental", "enable", "canvas")
     v1 = _canvas_bundle(chain, "1.0.0", canvas=True)
     v2 = _canvas_bundle(chain, "2.0.0", canvas=False)
     chain.ok("install", str(v1))
     before = _tree_state(chain.project)
-    assert _CANVAS in before, before
+    assert _CANVAS in before and _KEPT_SOURCES in before, before
 
-    # Version 2 ships no canvas: its install retires the extension, killed mid-retire.
-    _kill_mid_refusal(chain, "retire+kill", str(v2))
+    _kill_mid_refusal(chain, "retire+kill", str(v2), APM_TEST_DEPLOY_KILL_PATH=_CANVAS)
     journal = _journal(_abandoned(chain))
-    assert any(line.get("path") == _CANVAS for line in journal[1:]), journal
+    paths = [line.get("path") for line in journal[1:] if "path" in line]
+    assert paths == [_KEPT_SOURCES, _CANVAS], journal  # the forget is written ahead
     assert not (chain.project / _CANVAS).exists()
+    assert not (chain.project / _KEPT_SOURCES).exists()
+    return chain, v1, before
+
+
+def test_a_local_bundle_retire_killed_mid_delete_is_replayed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A bundle reinstall's retire deletes are journaled like its deploys (#5130), and replay
+    puts the forgotten kept source back with them, though no ledger claims it (#7277)."""
+    chain, v1, before = _retire_killed_mid_canvas_delete(tmp_path, apm_binary_path)
 
     result = chain.run("install", str(v1))
 
@@ -934,6 +948,27 @@ def test_a_local_bundle_retire_killed_mid_delete_is_replayed(
     assert "left by an interrupted install" in _text(result), _evidence(result)
     assert _tree_state(chain.project) == before, _evidence(result)
     assert _stores(chain) == [], _evidence(result)
+    _assert_lock_matches_disk(chain.project)
+
+
+def test_a_kept_source_file_written_after_the_kill_is_kept_by_replay(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Journal-only integrity never overwrites a kept-source file someone wrote after the kill."""
+    chain, v1, _before = _retire_killed_mid_canvas_delete(tmp_path, apm_binary_path)
+    kept = chain.project / _KEPT_SOURCES
+    other = {"elsewhere": {"other-slot": {"source": "/elsewhere/other-slot"}}}
+    kept.write_text(json.dumps({"workspaces": other}), encoding="utf-8")
+
+    result = chain.run("install", str(v1))
+
+    assert result.returncode == 0, _evidence(result)
+    assert f"Kept {_KEPT_SOURCES}: it changed after the interrupted install" in _text(result), (
+        _evidence(result)
+    )
+    assert (chain.project / _CANVAS).is_file(), _evidence(result)
+    spaces = json.loads(kept.read_text(encoding="utf-8"))["workspaces"]
+    assert spaces["elsewhere"] == other["elsewhere"], spaces
     _assert_lock_matches_disk(chain.project)
 
 

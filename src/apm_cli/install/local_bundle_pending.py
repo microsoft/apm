@@ -182,6 +182,15 @@ def _sources_path(state_root: Path) -> Path:
     return Path(state_root) / LOCAL_STATE_DIR / _SOURCES_NAME
 
 
+def is_kept_sources_file(rel: str, kind: str) -> bool:
+    """Whether a deploy journal unit at *rel* (POSIX, under the deploy root) is the kept-source
+    file: APM state no ledger claims, which an install forgets before its first deploy write
+    (#7277), so crash replay restores it on the journal's own integrity, as it does receipts."""
+    from ..core.deployment_ledger import LOCAL_STATE_DIR
+
+    return kind == "file" and rel == f"{LOCAL_STATE_DIR}/{_SOURCES_NAME}"
+
+
 def _workspace_key(state_root: Path, workspace: Path) -> str:
     """The namespace of *workspace* (a scope's metadata folder, where its lock lives)
     in *state_root*'s kept sources: a project at HOME and ``-g``, or two APM_HOME
