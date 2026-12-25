@@ -4346,22 +4346,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Plain install after an apm.yml ref change loses the locked-source baseline.",
     ),
     MutationCase(
-        guard_id="install-deployment-skill-adoption-baseline",
-        rule_id="install-deployment-skill-adoption-baseline",
-        path="src/apm_cli/integration/skill_preflight.py",
-        old="and not trusted_output(",
-        new="and not tree_equals_install_output(",
-        intent="Preflight trusts a kept skill folder on equal bytes alone, without its baseline (#7697).",
-    ),
-    MutationCase(
-        guard_id="install-deployment-skill-adoption-baseline",
-        rule_id="install-deployment-skill-adoption-baseline",
-        path="src/apm_cli/integration/skill_integrator.py",
-        old="unchanged = may_adopt and trusted_output(",
-        new="unchanged = may_adopt and skill_output_trusted(",
-        intent="The skill copy path decides folder trust with its own helper (#7697).",
-    ),
-    MutationCase(
         guard_id="install-deployment-skill-adoption-trusted-receipt",
         rule_id="install-deployment-skill-adoption-trusted-receipt",
         path="src/apm_cli/integration/skill_adoption.py",
@@ -7609,6 +7593,26 @@ PACK_LOCK_EXPORTER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# #7918: a kept skill folder is trusted only through skill_adoption.trusted_output.
+SKILL_ADOPTION_TRUST_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_preflight.py",
+        old="and not trusted_output(",
+        new="and not tree_equals_install_output(",
+        intent="Preflight trusts a kept skill folder on equal bytes alone, without its baseline (#7697).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old="unchanged = may_adopt and trusted_output(",
+        new="unchanged = may_adopt and skill_output_trusted(",
+        intent="The skill copy path decides folder trust with its own helper (#7697).",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + TEAM_SPLIT_SEAM_MUTATIONS
@@ -7618,6 +7622,7 @@ _EDGE_MUTATIONS = (
     + POLICY_ORIGIN_EDGE_MUTATIONS
     + SSH_ORIGIN_SEND_EDGE_MUTATIONS
     + PACK_LOCK_EXPORTER_EDGE_MUTATIONS
+    + SKILL_ADOPTION_TRUST_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
