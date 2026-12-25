@@ -289,3 +289,77 @@ def test_an_option_value_a_windows_shell_would_expand_prints_as_that_option_valu
     assert "Type the --root value you gave in place of <your --root value>." in said, said
     assert "<your-package>" not in said, said
     assert (workspace / "apm.yml").read_bytes() == _PRIOR
+
+
+def test_the_unfinished_install_advice_says_what_to_type_for_the_placeholder(
+    workspace: Path,
+) -> None:
+    """5053882746: the advice that stops a reader (the unfinished-install gate, apm audit)
+    names <your-package> and what to type there, as the replay does; it writes nothing."""
+    from apm_cli.install.manifest_journal import unfinished_manifest_advice
+
+    journal = _killed_add(workspace, [_WORDS[0], "./x"])
+    before = journal.path.read_bytes()
+
+    advice = unfinished_manifest_advice(workspace, cwd=workspace)
+
+    assert advice is not None
+    assert _SECRET not in advice, advice
+    assert f"apm install {_PLACEHOLDER} ./x" in advice, advice
+    assert "Type the package you gave in place of <your-package>." in advice, advice
+    assert journal.path.read_bytes() == before
+
+
+def test_the_rolled_back_install_says_what_to_type_for_the_placeholder(
+    workspace: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An apm.yml edited while the install ran stops it; the 'Run ... again' step names
+    <your-package> and what to type there, and the user's file is kept."""
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+    from apm_cli.install.manifest_journal import publish_staged_manifest
+
+    manifest = workspace / "apm.yml"
+    journal = ManifestJournal(manifest, workspace, _PRIOR, [_WORDS[0]])
+    journal.publish(_PRIOR.decode() + "dependencies:\n  apm: [o/r]\n")
+    manifest.write_bytes(b"name: proj\nversion: 2.0.0\n")
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_staged_manifest(journal)
+
+    output = " ".join(capsys.readouterr().err.split())
+    assert _SECRET not in output, output
+    assert f"apm install {_PLACEHOLDER}" in output, output
+    assert "Type the package you gave in place of <your-package>." in output, output
+    assert manifest.read_bytes() == b"name: proj\nversion: 2.0.0\n"
+
+
+def test_a_pending_record_names_a_root_a_windows_shell_would_expand_as_that_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5053882724: on Windows the pending-record step prints a --root a shell would expand
+    as <your --root value> with what to type there, never as <path> or <your-package>;
+    the record stays for its own source."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("apm_cli.utils.credential_rendering.os", SimpleNamespace(name="nt"))
+    source, deploy = tmp_path / "source-a", tmp_path / "a$HOME"
+    source.mkdir()
+    deploy.mkdir()
+    (source / "apm.yml").write_bytes(_PRIOR)
+    journal = ManifestJournal(
+        source / "apm.yml", deploy, _PRIOR, ["acme/pkg"], (["--root", str(deploy)], [])
+    )
+    journal.publish(_PRIOR.decode() + "dependencies:\n  apm: [acme/pkg]\n")
+    logger = MagicMock()
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(deploy, logger, tmp_path / "source-b" / "apm.yml")
+
+    message = logger.error.call_args.args[0]
+    assert "then run 'apm install --root \"<your --root value>\"'" in message, message
+    assert "Type the --root value you gave in place of <your --root value>." in message, message
+    assert "<path>" not in message and "<your-package>" not in message, message
+    assert journal.path.exists()

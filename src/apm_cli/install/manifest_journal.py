@@ -456,7 +456,8 @@ def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
 
     _rich_error(
         f"{path.name} changed while this install ran: your edits are kept and the install"
-        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file.",
+        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file."
+        + unrecorded_package_step(_interrupted(record)),
         symbol="error",
     )
     # No restore of this command writes over it either, whatever link now names it.
@@ -694,11 +695,11 @@ def _settle_other_source(record: dict[str, Any], target: Path, path: Path, logge
         return
     pending = INTERRUPTED_ADD_PENDING.bind(source=source)
     if scope := _scope_prefix(record["options"]):
-        pending = pending.with_command(f"apm install {shell_words(scope)}")
+        pending = pending.with_command(f"apm install {shell_words(option_pairs(scope))}")
     if logger is not None:
         logger.error(
             f"An interrupted 'apm install {_retry(record)}' from {source} is still pending "
-            f"for this workspace. {pending.sentence()}"
+            f"for this workspace. {pending.sentence()}{unrecorded_package_step(pending.sentence())}"
         )
     raise InstallFailureAlreadyRendered(f"pending manifest record {path}")
 
@@ -874,7 +875,8 @@ def unfinished_manifest_advice(
         retry = replace(retry, before=f"change to {printable_ascii_text(source)}")
     stopped = ", so this command stopped without reading it" if stops else ""
     kind = "uninstall" if kind == "uninstall" else "install"
-    return f"An interrupted {kind} ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
+    step = unrecorded_package_step(fix)  # what to type for a placeholder (5053882746)
+    return f"An interrupted {kind} ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}{step}"
 
 
 def restore_manifest_from_snapshot(
