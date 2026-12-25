@@ -21,8 +21,9 @@ import contextlib
 import functools
 import hashlib
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from apm_cli.integration.targets import KNOWN_TARGETS
@@ -59,6 +60,47 @@ Claude. Observed on Copilot CLI 1.0.112; pinned by an integration test.
 """
 
 AGENT_PLUGIN_TYPE = "agent_plugin"
+
+NativeRoutes = Mapping[str, frozenset[str]]
+"""Dependency keys a run routes natively, admitted or parked, to the harnesses its
+servers stay out of (:func:`withheld_service_harnesses`, #7465)."""
+
+
+def native_routes(*parts: Mapping[str, Collection[str]] | None) -> NativeRoutes:
+    """One read-only :data:`NativeRoutes`, uniting each key's harnesses across *parts*."""
+    merged: dict[str, frozenset[str]] = {}
+    for part in parts:
+        for key, harnesses in (part or {}).items():
+            merged[key] = merged.get(key, frozenset()) | frozenset(harnesses)
+    return MappingProxyType(merged)
+
+
+def planned_native_routes(write_plan: Any, targets: Any) -> dict[str, frozenset[str]]:
+    """Each package a write plan deploys as a native plugin, with the harnesses its MCP and
+    LSP servers stay out of (#7465): the plan's own :func:`withheld_service_harnesses`
+    verdict, else that rule over its routed harnesses and *targets*. No second copy."""
+    return {
+        package_info.dependency_ref.get_unique_key(): (
+            plan.claude_native.service_withheld
+            or withheld_service_harnesses(plan.claude_native.harnesses, targets)
+        )
+        for package_info, plan, _managed in write_plan
+        if getattr(plan, "claude_native", None) is not None
+        and getattr(package_info, "dependency_ref", None) is not None
+    }
+
+
+def withheld_service_harnesses(routed: Collection[str], targets: Any) -> frozenset[str]:
+    """The harnesses a natively routed plugin's MCP and LSP servers stay out of (#7465).
+
+    Those that load it natively (*routed*), and those its effective *targets* leave
+    out, where it deploys nothing loose: its servers reach exactly the harnesses that
+    get its skills and hooks loose. Install and update both judge it here.
+    """
+    names = {getattr(target, "name", target) for target in targets or ()}
+    return frozenset(routed) | (frozenset({CLAUDE, COPILOT}) - names)
+
+
 _PROJECT_PREFIX = "apm-p-"
 _USER_PREFIX = "apm-u-"
 
@@ -152,8 +194,9 @@ _PLUGIN_PACKAGE_TYPES = frozenset({AGENT_PLUGIN_TYPE, "marketplace_plugin", "ski
 
 def locked_native_keys(
     lockfile: Any, modules_dir: Any, targets: Any, declared: Any = None
-) -> frozenset[str]:
-    """Lock keys install routes to a native harness, admitted or parked, from the lock (#7419).
+) -> NativeRoutes:
+    """Lock keys install routes to a native harness, admitted or parked, from the lock (#7419),
+    each with the harnesses it is routed to (#7465).
 
     The same answer install's routing phase records in ``claude_native_keys``,
     for a command that runs no routing phase (``apm update`` reconciling MCP and
@@ -171,7 +214,7 @@ def locked_native_keys(
 
     from apm_cli.install.drift import _build_package_info
 
-    keys = set()
+    keys: dict[str, frozenset[str]] = {}
     selections: list[Any] = []
     for key, dep in (getattr(lockfile, "dependencies", None) or {}).items():
         if key == "." or getattr(dep, "native_plugin", None) is not None:
@@ -184,7 +227,7 @@ def locked_native_keys(
         if not selections:
             selections.append((declared() if declared is not None else None) or {})
         try:
-            routed, _targets = _routed_harnesses(
+            routed, effective = _routed_harnesses(
                 dep,
                 _build_package_info(dep, install_path),
                 targets,
@@ -194,8 +237,8 @@ def locked_native_keys(
         except (OSError, ValueError):  # AgentPluginError is a ValueError
             continue
         if routed:  # any native route, as install's claude_native_keys records it
-            keys.add(key)
-    return frozenset(keys)
+            keys[key] = withheld_service_harnesses(routed, effective)
+    return native_routes(keys)
 
 
 def declared_selections(
