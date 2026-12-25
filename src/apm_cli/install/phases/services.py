@@ -30,6 +30,24 @@ def run(ctx: InstallContext) -> None:
         held, ctx.journal_awaits_services = ctx.journal_awaits_services, None
         if held is not None:  # the verdict is settled (a rollback already took the journal)
             held.release_deploy_targets()
+    actions, ctx.verdict_actions = ctx.verdict_actions, []
+    if actions and native_registration_allowed(ctx):  # the verdict holds: no rollback ran
+        from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+        for action in actions:
+            after_lockfile_commit(action)
+
+
+def verdict_queue(ctx: InstallContext) -> list | None:
+    """Where personal-state actions wait for this run's services verdict, if they must.
+
+    With nothing staged they would run at once, before a verdict only the services
+    stage decides can refuse the run and roll it back (#7570). ``None``: they need not.
+    """
+    from apm_cli.deps.lockfile_write_authority import nothing_staged
+    from apm_cli.install.outcome import verdict_awaits_services
+
+    return ctx.verdict_actions if nothing_staged() and verdict_awaits_services(ctx) else None
 
 
 def _reconcile(ctx: InstallContext) -> None:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ import pytest
 from apm_cli.agent_plugins.constants import MCP_SCHEMA_ID, PLUGIN_SCHEMA_ID
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.artifact_snapshot import ArtifactSnapshot
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
@@ -465,14 +467,6 @@ def _mcp_world(
     )
 
 
-def _tree_bytes(root: Path) -> dict[str, bytes]:
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in sorted(root.rglob("*"))
-        if path.is_file() and not path.is_symlink()
-    }
-
-
 @pytest.mark.parametrize(
     ("with_plugin", "flags"),
     [(True, ("--trust-transitive-mcp",)), (False, ("--trust-transitive-mcp",)), (True, ())],
@@ -507,11 +501,11 @@ def test_an_mcp_only_dependency_is_configured_beside_a_skipped_plugin(
     assert len(_lines(installed, _SKIP)) == (1 if with_plugin else 0), _evidence(installed)
     config = project / _MCP_CONFIG[target]
     assert "local-srv" in config.read_text(encoding="utf-8"), _evidence(installed)
-    converged = _tree_bytes(project)
+    converged = ArtifactSnapshot.capture(project)
     for args in (("install", "--frozen", *flags), ("install", *flags)):
         again = apm(*args)
         assert again.returncode == 0, _evidence(again)
-        assert _tree_bytes(project) == converged, _evidence(again)
+        assert ArtifactSnapshot.capture(project) == converged, _evidence(again)
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
@@ -609,7 +603,7 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     _mcp_world(
         project, target, with_plugin=True, server_targets=server_targets, transitive=not trust
     )
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
     args = ("install", "--trust-transitive-mcp", *only) if trust else ("install", *only)
 
     installed = runner.run(_with_policy(args, policy), cwd=project, env=env)
@@ -623,7 +617,7 @@ def test_a_skipped_plugin_beside_an_unconfigured_mcp_server_still_fails(
     skips = 0 if failure == _TRANSITIVE_REFUSED else 1
     assert len(_lines(installed, _SKIP)) == skips, _evidence(installed)
     assert failure in text, _evidence(installed)
-    assert _tree_bytes(project) == before, _evidence(installed)
+    assert ArtifactSnapshot.capture(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
     assert not (project / "apm_modules").exists(), _evidence(installed)
 
@@ -653,7 +647,7 @@ def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
     )
     assert installed.returncode == 0, _evidence(installed)
     assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
 
     rerun = runner.run(_with_policy(("install", "--only=apm"), policy), cwd=project, env=env)
 
@@ -661,7 +655,7 @@ def test_a_rerun_that_settles_no_server_does_not_count_a_prior_run_row(
     assert rerun.returncode == 1, _evidence(rerun)
     assert text.isascii(), _evidence(rerun)
     assert len(_lines(rerun, _SKIP)) == 1, _evidence(rerun)
-    assert _tree_bytes(project) == before, _evidence(rerun)
+    assert ArtifactSnapshot.capture(project) == before, _evidence(rerun)
 
 
 @pytest.mark.parametrize(
@@ -694,7 +688,7 @@ def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
     installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
     assert installed.returncode == 0, _evidence(installed)
     assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text(encoding="utf-8")
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
 
     rerun = runner.run(_with_policy(("install", *narrowed.split()), policy), cwd=project, env=env)
 
@@ -704,7 +698,7 @@ def test_a_narrowed_target_counts_only_the_rows_its_own_runtimes_hold(
     assert len(_lines(rerun, _SKIP)) == 1, _evidence(rerun)
     assert len(_lines(rerun, _REFUSAL)) == rc, _evidence(rerun)
     if rc:
-        assert _tree_bytes(project) == before, _evidence(rerun)
+        assert ArtifactSnapshot.capture(project) == before, _evidence(rerun)
     else:
         assert "local-srv" in (project / _MCP_CONFIG["claude"]).read_text(encoding="utf-8")
 
@@ -731,7 +725,7 @@ def test_an_auto_detected_install_counts_the_server_on_its_detected_target(
         encoding="ascii",
     )
     (project / f".{target}").mkdir(exist_ok=True)
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
 
     rerun = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
 
@@ -741,7 +735,7 @@ def test_an_auto_detected_install_counts_the_server_on_its_detected_target(
     assert len(_lines(rerun, _SKIP)) == 1, _evidence(rerun)
     assert _lines(rerun, _REFUSAL) == [], _evidence(rerun)
     assert "local-srv" in (project / _MCP_CONFIG[target]).read_text(encoding="utf-8")
-    assert _tree_bytes(project) == before, _evidence(rerun)
+    assert ArtifactSnapshot.capture(project) == before, _evidence(rerun)
 
 
 _POST_INSTALL = (
@@ -778,7 +772,7 @@ def test_a_frozen_run_the_services_verdict_refuses_runs_no_post_install_script(
     assert kept.returncode == 0, _evidence(kept)
     assert sentinel.is_file(), _evidence(kept)
     sentinel.unlink()
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
 
     refused = runner.run(
         _with_policy(("install", "--frozen", "--only=apm"), policy), cwd=project, env=env
@@ -788,7 +782,7 @@ def test_a_frozen_run_the_services_verdict_refuses_runs_no_post_install_script(
     assert refused.stdout.isascii() and refused.stderr.isascii(), _evidence(refused)
     assert _lines(refused, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(refused)
     assert not sentinel.exists(), _evidence(refused)
-    assert _tree_bytes(project) == before, _evidence(refused)
+    assert ArtifactSnapshot.capture(project) == before, _evidence(refused)
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
@@ -847,7 +841,7 @@ def test_a_skipped_plugin_s_own_mcp_server_does_not_rescue_the_install(
             sort_keys=True,
         ),
     )
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
 
     installed = apm("install", "--trust-transitive-mcp")
 
@@ -856,7 +850,7 @@ def test_a_skipped_plugin_s_own_mcp_server_does_not_rescue_the_install(
     assert "enforcement=block" in text, _evidence(installed)
     assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
     assert "Installation failed" in text, _evidence(installed)
-    assert _tree_bytes(project) == before, _evidence(installed)
+    assert ArtifactSnapshot.capture(project) == before, _evidence(installed)
     assert not (project / "apm.lock.yaml").exists(), _evidence(installed)
 
 
@@ -909,15 +903,15 @@ def test_a_hook_only_dependency_counts_beside_a_skipped_plugin(
         and "echo guard" in path.read_text(encoding="utf-8")
     ]
     assert wired, _evidence(installed)
-    converged = _tree_bytes(project)
+    converged = ArtifactSnapshot.capture(project)
     frozen = apm("install", "--frozen")
     assert frozen.returncode == 0, _evidence(frozen)
-    assert _tree_bytes(project) == converged, _evidence(frozen)
+    assert ArtifactSnapshot.capture(project) == converged, _evidence(frozen)
     audit = apm("audit", "--ci")
     assert audit.returncode == 0, _evidence(audit)
     again = apm("install")
     assert again.returncode == 0, _evidence(again)
-    assert _tree_bytes(project) == converged, _evidence(again)
+    assert ArtifactSnapshot.capture(project) == converged, _evidence(again)
 
 
 def _lsp_entry(name: str) -> str:
@@ -961,7 +955,7 @@ def test_an_lsp_server_settles_the_verdict_like_an_mcp_server(
         f"name: repro\nversion: 0.1.0\ntargets:\n  - claude\ndependencies:\n  apm:\n{deps}{root}",
         encoding="ascii",
     )
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
 
     installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
 
@@ -974,7 +968,7 @@ def test_an_lsp_server_settles_the_verdict_like_an_mcp_server(
     else:
         assert installed.returncode == 1, _evidence(installed)
         assert "Installation failed" in text, _evidence(installed)
-        assert _tree_bytes(project) == before, _evidence(installed)
+        assert ArtifactSnapshot.capture(project) == before, _evidence(installed)
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
@@ -990,11 +984,77 @@ def test_a_refused_rerun_with_an_unchanged_lockfile_restores_every_write(
     )
     assert installed.returncode == 0, _evidence(installed)
     (project / ".gitignore").unlink()
-    before = _tree_bytes(project)
+    before = ArtifactSnapshot.capture(project)
 
     rerun = runner.run(_with_policy(("install", "--only=apm"), policy), cwd=project, env=env)
 
     assert rerun.returncode == 1, _evidence(rerun)
     assert (rerun.stdout + rerun.stderr).isascii(), _evidence(rerun)
     assert not (project / ".gitignore").exists(), _evidence(rerun)
-    assert _tree_bytes(project) == before, _evidence(rerun)
+    assert ArtifactSnapshot.capture(project) == before, _evidence(rerun)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex"])
+def test_a_refused_rerun_writes_no_personal_state(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """#7570 review: personal-state actions wait for the services verdict. A rerun the
+    verdict refuses, with an unchanged lockfile, writes no per-clone personal state
+    (the harnesses a committed run served) and no file."""
+    runner, env, project, policy, installed = _configured_mcp_world(
+        tmp_path, apm_binary_path, target
+    )
+    assert installed.returncode == 0, _evidence(installed)
+    git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com")
+    subprocess.run((*git, "init", "-q"), cwd=project, env=env, check=True)
+    added = runner.run(("targets", "add", "cursor", "--local"), cwd=project, env=env)
+    assert added.returncode == 0, _evidence(added)
+    before = ArtifactSnapshot.capture(project)
+
+    rerun = runner.run(_with_policy(("install", "--only=apm"), policy), cwd=project, env=env)
+
+    assert rerun.returncode == 1, _evidence(rerun)
+    changed = before.diff(ArtifactSnapshot.capture(project))
+    assert (changed.added, changed.removed, changed.changed) == (set(), set(), set()), (
+        changed,
+        _evidence(rerun),
+    )
+    # Control: the verdict holds on a full install, which then records the served harness.
+    settled = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+    assert settled.returncode == 0, _evidence(settled)
+    state = json.loads((project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert "cursor" in state.get("served", []), state
+
+
+def test_a_personal_runtime_counts_the_team_runtime_the_server_lands_on(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7570 review: ``--target cursor --runtime cursor`` in a Claude-team clone names a
+    personal harness, so the team's LSP services land on claude, not cursor. The verdict
+    counts the runtime the writers used: the LSP-only sibling's server on claude keeps
+    the install beside the skipped Agent Plugin."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _world(project, "claude", deps=())
+    lsp_only = "name: lsp-only\nversion: 1.0.0\ndependencies:\n  lsp:\n" + _lsp_entry("dep-lsp")
+    _write(project / "vendor" / "lsp-only" / "apm.yml", lsp_only)
+    deps = "    - ./vendor/ap-kit\n    - ./vendor/lsp-only\n"
+    (project / "apm.yml").write_text(
+        f"name: repro\nversion: 0.1.0\ntargets:\n  - claude\ndependencies:\n  apm:\n{deps}",
+        encoding="ascii",
+    )
+    git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com")
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "team claude")):
+        subprocess.run((*git, *args), cwd=project, env=env, check=True)
+
+    args = ("install", "--target", "cursor", "--runtime", "cursor")
+    installed = runner.run(_with_policy(args, policy), cwd=project, env=env)
+
+    assert "team services follow the team targets (claude)" in installed.stdout, _evidence(
+        installed
+    )
+    assert installed.returncode == 0, _evidence(installed)
+    assert "dep-lsp" in (project / _CLAUDE_LSP).read_text(encoding="utf-8"), _evidence(installed)

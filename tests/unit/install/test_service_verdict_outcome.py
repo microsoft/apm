@@ -57,8 +57,9 @@ def test_a_failed_settlement_is_never_cached_as_success(tmp_path: Path, monkeypa
         ("claude", None, {"codex"}),
         (None, None, {"claude", "codex"}),
         ("claude", "codex", {"codex"}),
+        ("codex", "codex", set()),
     ],
-    ids=["exclude-claude", "no-exclude", "runtime-wins"],
+    ids=["exclude-claude", "no-exclude", "runtime-wins", "exclude-narrows-runtime"],
 )
 def test_an_excluded_runtime_never_vouches_for_the_verdict(
     exclude: str | None, runtime: str | None, expected: set[str]
@@ -70,8 +71,6 @@ def test_an_excluded_runtime_never_vouches_for_the_verdict(
     decision = Mock()
     decision.runtime_targets_for_scope.return_value = ("claude", "codex")
     decision.lsp_targets = ("claude",)
-    result = ServiceIntegrationResult(0, 0, decision)
+    result = ServiceIntegrationResult(0, 0, decision, runtime)
 
-    assert result.reconciled_runtimes(user_scope=False, runtime=runtime, exclude=exclude) == (
-        frozenset(expected)
-    )
+    assert result.reconciled_runtimes(user_scope=False, exclude=exclude) == frozenset(expected)

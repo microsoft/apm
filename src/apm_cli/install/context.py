@@ -134,6 +134,8 @@ class InstallContext:
     service_deploying_owners: frozenset[str] | None = None
     # A deploy journal held for the services verdict when nothing is staged (#7570).
     journal_awaits_services: Any = None
+    # Personal-state actions held for that verdict when nothing is staged (#7570).
+    verdict_actions: list[Any] = field(default_factory=list)
     # Packages whose admitted hook entries a selected target's merged config holds (#7570).
     hook_deploying_keys: set[str] = field(default_factory=set)
 
