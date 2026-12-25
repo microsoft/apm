@@ -95,11 +95,14 @@ def _installed_slugs(bundle_scope: _BundleScope) -> set[str]:
     return set(_owned(bundle_scope)) | set(recorded_bundle_slugs(bundle_scope.lock_dir))
 
 
-def _identities(bundle_scope: _BundleScope) -> dict[str, set[str | None]]:
+def _identities(bundle_scope: _BundleScope, *, by_path: bool = False) -> dict[str, set[str | None]]:
     from ...install.local_bundle_hook_trust import bundle_hook_identities, local_bundle_paths
 
     return bundle_hook_identities(
-        bundle_scope.root, bundle_scope.targets, local_bundle_paths(bundle_scope.lock_dir)
+        bundle_scope.root,
+        bundle_scope.targets,
+        local_bundle_paths(bundle_scope.lock_dir),
+        by_path=by_path,
     )
 
 
@@ -161,13 +164,31 @@ def _path_slug(package: str, bundle_scope: _BundleScope, *, scope: Any, logger: 
         {slug for slug, keys in identities.items() if key in keys}
         | {slug for slug, recorded in retiring.items() if recorded == key}
     )
+
     # Any hooks installed while the executables gate admitted everything recorded
     # no content identity, so such a copy could be this bundle under an alias.
-    keyless = sorted(
-        slug
-        for slug, keys in identities.items()
-        if (None in keys or not keys) and slug not in matches
-    )
+    def keyless_copies(owners):
+        return sorted(
+            slug
+            for slug, keys in owners.items()
+            if (None in keys or not keys) and slug not in matches
+        )
+
+    keyless = keyless_copies(identities)
+    if keyless and any(t.name == "kiro" for t in bundle_scope.targets):
+        from ...install.local_bundle_hook_trust import bundle_hooks_in_use
+
+        recorded = keyless_copies(_identities(bundle_scope, by_path=True))
+        slug = matches[0] if matches else package_id
+        # Dropping a filename must never turn a refusal into a removal.
+        if (
+            len(matches) > 1
+            or any(other != slug for other in recorded)
+            or bundle_hooks_in_use(
+                bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
+            )
+        ):
+            keyless = recorded
     name = Path(package).name
     if not matches and keyless and keyless != [package_id]:
         logger.error(
