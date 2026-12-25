@@ -813,7 +813,7 @@ def test_rewritten_probe_answers_on_an_undecodable_tag_name() -> None:
         calls.append(list(command))
         return subprocess.CompletedProcess(command, 0, stdout=listing, stderr="")
 
-    with patch("apm_cli.utils.git_env.subprocess.run", side_effect=fake_run):
+    with patch("subprocess.run", side_effect=fake_run):
         reached = gdv.rewritten_github_reachable(
             dep_ref, auth_resolver, ProtocolPreference.HTTPS, logs.append
         )
