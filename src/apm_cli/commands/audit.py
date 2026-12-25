@@ -36,6 +36,8 @@ from ..policy.explicit_source import (
     is_explicit_policy_source,
     replaced_selection_reason,
 )
+from ..policy.models import NotRun
+from ..security.audit_report import AuditReport
 from ..security.content_scanner import ContentScanner, ScanFinding
 from ..security.file_scanner import CoverageEntry, scan_project_result
 from ..utils.console import (
@@ -338,14 +340,10 @@ def _render_canvas_note(project_root: Path, package_filter: str | None, logger) 
         logger.info(f"  {root}", symbol="info")
 
 
-def _render_summary(
-    findings_by_file: dict[str, list[ScanFinding]],
-    files_scanned: int,
-    logger,
-    *,
-    coverage: tuple[CoverageEntry, ...] = (),
-) -> None:
+def _render_summary(audit: AuditReport, logger) -> None:
     """Render a summary panel with counts."""
+    findings_by_file = audit.findings_by_file
+    coverage = audit.coverage
     all_findings: list[ScanFinding] = []
     for findings in findings_by_file.values():
         all_findings.extend(findings)
@@ -377,7 +375,10 @@ def _render_summary(
             f"{affected} file(s) -- unusual characters (use --verbose to see)"
         )
     elif not any(entry.status == "incomplete" for entry in coverage):
-        logger.success(f"{files_scanned} file(s) scanned -- no issues found")
+        if audit.passed:
+            logger.success(f"{audit.files_scanned} file(s) scanned -- no issues found")
+        else:  # drift, or a drift check that did not run: claim only the scan (#7591)
+            logger.progress(f"{audit.files_scanned} file(s) scanned -- no hidden characters found")
 
     if info > 0 and (critical > 0 or warning > 0):
         logger.progress(f"  Plus {info} info-level finding(s) (use --verbose to see)")
@@ -1615,6 +1616,7 @@ def _audit_content_scan(
     # is enforced earlier via UsageError.
     drift_findings: list = []
     drift_failed = False
+    drift_not_run: tuple[NotRun, ...] = ()
     if (
         not no_drift
         and not strip
@@ -1622,43 +1624,36 @@ def _audit_content_scan(
         and not package
         and manifest_file(project_root).exists()
     ):
-        from ..policy.ci_checks import DRIFT_SKIP_PREFIX, _check_drift
+        from ..policy.ci_checks import _check_drift
 
-        lockfile_path = get_lockfile_path(project_root)
-        if lockfile_path.exists():
-            lockfile = LockFile.read(lockfile_path)
-            if lockfile is not None:
-                drift_check, drift_findings = _check_drift(
-                    project_root,
-                    lockfile,
-                    cache_only=True,
-                    verbose=cfg.verbose,
+        if lockfile is not None:
+            drift_check, drift_findings = _check_drift(
+                project_root,
+                lockfile,
+                cache_only=True,
+                verbose=cfg.verbose,
+            )
+            drift_findings = stale_renders.warn_stale_files(
+                drift_findings, is_user_workspace(project_root)
+            )
+            drift_failed = not drift_check.passed
+            drift_not_run = drift_check.not_run
+            # Bare `apm audit` is advisory: drift_failed does not gate the
+            # exit code (that lives in --ci). But silence on a skipped or
+            # blocked replay is a UX trap: the user cannot tell whether
+            # drift was clean or never attempted. Name the reason on stderr
+            # and in the report whenever the check produced no findings.
+            if drift_failed and not drift_findings:
+                drift_not_run = (NotRun("drift replay", drift_check.message),)
+                click.echo(
+                    f"{STATUS_SYMBOLS['warning']} drift check could not run: {drift_check.message}",
+                    err=True,
                 )
-                drift_findings = stale_renders.warn_stale_files(
-                    drift_findings, is_user_workspace(project_root)
+            elif drift_not_run:
+                click.echo(
+                    f"{STATUS_SYMBOLS['warning']} {drift_check.message}",
+                    err=True,
                 )
-                drift_failed = not drift_check.passed
-                # Bare `apm audit` is advisory: drift_failed does not gate
-                # the exit code (that lives in --ci). But silence on a
-                # cache-pin / cache-miss skip or failure is a UX trap: the
-                # user cannot tell whether drift was clean or whether it was
-                # never attempted. Surface the reason on stderr whenever the
-                # drift check produced no findings.
-                if drift_failed and not drift_findings:
-                    click.echo(
-                        f"{STATUS_SYMBOLS['warning']} drift check could not run: "
-                        f"{drift_check.message}",
-                        err=True,
-                    )
-                elif (
-                    drift_check.passed
-                    and not drift_findings
-                    and drift_check.message.startswith(DRIFT_SKIP_PREFIX)
-                ):
-                    click.echo(
-                        f"{STATUS_SYMBOLS['warning']} {drift_check.message}",
-                        err=True,
-                    )
     elif no_drift and cfg.output_format == "text":
         # In structured output (json/sarif), --no-drift is implicit from
         # the absence of the drift check entry; no need to pollute output.
@@ -1691,6 +1686,16 @@ def _audit_content_scan(
     drift_gates = drift_failed and _resolve_fail_on_drift(project_root)
     if drift_gates:
         exit_code = 1
+    # Text and JSON render this one report, so they cannot disagree (#7591).
+    audit = AuditReport(
+        findings_by_file,
+        files_scanned,
+        exit_code,
+        owner_violations=owner_violations,
+        coverage=coverage,
+        drift_findings=tuple(drift_findings),
+        not_run=drift_not_run,
+    )
 
     if effective_format == "text":
         if cfg.output_path:
@@ -1701,9 +1706,8 @@ def _audit_content_scan(
             sys.exit(1)
         if findings_by_file:
             _render_findings_table(findings_by_file, verbose=cfg.verbose)
-            _render_summary(findings_by_file, files_scanned, logger, coverage=coverage)
-        elif not owner_violations:
-            _render_summary(findings_by_file, files_scanned, logger, coverage=coverage)
+        if findings_by_file or not owner_violations:
+            _render_summary(audit, logger)
         _render_coverage(coverage, logger)
         _render_owner_violations(owner_violations, logger)
         if not file_path:
@@ -1711,14 +1715,14 @@ def _audit_content_scan(
             from ..compilation.link_resolver import warn_missing_module_links
 
             warn_missing_module_links(cfg.project_root, logger, package)
-        if drift_findings:
+        if audit.drift_findings:
             from ..install.drift import render_drift_text
 
             click.echo("")
             click.echo(
                 ascii_safe(
                     render_drift_text(
-                        drift_findings,
+                        list(audit.drift_findings),
                         verbose=cfg.verbose,
                         lockfile=lockfile,
                         project_root=cfg.project_root,
@@ -1759,13 +1763,7 @@ def _audit_content_scan(
                 coverage=coverage,
             )
         else:
-            report = findings_to_json(
-                findings_by_file,
-                files_scanned=files_scanned,
-                exit_code=exit_code,
-                owner_violations=owner_violations,
-                coverage=coverage,
-            )
+            report = findings_to_json(audit)
 
         if cfg.output_path:
             write_report(report, Path(cfg.output_path))
