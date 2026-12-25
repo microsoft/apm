@@ -1546,7 +1546,14 @@ def uninstall_local_bundles(
     # Pending state goes only for a bundle whose hooks are confirmed gone, and only once
     # the staged lockfile lands; a failed commit keeps the sources it forgot (#7277).
     _complete_once_committed(
-        slugs, failed, forgotten, bundle_scope, mcp_owners=mcp_owners, scope=scope, logger=logger
+        slugs,
+        failed,
+        forgotten,
+        bundle_scope,
+        mcp_owners=mcp_owners,
+        scope=scope,
+        logger=logger,
+        hooks_only="'apm uninstall' removes a local bundle's hooks only.",
     )
     # Every failure is reported, each with its own recovery step, before exiting.
     for slug in failed:
@@ -1572,6 +1579,7 @@ def _complete_once_committed(
     mcp_owners: Any,
     scope: Any,
     logger: Any,
+    hooks_only: str,
 ) -> None:
     """Finish the uninstall of *slugs* once the lockfile the command staged is on disk.
 
@@ -1594,15 +1602,21 @@ def _complete_once_committed(
         if _finish_records(done, bundle_scope, scope=scope, logger=logger) and not failed:
             sys.exit(1)
         if not failed:
-            _report_removed(slugs, bundle_scope, mcp_owners, scope, logger)
+            _report_removed(slugs, bundle_scope, mcp_owners, scope, logger, hooks_only)
 
     after_lockfile_commit(finish)
 
 
 def _report_removed(
-    slugs: list[str], bundle_scope: _BundleScope, mcp_owners: Any, scope: Any, logger: Any
+    slugs: list[str],
+    bundle_scope: _BundleScope,
+    mcp_owners: Any,
+    scope: Any,
+    logger: Any,
+    hooks_only: str,
 ) -> None:
-    """Print each removed bundle and what stays installed out of uninstall's reach."""
+    """Print each removed bundle and what stays installed out of uninstall's reach;
+    *hooks_only* is uninstall_local_bundles' line on what uninstall removes."""
     from ...install.local_bundle_hook_trust import installed_local_bundles
 
     for slug in slugs:
@@ -1618,7 +1632,7 @@ def _report_removed(
     if stays:
         # Out of uninstall's reach by design (#3700, R132a): context, not a kept item.
         logger.info(
-            f"{' '.join(stays)} 'apm uninstall' removes a local bundle's hooks only. See "
+            f"{' '.join(stays)} {hooks_only} See "
             "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
         )
 
