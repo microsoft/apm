@@ -73,4 +73,4 @@ def without_flags_remedy(bad: list[str]) -> str:
 
 def _shown(word: str) -> str:
     """A URL without its credentials and query; any other word (a path) as typed."""
-    return redact_url_userinfo(word, drop_query=True) if "://" in word else word
+    return redact_url_userinfo(word, drop_query=True)
