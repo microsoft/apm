@@ -513,8 +513,12 @@ class TestOutdatedExceptionHandler:
         # failed (status [x]) with the error text, and the command exits 1
         # because the other package is upgradable.
         assert result.exit_code == 1
+        assert "pkg-beta" in result.output
         assert "[x]" in result.output
         assert "unexpected" in result.output
+        # The failure must be reported on the package row, not as a
+        # command-wide abort.
+        assert "Failed to check outdated packages" not in result.output
 
 
 class TestOutdatedVerboseWithUpgradable:
