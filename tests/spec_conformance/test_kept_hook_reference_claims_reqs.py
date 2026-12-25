@@ -173,3 +173,42 @@ def test_a_double_quoted_path_reads_without_the_backslash_before_a_dollar_or_bac
 
     assert posix_shell_words(command) == f"{home}/{_SCRIPT} --edited"
     assert held.target_paths == [script]
+
+
+@pytest.mark.req("req-lk-024")
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX shell spellings of #7711")
+@pytest.mark.parametrize(
+    "command_template",
+    [
+        '"$HOME"/.claude/hooks/p/scripts/st\\\nart.sh --edited',
+        '"{home}/.claude/hooks/p/scripts/st\\\nart.sh" --edited',
+        '"$HOME"/.claude/hooks/p/scripts/st\\\nart.sh # user\'s hook',
+    ],
+    ids=["unquoted-continuation", "double-quoted-continuation", "continuation-with-comment"],
+)
+def test_a_line_continuation_inside_a_script_path_still_claims_the_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_template: str
+) -> None:
+    """Outside single quotes a backslash-newline joins the two halves of a script path,
+    so a kept hook edited with a line continuation still claims its script (#7926)."""
+    home = tmp_path / "John Doe"
+    command = command_template.format(home=home)
+
+    held, script = _held_by(tmp_path, monkeypatch, home, command)
+
+    assert held.target_paths == [script]
+
+
+@pytest.mark.req("req-lk-024")
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX shell spellings of #7711")
+def test_a_single_quoted_backslash_newline_is_not_a_line_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: inside single quotes, backslash-newline is literal and does not join the path."""
+    home = tmp_path / "John Doe"
+    command = f"'{home}/.claude/hooks/p/scripts/st\\\nart.sh' --edited"
+
+    held, _script = _held_by(tmp_path, monkeypatch, home, command)
+
+    assert posix_shell_words(command) == f"{home}/.claude/hooks/p/scripts/st\\\nart.sh --edited"
+    assert held.target_paths == []
