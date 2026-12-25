@@ -579,6 +579,25 @@ uv run --frozen python scripts/check_cli_docs.py docs/dist
 
 ## Extending APM
 
+### Adding a new tool (target)
+
+A new tool joins APM as data, not as tool-specific code:
+
+- Add the tool's own entries to the shared registry tables: its profile in
+  `KNOWN_TARGETS` (`src/apm_cli/integration/targets.py`), and its rows in the
+  target catalog, user-root, reader and MCP tables where the tool needs them.
+- If the tool needs something no table can express yet, add a small shared
+  mechanism that any target can use, driven by a data field and covered by
+  tests, with a control for each existing target it touches.
+- No code path names the tool. Anything beyond this (a new primitive, a
+  tool-specific adapter or behaviour) is its own design decision: open an
+  issue first.
+- Before it merges, the tool is wired into the lifecycle test engine (see
+  [Lifecycle family](../integration-testing/#lifecycle-family-add-a-row-or-a-machine-rule)):
+  it appears in the engine's generated cells and has its own lifecycle
+  scenario under `tests/lifecycle/scenarios/` (see `test_pi_target.py` for
+  the shape). Maintainers can help with this part.
+
 ### Adding or modifying an MCP client adapter
 
 Adapters in `src/apm_cli/adapters/client/` inherit shared utilities from
