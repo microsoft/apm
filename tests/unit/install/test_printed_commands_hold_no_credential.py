@@ -55,6 +55,9 @@ _CASES = [
     ("https://user:FAKE0/x@github.com/owner/repo", "FAKE0/x"),  # a slash in the password
     ("https://user:FAKE0 /x@github.com/owner/repo", "FAKE0 /x"),  # a space, then a slash
     ("git:FAKE0/x@github.com:owner/repo", "FAKE0/x"),  # a slash, scheme-less
+    (" https://user:FAKE0/x@github.com/owner/repo", "FAKE0/x"),  # a leading space
+    ("owner/repo/password=FAK", "FAK"),  # a short value after a credential keyword
+    ("owner/repo/token:FAK", "FAK"),  # the same with ":"
 ]
 # Userinfo without a password, long or token-shaped user: printed and recorded as typed.
 _AS_TYPED = [
@@ -120,6 +123,9 @@ def _said(logger: MagicMock) -> str:
         "slash-in-password",
         "spaced-slash-in-password",
         "slash-in-scheme-less-password",
+        "leading-space",
+        "short-password-in-path",
+        "short-token-in-path",
     ],
 )
 def test_the_record_and_its_advice_never_hold_the_credential(
@@ -238,6 +244,28 @@ def test_a_drive_path_holding_an_at_is_recorded_and_printed_as_typed(
     """5054533178 (QL): a Windows drive path is a local path, never user:password@host, so
     it is recorded and printed as typed; redacting it would print a command that installs
     something else."""
+    from apm_cli.install.manifest_journal import shell_words
+
+    journal = _killed_add(workspace, [word])
+
+    assert json.loads(journal.path.read_text(encoding="utf-8"))["packages"] == [word]
+    logger = MagicMock()
+    replay_abandoned_manifest(workspace, logger, workspace / "apm.yml")
+    said = _said(logger)
+    assert f"apm install {shell_words([word])}" in said, said
+    assert "<your-package>" not in said, said
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["owner/repo/tokenizer", "acme/password-manager"],
+    ids=["keyword-prefix", "keyword-name"],
+)
+def test_a_name_holding_a_credential_keyword_without_a_value_is_printed_as_typed(
+    workspace: Path, word: str
+) -> None:
+    """5054670890: only a credential keyword with ":" or "=" and a value is held back; a
+    package name that merely holds the keyword is recorded and printed as typed."""
     from apm_cli.install.manifest_journal import shell_words
 
     journal = _killed_add(workspace, [word])

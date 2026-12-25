@@ -1442,6 +1442,11 @@ _SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
 # A scheme-less ``user:password@host`` whose password holds a "/" or whitespace, which
 # the scheme-less parse stops at; a "//" after the colon is a scheme (5054533178).
 _SCHEMELESS_PASSWORD_RE = re.compile(r"^[^@/:\s]+:(?!//).+@[^@/:\s]+(?:[:/]|$)")
+# A credential keyword with any value in a package word: SECRET_RE's keywords, without the
+# four-character floor its free-text rule needs (5054670890).
+_PACKAGE_KEYWORD_RE = re.compile(
+    r"(?:token|password|secret|authorization|api[_-]?key)\s*[:=]\s*[^\s/]", re.IGNORECASE
+)
 
 
 # A token shape inside a package word: SECRET_RE's shapes with nothing required before
@@ -1456,6 +1461,17 @@ _PACKAGE_TOKEN_RE = re.compile(
 )
 
 
+def _parse_missed_credential(form: str) -> bool:
+    """A credential the URL and scheme-less parses miss in *form*: a credential keyword with
+    any value, a userinfo the parser cuts short at a "/", "?" or "#" (also after a space),
+    or a scheme-less password holding a "/" or whitespace (never a drive path)."""
+    return bool(
+        _PACKAGE_KEYWORD_RE.search(form)
+        or _hidden_userinfo(re.sub(r"\s", "%20", form)) is not None
+        or (_SCHEMELESS_PASSWORD_RE.match(form) and not _LOCAL_PATH_RE.match(form))
+    )
+
+
 def holds_credential(word: str) -> bool:
     """Whether *word* carries a credential; the one rule for every package argument APM
     records or prints (#7874, #7891).
@@ -1467,13 +1483,11 @@ def holds_credential(word: str) -> bool:
     token shape anywhere in the word, and a ``key=value`` with a credential keyword.
     Each form is judged in every bounded decoded spelling.
     """
-    if is_hostile_encoding(word):
+    # Whitespace around the word never hides a credential (5054670872).
+    if is_hostile_encoding(word) or (word != word.strip() and holds_credential(word.strip())):
         return True
     for form in _decodings(word):
-        # A "/", "?" or "#" in the userinfo ends the parser's authority, also after a space.
-        if _hidden_userinfo(re.sub(r"\s", "%20", form)) is not None:
-            return True
-        if _SCHEMELESS_PASSWORD_RE.match(form) and not _LOCAL_PATH_RE.match(form):
+        if _parse_missed_credential(form):
             return True
         users = [schemeless_userinfo(form)]  # a later "://" never hides it
         users += [m.group(1) for m in [_SCP_USER_RE.match(form)] if m]
