@@ -284,7 +284,7 @@ def propagate_existing_registry_source(
     dependency_reference_cls: Any,
     logger: Any | None = None,
 ) -> bool:
-    """Carry an existing registry-sourced entry's source onto a fresh dep_ref.
+    """Carry an existing registry-sourced entry's source and id onto a fresh dep_ref.
 
     A bare CLI positional (e.g. ``owner/repo#1.0.0``) always parses with
     ``source=None``/``"git"`` -- the string parser has no registry
@@ -301,8 +301,9 @@ def propagate_existing_registry_source(
     )
     is_registry = existing_ref is not None and getattr(existing_ref, "source", None) == "registry"
     if is_registry:
-        dep_ref.source = "registry"
-        dep_ref.registry_name = existing_ref.registry_name
+        from apm_cli.install.skill_pin_identity import adopt_declared_id
+
+        adopt_declared_id(dep_ref, existing_ref)
         if logger:
             logger.verbose_detail(
                 f"[i] {identity}: registry source propagated from existing manifest entry"

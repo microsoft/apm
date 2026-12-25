@@ -1,0 +1,20 @@
+{
+  "issue": 7534,
+  "pr": 7608,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall _local/<name>-<version> for a key neither apm.yml nor apm.lock.yaml records said it could not be mapped to a declared local dependency and suggested apm install (without -g at user scope), which changes nothing. It now prints one line saying the key is not installed in this project or in the user scope, exits 1, suggests no action and writes nothing (commands/uninstall/engine._validate_uninstall_packages; scope from remediation.bound_user_scope). While local bundles are deployed at project scope, an unmatched bare name or _local/ key said it was not installed although the bundle was deployed. It now says the name is not an APM dependency, that bundles installed from a path are tracked only by their hooks and that their other files stay until removed by hand, and prints apm uninstall <name> only for a bundle with hooks of that name (commands/uninstall/local_bundle.local_bundle_truth). User scope is #7830.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_an_absent_local_key_is_not_installed_and_changes_nothing[project]",
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_an_absent_local_key_is_not_installed_and_changes_nothing[user]",
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_a_deployed_local_bundle_is_never_called_not_installed[no-hooks]",
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_a_deployed_local_bundle_is_never_called_not_installed[hooks]"
+  ],
+  "why_missed": "Uninstall cells covered declared, ambiguous and installed local keys, never a _local/ key absent from both apm.yml and the lockfile, so no cell executed the printed apm install hint for that branch (Step 9: every printed hint is a test case). The absent-key cells ran with no local bundle deployed, so none checked the line against a bundle installed from a path.",
+  "negative_control": "On main e59e5e08 src both cases fail: the output is '_local/ghost-pkg-1.0.0 could not be mapped to one declared local dependency. Run 'apm install' ...'. The bare-name control and the installed-key uninstall pass on main and on head. On main 5921a30d src both deployed-bundle cells fail: 'kit is not installed: no apm.yml dependency or local bundle has that name' and '_local/kit-1.0.0 could not be mapped to one declared local dependency'; at 07024e55 src both fail with '_local/kit-1.0.0 is not installed in this project.'"
+}

@@ -16,7 +16,7 @@ import pytest
 
 from apm_cli.commands.compile.watcher import APMFileHandler
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I7")]
 
 
 def _handler() -> tuple[APMFileHandler, list[str]]:
@@ -41,6 +41,7 @@ def test_a_rename_onto_apm_yml_rebuilds_from_where_it_landed(tmp_path: Path) -> 
     handler.on_moved(_event(tmp_path / ".apm.yml.tmp", manifest))
 
     assert rebuilt == [str(manifest)]
+    assert manifest.read_text(encoding="ascii") == "name: p\nversion: 1.0.0\n"
 
 
 def test_a_created_primitive_rebuilds_once_inside_the_debounce(tmp_path: Path) -> None:
@@ -52,6 +53,7 @@ def test_a_created_primitive_rebuilds_once_inside_the_debounce(tmp_path: Path) -
     handler.on_modified(_event(rule))  # the write that follows, inside the window
 
     assert rebuilt == [str(rule)]
+    assert rule.read_text(encoding="ascii") == "rule\n"
 
 
 @pytest.mark.parametrize(

@@ -253,7 +253,7 @@ def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
 
     if not ctx.preview_mcp_dependencies:
         return ()
-    decision = service_preflight_decision(ctx)
+    decision = service_preflight_decision(ctx, exact=True)
     if decision is None:
         return ()
     filters = ctx.lsp_preflight
@@ -382,7 +382,11 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         )
     except Exception:  # the real install reports an unreadable manifest, lock or target
         return
-    from apm_cli.install.overlay_services import team_service_decision, team_service_runtime
+    from apm_cli.install.overlay_services import (
+        mcp_service_decision,
+        team_service_decision,
+        team_service_runtime,
+    )
 
     # The preview judges the service write's own projection and runtime filter.
     decision = team_service_decision(ctx, requested, package)
@@ -408,7 +412,11 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         mcp_deps=mcp_deps,
         existing_lock=existing_lock,
         prepared_lsp=prepared_lsp,
-        target_context=(apm_config, decision, ctx.scope),
+        target_context=(
+            apm_config,
+            mcp_service_decision(ctx, requested, package, team=decision),
+            ctx.scope,
+        ),
         dry_run=True,
         runtime=runtime,
     )

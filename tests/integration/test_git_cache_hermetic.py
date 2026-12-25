@@ -157,17 +157,9 @@ class TestGetCheckout:
 
         assert result == recreated
         mock_evict.assert_called_once_with(checkout_dir)
-        mock_ensure.assert_called_once_with(
-            url, cache_shard_key(url), sha, env=None, partial=False, contact=None
-        )
+        mock_ensure.assert_called_once_with(url, cache_shard_key(url), sha, env=None, partial=False)
         mock_create.assert_called_once_with(
-            url,
-            cache_shard_key(url),
-            sha,
-            env=None,
-            sparse_paths=None,
-            promisor_url=None,
-            contact=None,
+            url, cache_shard_key(url), sha, env=None, sparse_paths=None, promisor_url=None
         )
 
     def test_refresh_ignores_existing_checkout(self, tmp_path: Path) -> None:
@@ -212,16 +204,10 @@ class TestGetCheckout:
 
         assert result == checkout_dir
         mock_ensure.assert_called_once_with(
-            url, cache_shard_key(url), sha, env={"A": "1"}, partial=False, contact=None
+            url, cache_shard_key(url), sha, env={"A": "1"}, partial=False
         )
         mock_create.assert_called_once_with(
-            url,
-            cache_shard_key(url),
-            sha,
-            env={"A": "1"},
-            sparse_paths=None,
-            promisor_url=None,
-            contact=None,
+            url, cache_shard_key(url), sha, env={"A": "1"}, sparse_paths=None, promisor_url=None
         )
 
 
@@ -475,7 +461,7 @@ class TestEnsureBareRepo:
 
         assert result == bare_dir
         mock_fetch.assert_called_once_with(
-            bare_dir, "https://example.com/repo.git", "b" * 40, env=None, contact=None
+            bare_dir, "https://example.com/repo.git", "b" * 40, env=None
         )
 
     def test_cold_miss_clones_and_lands_atomically(self, cache: GitCache, remote: _Remote) -> None:

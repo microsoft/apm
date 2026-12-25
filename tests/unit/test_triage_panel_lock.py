@@ -269,6 +269,15 @@ def test_triage_source_and_compiled_writers_are_advisory_only() -> None:
         for name, job in lock["jobs"].items()
         if "copilot-requests" in (job.get("permissions") or {})
     } == {"agent", "detection"}
+    # The CLI Consistency Checker gets the same Copilot write, on the same two jobs (#7851).
+    checker = yaml.safe_load(
+        LOCK_PATH.with_name("cli-consistency-checker.lock.yml").read_text(encoding="utf-8")
+    )
+    assert {
+        name
+        for name, job in checker["jobs"].items()
+        if "copilot-requests" in (job.get("permissions") or {})
+    } == {"agent", "detection"}
 
     configs = {}
     for job in lock["jobs"].values():

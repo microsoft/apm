@@ -299,6 +299,7 @@
         "src/apm_cli/install/scoped_resolver.py",
         "src/apm_cli/install/skill_pin_identity.py",
         "src/apm_cli/install/skill_winners.py",
+        "src/apm_cli/install/split_registry_id.py",
         "src/apm_cli/integration/same_name_winners.py",
         "src/apm_cli/integration/skill_selection.py"
       ],
@@ -451,7 +452,8 @@
         "src/apm_cli/security/executables_support.py",
         "src/apm_cli/security/exec_kinds.py",
         "src/apm_cli/install/local_bundle_pending.py",
-        "src/apm_cli/install/exec_skip_reasons.py"
+        "src/apm_cli/install/exec_skip_reasons.py",
+        "src/apm_cli/commands/approve_unlocked.py"
       ],
       "guards": ["install-deployment-approval-store-identity",
         "install-deployment-approve-command",
@@ -524,7 +526,9 @@
       "id": "retired-render-stale",
       "decision": "Audit stale-render proof: a drifted file is stale, not drift, only when its lock hash matches and its bytes equal a retired renderer's output for the same locked inputs; the add-only retired render table (#6382)",
       "owner": "install/retired_renders.py (RETIRED_RENDERS, note_render_inputs, mark_stale, split_stale, stale_check)",
-      "selectors": ["src/apm_cli/install/retired_renders.py"],
+      "selectors": [
+        "src/apm_cli/install/retired_renders.py"
+      ],
       "guards": ["install-deployment-retired-render-stale"]
     },
     {
@@ -694,9 +698,10 @@
     {
       "id": "bundle-admission-owner",
       "decision": "Which org policy, integrity check and lockfile record apply when a bundle deploys, for every bundle deploy entry point (#4080); the package identities a local bundle presents to the org dependency deny list, and the org dependency policy apm pack applies before it ships dependency content",
-      "owner": "install/bundle_admission.py (admit_bundle runs the install policy preflight and the require_hashes integrity decision; bundle_policy_subjects names the bundle and the packages it records; record_unpacked_files records through DeploymentLedgerCodec.record_local_bundle_files); entry points: install/local_bundle_handler.py install_local_bundle, commands/pack.py unpack_cmd, bundle/packer.py pack_bundle through bundle/pack_policy.py pack_policy_preflight",
+      "owner": "install/bundle_admission.py (admit_bundle runs the install policy preflight and the require_hashes integrity decision; bundle_policy_subjects names the bundle and the packages it records; record_unpacked_files records through DeploymentLedgerCodec.record_local_bundle_files); the typed install options the step for a changed bundle repeats are install/typed_options.py (typed_install_options, #7593); entry points: install/local_bundle_handler.py install_local_bundle, commands/pack.py unpack_cmd, bundle/packer.py pack_bundle through bundle/pack_policy.py pack_policy_preflight",
       "selectors": [
         "src/apm_cli/install/bundle_admission.py",
+        "src/apm_cli/install/typed_options.py",
         "src/apm_cli/bundle/pack_policy.py"
       ],
       "guards": ["install-deployment-bundle-admission-owner"]

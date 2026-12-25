@@ -472,7 +472,7 @@ def log_frozen_install_error(error: FrozenInstallError, logger: InstallLogger) -
     for reason in error.reasons:
         logger.error_detail(reason)
     if tip := frozen_install_tip(error):
-        logger.info(tip)
+        logger.error_tip(tip)
 
 
 def log_authentication_error(error: AuthenticationError, logger: InstallLogger) -> None:
@@ -480,7 +480,7 @@ def log_authentication_error(error: AuthenticationError, logger: InstallLogger) 
     logger.error(str(error))
     if error.diagnostic_context:
         logger.error_detail(error.diagnostic_context)
-    logger.info("Tip: run 'apm doctor' to diagnose auth and connectivity.")
+    logger.error_tip("Tip: run 'apm doctor' to diagnose auth and connectivity.")
 
 
 def render_apm_dependency_failure(
@@ -605,3 +605,44 @@ def refuse_policy_transitive(view: CurrentMcpConfigView, admission: McpAdmission
 def frozen_unrecorded_reason(service: str, name: str, target: str) -> str:
     """One ``--frozen`` refusal line for an unrecorded service claim."""
     return f"  - {service} server {name!a} target {target!a} ownership is not recorded in apm.lock.yaml"
+
+
+def refuse_non_bundle_archive(_probe: Path, packages) -> None:
+    """Refuse an archive path ``apm install`` cannot deploy as a plugin bundle (#7923).
+
+    A path that is not a recognised bundle falls through to the dependency
+    pipeline only as a directory (a local-path install); an archive is refused.
+    """
+    import click
+
+    from ..core.remediation import (
+        BUNDLE_REPACK_PLUGIN,
+        LEGACY_BUNDLE_UNPACK,
+        REGISTRY_PACKAGE_INSTALL,
+        either_sentence,
+    )
+
+    # IM7: path exists but isn't a recognised bundle.  For archive
+    # extensions (.zip / .tar.gz / .tgz) raise a targeted UsageError
+    # instead of falling through to the registry clone path.
+    # For bare directories we still fall through, because
+    # ``apm install ./packages/source-pkg`` is a supported local-path
+    # install that goes through the dependency-resolver pipeline.
+    _suffix = _probe.name.lower()
+    if _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
+        # Distinguish legacy --format apm bundles (apm.lock.yaml
+        # present, plugin.json absent) from arbitrary tarballs so
+        # the error message guides the user to the right next step.
+        from ..bundle.local_bundle import _looks_like_legacy_apm_bundle
+
+        if _looks_like_legacy_apm_bundle(_probe):
+            raise click.UsageError(
+                f"'{packages[0]}' was packed with '--format apm' (legacy format). "
+                "'apm install <bundle>' requires the plugin format. "
+                f"{either_sentence(BUNDLE_REPACK_PLUGIN, LEGACY_BUNDLE_UNPACK)}"
+            )
+        raise click.UsageError(
+            f"'{packages[0]}' is not a valid APM bundle archive "
+            "(no plugin.json found at the bundle root). "
+            f"{either_sentence(REGISTRY_PACKAGE_INSTALL, BUNDLE_REPACK_PLUGIN)}"
+        )

@@ -483,14 +483,9 @@ def test_the_tag_only_commit_probe_never_lazy_fetches(tmp_path: Path) -> None:
 
     staged = tmp_path / "staged"
     sp.run(["git", "init", "-q", "--bare", str(staged)], check=True)  # no ref names the sha
+    cache._contacts["https://github.com/o/r"] = "git@github.com:o/r.git"
     with patch("apm_cli.cache.git_cache.run_git_text", side_effect=fake_run):
-        cache._fetch_tag_only_commit(
-            staged,
-            "https://github.com/o/r",
-            "a" * 40,
-            partial=True,
-            contact="git@github.com:o/r.git",
-        )
+        cache._fetch_tag_only_commit(staged, "https://github.com/o/r", "a" * 40, partial=True)
 
     probes = [env for args, env in calls if "cat-file" in args]
     assert probes, calls
@@ -525,7 +520,7 @@ def test_a_sparse_checkout_reached_over_a_contact_keeps_its_canonical_origin(tmp
     instead of rebuilding it (#7483 review)."""
     _work, bare, sha = _contact_world(tmp_path)
     cache = GitCache(tmp_path / "cache")
-    kwargs = {"locked_sha": sha, "sparse_paths": ["alpha"], "contact": bare.as_uri()}
+    kwargs = {"locked_sha": sha, "sparse_paths": ["alpha"], "contact_url": bare.as_uri()}
 
     checkout = cache.get_checkout(_CANONICAL, sha, **kwargs)
 
@@ -551,13 +546,16 @@ def test_a_warm_partial_bare_fetching_over_a_contact_stays_trusted(tmp_path: Pat
     work, bare, first = _contact_world(tmp_path)
     cache = GitCache(tmp_path / "cache")
     contact = bare.as_uri()
-    cache.get_checkout(_CANONICAL, first, locked_sha=first, sparse_paths=["alpha"], contact=contact)
+    cache.get_checkout(
+        _CANONICAL, first, locked_sha=first, sparse_paths=["alpha"], contact_url=contact
+    )
     second = _push_second_commit(work, bare)
 
     checkout = cache.get_checkout(
-        _CANONICAL, second, locked_sha=second, sparse_paths=["alpha"], contact=contact
+        _CANONICAL, second, locked_sha=second, sparse_paths=["alpha"], contact_url=contact
     )
 
     assert (checkout / "alpha" / "file.txt").read_text(encoding="utf-8") == "alpha two\n"
     bare_dir = cache._db_root / (cache_shard_key(_CANONICAL) + _PARTIAL_BARE_SUFFIX)
-    assert cache._bare_trusted(bare_dir, url=_CANONICAL)
+    # A later run, which has no contact, still trusts the bare.
+    assert GitCache(tmp_path / "cache")._bare_trusted(bare_dir, url=_CANONICAL)

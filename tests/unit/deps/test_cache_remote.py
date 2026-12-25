@@ -168,7 +168,7 @@ def test_a_shorthand_row_an_ssh_source_named_keys_its_remote_and_contacts_its_us
     github.com's HTTPS cache key, and the cache contacts that source's user, never
     ``git@`` (PR #7725 review, #7482)."""
     from apm_cli.core.ssh_origins import note_ssh_source
-    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.cache_remote import ssh_source_contact
     from apm_cli.deps.github_downloader import GitHubPackageDownloader
 
     for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
@@ -178,7 +178,7 @@ def test_a_shorthand_row_an_ssh_source_named_keys_its_remote_and_contacts_its_us
     dep = DependencyReference.parse(row)
 
     key = cache_remote(dep)
-    reached = cache_contact(GitHubPackageDownloader(), dep, key) or key
+    reached = ssh_source_contact(GitHubPackageDownloader(), dep, key) or key
 
     assert key == remote
     assert reached == contact
@@ -201,7 +201,7 @@ def test_a_user_written_ssh_reference_contacts_its_ssh_remote(
     and the cache contacts its SSH URL, with or without ``--ssh``, so a cold install
     makes no HTTPS cache clone first; an explicit ``https://`` reference keeps
     contacting HTTPS (#7483 review)."""
-    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.cache_remote import ssh_source_contact
     from apm_cli.deps.github_downloader import GitHubPackageDownloader
     from apm_cli.deps.transport_selection import ProtocolPreference
 
@@ -214,7 +214,7 @@ def test_a_user_written_ssh_reference_contacts_its_ssh_remote(
     key = cache_remote(dep, cli_pref=pref) if ssh_flag else cache_remote(dep)
 
     assert key == "https://github.com/o/r"
-    assert (cache_contact(downloader, dep, key) or key) == contact
+    assert (ssh_source_contact(downloader, dep, key) or key) == contact
 
 
 @pytest.mark.parametrize(
@@ -279,7 +279,7 @@ def test_a_marketplace_derived_ssh_reference_keeps_mains_cache_contact(monkeypat
     ``ssh://`` source keeps main's cache contact; only a user-written one switches."""
     from dataclasses import replace
 
-    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.cache_remote import ssh_source_contact
     from apm_cli.deps.github_downloader import GitHubPackageDownloader
 
     for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
@@ -291,4 +291,44 @@ def test_a_marketplace_derived_ssh_reference_keeps_mains_cache_contact(monkeypat
     key = cache_remote(dep)
 
     assert key == "https://github.com/o/r"
-    assert cache_contact(GitHubPackageDownloader(), dep, key) is None
+    assert ssh_source_contact(GitHubPackageDownloader(), dep, key) is None
+
+
+@pytest.mark.parametrize(
+    ("declared", "contact"),
+    [
+        ("gitlab.com/acme/tools", "git@gitlab.com:acme/tools.git"),
+        ("gitea.example.org/acme/tools", "git@gitea.example.org:acme/tools.git"),
+        ("ado.corp.example.com/org/proj/_git/tools", "git@ado.corp.example.com:org/proj/tools.git"),
+    ],
+    ids=["gitlab", "generic", "ado-server"],
+)
+def test_ssh_contacts_the_ssh_url_and_keeps_the_key(declared: str, contact: str) -> None:
+    """#7754: under --ssh these shorthands key their canonical HTTPS URL and contact SSH."""
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep = DependencyReference.parse(declared)
+    assert cache_contact(dep, cli_pref=ProtocolPreference.SSH) == contact
+    assert cache_remote(dep, cli_pref=ProtocolPreference.SSH) == dep.to_github_url()
+    # Without --ssh the contact is the key, as on main.
+    assert cache_contact(dep) == cache_remote(dep) == dep.to_github_url()
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "github.com/acme/tools",  # GitHub shorthands keep their transport (out of scope)
+        "dev.azure.com/o/p/_git/r",  # Azure DevOps Services already keys SSH (#7307)
+        "git.example.com:8443/team/repo",  # --ssh moves this port: the key is SSH already
+        "ssh://git@gitlab.com/acme/tools.git",  # an explicit scheme wins
+        "https://gitlab.com/acme/tools.git",
+    ],
+)
+def test_every_other_dependency_contacts_its_key(declared: str) -> None:
+    from apm_cli.deps.cache_remote import cache_contact
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    dep = DependencyReference.parse(declared)
+    pref = ProtocolPreference.SSH
+    assert cache_contact(dep, cli_pref=pref) == cache_remote(dep, cli_pref=pref)
