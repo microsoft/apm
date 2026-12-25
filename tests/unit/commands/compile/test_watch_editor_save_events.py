@@ -84,6 +84,7 @@ def test_an_event_for_a_path_already_gone_never_rebuilds(tmp_path: Path) -> None
     handler.on_moved(_event(tmp_path / "x.tmp", tmp_path / "apm.yml"))
 
     assert rebuilt == []
+    assert not (tmp_path / "apm.yml").exists()
 
 
 @pytest.mark.parametrize("filename", ["tabs.instructions.md", "SKILL.md"])

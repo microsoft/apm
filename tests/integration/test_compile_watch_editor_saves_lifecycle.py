@@ -226,6 +226,7 @@ def test_a_truncate_then_write_save_of_a_primitive_ends_fresh(
     after, alive, project = _watch(tmp_path, apm_binary_path, save)
 
     assert alive, after
+    assert after.isascii(), after
     assert after.count("Recompiled to") == 1, after
     assert "Traceback" not in after and "[x]" not in after, after
     assert "Prefer tabs." in (project / "AGENTS.md").read_text(encoding="utf-8"), after
