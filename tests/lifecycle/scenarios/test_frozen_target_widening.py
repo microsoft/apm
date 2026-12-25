@@ -784,11 +784,11 @@ def test_a_cowork_skill_with_some_lock_rows_missing_and_no_install_record_is_kep
     assert law_c.capture(roots) == settled, "a second install changed the user scope"
 
 
-def _skill_package(world, name: str, description: str) -> None:
-    """Local package *name* shipping skill ``s``: SKILL.md beside a shared ref.md."""
-    skill = world.project / f"pkgs/{name}/.apm/skills/s"
+def _skill_package(world, name: str, description: str, skill_name: str = "s") -> None:
+    """Local package *name* shipping skill *skill_name*: SKILL.md beside a ref.md."""
+    skill = world.project / f"pkgs/{name}/.apm/skills/{skill_name}"
     skill.mkdir(parents=True)
-    body = f"---\nname: s\ndescription: {description}\n---\nSee [ref](ref.md).\n"
+    body = f"---\nname: {skill_name}\ndescription: {description}\n---\nSee [ref](ref.md).\n"
     (skill / "SKILL.md").write_text(body, encoding="ascii")
     (skill / "ref.md").write_text("ref\n", encoding="ascii")
     (world.project / f"pkgs/{name}/apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", "ascii")
@@ -799,11 +799,13 @@ def _lock_rows(world) -> dict[str, list[str] | None]:
     return {dep["repo_url"]: dep.get("deployed_files") for dep in lock["dependencies"]}
 
 
-# Each case: (lock rows of pa's skill dropped, pb listed before pa in apm.yml).
+# Each case: (lock rows of pa's skill dropped, pb listed before pa in apm.yml, the name
+# of pb's skill). A different name is the control: pb records its own skill only.
 _OVERLAP_CASES = {
-    "folder-and-ref-rows-pb-first": (("", "/ref.md"), True),
-    "folder-and-ref-rows-pa-first": (("", "/ref.md"), False),
-    "folder-row-pb-first": (("",), True),
+    "folder-and-ref-rows-pb-first": (("", "/ref.md"), True, "s"),
+    "folder-and-ref-rows-pa-first": (("", "/ref.md"), False, "s"),
+    "folder-row-pb-first": (("",), True, "s"),
+    "different-skill-name-pb-first": (("", "/ref.md"), True, "t"),
 }
 
 
@@ -813,12 +815,13 @@ def test_a_skipped_skill_never_takes_another_packages_files(lifecycle_world, cas
     the folder holds a file of the user's own, so it is kept. pb ships a skill also
     named ``s``. ``apm install --no-frozen`` records none of pa's files under pb, in
     either order: pa's own receipt recovers its rows, another package's receipt never
-    does. pa's files stay byte-equal, and ``apm uninstall pb`` leaves them in place."""
+    does. pa's files stay byte-equal, and ``apm uninstall pb`` leaves them in place.
+    Control: a pb skill of another name is pb's alone, and its uninstall removes it."""
     world = lifecycle_world
-    dropped, pb_first = _OVERLAP_CASES[case]
+    dropped, pb_first, pb_skill = _OVERLAP_CASES[case]
     use_policy(world, "allow")
     _skill_package(world, "pa", "A")
-    _skill_package(world, "pb", "B")
+    _skill_package(world, "pb", "B", pb_skill)
     manifest_path = world.project / "apm.yml"
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     manifest["targets"] = ["claude"]
@@ -848,7 +851,9 @@ def test_a_skipped_skill_never_takes_another_packages_files(lifecycle_world, cas
     said = " ".join((installed.stdout + installed.stderr).split())
     assert installed.returncode == 0, said
     rows = _lock_rows(world)
-    assert not rows["_local/pb"], rows
+    own = f".claude/skills/{pb_skill}"
+    expected = [own, f"{own}/SKILL.md", f"{own}/ref.md"] if pb_skill != "s" else None
+    assert rows["_local/pb"] == expected, rows
     assert rows["_local/pa"] == files, rows
     assert {p.name: p.read_bytes() for p in sorted(folder.iterdir())} == shipped, said
 
@@ -858,3 +863,5 @@ def test_a_skipped_skill_never_takes_another_packages_files(lifecycle_world, cas
     assert removed.returncode == 0, said
     assert {p.name: p.read_bytes() for p in sorted(folder.iterdir())} == shipped, said
     assert _lock_rows(world) == {"_local/pa": files}, said
+    if pb_skill != "s":
+        assert not (world.project / own).exists(), said

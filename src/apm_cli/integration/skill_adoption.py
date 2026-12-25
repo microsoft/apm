@@ -196,7 +196,7 @@ def keep_shipped_members(
 def own_receipt_baseline(
     session: Any, owner: str | None
 ) -> Callable[[Path, Sequence[Any]], str | None]:
-    """The session's baseline, trusted only for a receipt *owner* holds (#7982 review).
+    """The session's baseline, trusted only for a receipt *owner* holds (#7990).
 
     A rowless member is recovered into the package being installed only on that
     package's own receipt: another package's receipt for the same path (two packages

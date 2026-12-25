@@ -13,8 +13,10 @@
     "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[folder-and-ref-rows-pb-first]",
     "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[folder-and-ref-rows-pa-first]",
     "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[folder-row-pb-first]",
-    "tests/unit/integration/test_skill_adoption.py::test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt"
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[different-skill-name-pb-first]",
+    "tests/unit/integration/test_skill_receipt_owner.py::test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt[own-receipt]",
+    "tests/unit/integration/test_skill_receipt_owner.py::test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt[another-packages-receipt]"
   ],
   "why_missed": "#7697's cells kept or recovered the files of one package only; no cell had a second package ship a skill of the same name, so the receipt's owner was never compared with the package being installed.",
-  "negative_control": "#7918 head 7d3e61c3: the [folder-and-ref-rows-pb-first] cell fails (pb's lock row holds .claude/skills/s/ref.md) and the unit cell fails (another owner's receipt adopts SKILL.md). Mutations, each killed: keep_shipped_members uses session.baseline (the lifecycle cell fails); the rowless adoption uses session.baseline (the unit cell fails)."
+  "negative_control": "#7918 head 7d3e61c3: the [folder-and-ref-rows-pb-first] cell fails (pb's lock row holds .claude/skills/s/ref.md) and the unit cell's [another-packages-receipt] case fails (another owner's receipt adopts SKILL.md). The mutation 'any valid owner accepted as baseline', applied at each site, is killed: keep_shipped_members back to session.baseline (the lifecycle cell fails); the rowless adoption back to session.baseline (the unit cell fails)."
 }
