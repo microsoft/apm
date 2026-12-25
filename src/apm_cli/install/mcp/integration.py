@@ -631,8 +631,7 @@ def run_mcp_integration(  # noqa: PLR0913
         if should_install and old_mcp_target_servers and heal_basis is not None
         else RetiredMcpClaims({}, {})
     )
-    # A --frozen install moved these servers and they are no longer
-    # declared: their .mcp.json entry is removed on the same proof as adoption.
+    # Undeclared servers a --frozen install moved lose their .mcp.json entry on adoption's proof.
     undeclared_moved = moved_root_entry_fingerprints(
         retired_owned.moved_unrecorded - MCPIntegrator.get_server_names(mcp_deps),
         project_root=project_root,
