@@ -591,12 +591,15 @@ def _refuse_corrupt_bundle_hash(lockfile: Any, lock_path: Path, logger: Any) -> 
         sys.exit(1)
 
 
-def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) -> list[str]:
+def _unproven_bundle_hooks(
+    root: Path, targets: Any, slug: str, lock_dir: Path, kept: list | None = None
+) -> list[str]:
     """Refusal lines for *slug*'s hooks APM cannot prove it wrote (R94b).
 
     Merged entries follow the one identity rule; a hook file or script whose
     bytes no longer match its lock hash, that has no lock hash, or that is
     no longer a regular file is refused. A file the user deleted is not named.
+    A moved entry is never refused: its kept line goes to *kept* (#7744).
     """
     from ...deps.lockfile import LockFile, get_lockfile_path
     from ...install.local_bundle_hook_trust import (
@@ -605,17 +608,16 @@ def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) 
         _script_path,
         local_bundle_paths,
     )
-    from ...integration.hook_ownership import (
-        LocalBundleMarkers,
-        _refusal_note,
-        edited_entry_notice,
-    )
+    from ...integration.hook_edited_notice import edited_entry_notice
+    from ...integration.hook_ownership import LocalBundleMarkers, _refusal_note
     from ...utils.content_hash import compute_file_hash
 
     lines = [
         line
         for target in targets or ()
-        for line in edited_entry_notice(root, target, LocalBundleMarkers(slug), slug, refusing=True)
+        for line in edited_entry_notice(
+            root, target, LocalBundleMarkers(slug), slug, refusing=True, kept_lines=kept
+        )
     ]
     lockfile = LockFile.read(get_lockfile_path(lock_dir))
     recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
@@ -744,9 +746,14 @@ def _refuse_unproven_bundle_hooks(
     from .recorded_targets import stop_refused_uninstall
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
+    kept: list[str] = []
     lines = [
-        line for slug in slugs for line in _unproven_bundle_hooks(root, targets, slug, lock_dir)
+        line
+        for slug in slugs
+        for line in _unproven_bundle_hooks(root, targets, slug, lock_dir, kept)
     ]
+    for line in dict.fromkeys(kept):  # named, then cleanup keeps it: exit 0 (#7744)
+        logger.warning(line)
     if lines:
         then = _retry(slugs, bundle_scope, user_scope, restored=True)
         remedy = (

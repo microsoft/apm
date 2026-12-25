@@ -166,4 +166,5 @@ def clone(template: World, dest: Path) -> World:
         },
         cache_root=moved(template.cache_root) if template.cache_root else None,
         user_cwd=moved(template.user_cwd) if template.user_cwd else None,
+        watched={key: moved(path) for key, path in template.watched.items()},
     )
