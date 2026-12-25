@@ -1,5 +1,6 @@
 {
   "issue": 8020,
+  "pr": 8024,
   "fixed_in": "Unreleased",
   "summary": "Three package-word shapes kept a credential in the install record and in printed retries after #7901: a credential keyword whose short value starts with '/', a URL whose userinfo follows percent-encoded whitespace, and a scheme-relative '//user:password@host' whose password holds a '/'. holds_credential now counts a keyword value that starts with '/', strips each decoded spelling before judging it, and reads a scheme-relative reference as a URL for the cut-short userinfo check.",
   "failure_modes": [
