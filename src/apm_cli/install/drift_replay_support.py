@@ -291,10 +291,9 @@ class HookRecordReplay:
         """Whether install adopts an exact twin of a row, by its own rule: adoption_pattern."""
         from apm_cli.integration.hook_merge_keeps import adoption_pattern, runs_script
         from apm_cli.integration.hook_ownership import (
-            _leaf_identities,
-            _no_lock,
             dependency_hook_source_marker,
             dependency_hook_sources,
+            resolve_hook_source_markers,
             target_user_scope,
         )
 
@@ -303,47 +302,43 @@ class HookRecordReplay:
         path = os.path.abspath(json_path)
         target = next(t for t in self.targets if path in merged_config_paths(root, [t]))
         user_scope = target_user_scope(target)
-        folders: dict[str, str] = {}
-        by_leaf: dict[str, set[str]] = {}
-        for locked in self.lockfile.get_all_dependencies():
+        deps: dict[str, tuple[object, str]] = {}
+        for locked in self.lockfile.get_package_dependencies():
             ref = locked.to_dependency_ref()
-            canonical = dependency_hook_source_marker(ref)
-            leaf = ref.get_install_path(Path("m")).name
-            by_leaf.setdefault(leaf, set()).add(canonical)
-            if not getattr(locked, "is_mcp", False):
-                folders[canonical] = leaf
+            deps[dependency_hook_source_marker(ref)] = (ref, ref.get_install_path(Path("m")).name)
         dep_sources: set[str] | None = None
         patterns: dict = {}
-
-        def _owner_markers(owner: str, name: str) -> frozenset[str]:
-            markers = {owner}
-            if owner == name:
-                return frozenset(markers)
-            if owner in folders:
-                if by_leaf.get(name) != {owner}:
-                    return frozenset(markers)
-                if not user_scope:
-                    markers.add(name)
-                elif name != "_local":
-                    shared, shared_readable = _leaf_identities(root, name)
-                    if (shared_readable and not shared) or (not shared_readable and _no_lock(root)):
-                        markers.add(name)
-            elif owner.startswith("_local/"):
-                nonlocal dep_sources
-                if dep_sources is None:
-                    dep_sources = dependency_hook_sources(root)
-                if name not in dep_sources:
-                    markers.add(name)
-            return frozenset(markers)
 
         def adopts(event: str, row: dict) -> bool:
             owner = row.get("_apm_source")
             if not isinstance(owner, str):
                 return False
             if owner not in patterns:
-                # A root-local owner is "_local" or "_local/<project name>".
-                name = folders.get(owner, owner.rpartition("/")[2])
-                markers = _owner_markers(owner, name)
+                if owner in deps:
+                    ref, name = deps[owner]
+                    primary, legacy = resolve_hook_source_markers(
+                        owner,
+                        name,
+                        root,
+                        dependency_ref=ref,
+                        lockfile=self.lockfile,
+                        user_scope=user_scope,
+                    )
+                else:
+                    # A root-local owner is "_local" or "_local/<project name>".
+                    name = owner.rpartition("/")[2]
+                    root_local = owner == "_local" or owner.startswith("_local/")
+                    nonlocal dep_sources
+                    if root_local and dep_sources is None:
+                        dep_sources = dependency_hook_sources(root)
+                    primary, legacy = resolve_hook_source_markers(
+                        owner,
+                        name,
+                        root,
+                        root_local=root_local,
+                        dependency_sources=dep_sources,
+                    )
+                markers = frozenset({primary, *legacy})
                 patterns[owner] = adoption_pattern(
                     json_path, markers, self.tracked, name, target, root, user_scope
                 )

@@ -17,9 +17,6 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-from apm_cli.install.drift_replay_support import HookRecordReplay
-from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
@@ -82,24 +79,10 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str) -> _World:
     )
 
 
-def _replay_expected_with_record_marker(
-    world: _World, scratch_root: Path, *, use_legacy_marker: bool
-) -> dict:
-    """Build a HookRecordReplay where the live sidecar holds only PostToolUse under
-    either the legacy leaf marker ('hookpkg') or the canonical marker, while
-    PreToolUse (running ./run.sh) is an unowned exact twin in the live config."""
-    target = KNOWN_TARGETS["claude"]
-    lock = LockFile.read(get_lockfile_path(world.root))
-    assert lock is not None
-
-    # Copy the clean install's config and sidecar into scratch as the replay output.
-    for rel in (world.config, world.record):
-        dst = scratch_root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes((world.root / rel).read_bytes())
-
-    # On disk: drop PreToolUse from the sidecar so PreToolUse is an unowned exact twin,
-    # and keep only PostToolUse under either the legacy marker or the canonical marker.
+def _seed_partial_record(world: _World, *, use_legacy_marker: bool) -> dict:
+    """Drop PreToolUse from the sidecar so PreToolUse is an unowned exact twin,
+    keeping only PostToolUse under either the legacy leaf marker or canonical marker."""
+    before = json.loads((world.root / world.config).read_text(encoding="utf-8"))
     record_path = world.root / world.record
     rows = json.loads(record_path.read_text(encoding="utf-8"))
     canonical = rows["PostToolUse"][0]["_apm_source"]
@@ -108,70 +91,66 @@ def _replay_expected_with_record_marker(
     if use_legacy_marker:
         rows["PostToolUse"][0]["_apm_source"] = "hookpkg"
     record_path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-
-    tracked = [f for dep in lock.get_all_dependencies() for f in (dep.deployed_files or ())]
-    replay = HookRecordReplay(
-        scratch_root=scratch_root,
-        project_root=world.root,
-        specs=merge_hook_config_projection_specs([target]),
-        targets=(target,),
-        tracked=tracked,
-        lockfile=lock,
-    )
-    return json.loads(replay.expected(world.config).decode("utf-8"))
-
-
-def test_audit_replay_judges_legacy_marker_recorded_like_install(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """With rows only under a legacy marker, audit replay must treat the package as
-    recorded and omit the unowned PreToolUse twin, matching install's _recorded."""
-    world = _world(tmp_path, apm_binary_path, "claude")
-    world.run("install")
-
-    expected = _replay_expected_with_record_marker(
-        world, tmp_path / "scratch", use_legacy_marker=True
-    )
-
-    # PreToolUse is an unowned exact twin and hookpkg IS recorded under its legacy marker,
-    # so install does not adopt PreToolUse and audit must not expect a PreToolUse record.
-    assert "PreToolUse" not in expected
-    assert "PostToolUse" in expected
-
-
-def test_audit_replay_canonical_marker_control_keeps_existing_result(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """Control: rows under the exact canonical marker keep today's result."""
-    world = _world(tmp_path, apm_binary_path, "claude")
-    world.run("install")
-
-    expected = _replay_expected_with_record_marker(
-        world, tmp_path / "scratch", use_legacy_marker=False
-    )
-
-    assert "PreToolUse" not in expected
-    assert "PostToolUse" in expected
-
-    # And a subsequent clean install + audit --ci converges with no drift.
-    world.run("install")
-    world.run("audit", "--ci")
+    return before
 
 
 def test_legacy_marker_record_converges_through_install_and_audit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """End-to-end CLI check: starting from a sidecar holding only a legacy marker row,
-    install leaves the unowned twin untouched (no duplication) and audit --ci passes."""
+    """Starting from a sidecar holding only a legacy marker row, install leaves the
+    unowned twin untouched (no duplication) and audit --ci reports no drift."""
     world = _world(tmp_path, apm_binary_path, "claude")
     world.run("install")
-    before = json.loads((world.root / world.config).read_text(encoding="utf-8"))
-    record_path = world.root / world.record
-    rows = json.loads(record_path.read_text(encoding="utf-8"))
-    del rows["PreToolUse"]
-    rows["PostToolUse"][0]["_apm_source"] = "hookpkg"
-    record_path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    before = _seed_partial_record(world, use_legacy_marker=True)
 
     world.run("install")
     assert json.loads((world.root / world.config).read_text(encoding="utf-8")) == before
-    world.run("audit", "--ci")
+    after_record = json.loads((world.root / world.record).read_text(encoding="utf-8"))
+    assert "PreToolUse" not in after_record
+    assert "PostToolUse" in after_record
+
+    audit_output = world.run("audit", "--ci")
+    assert audit_output.isascii()
+
+
+def test_canonical_marker_record_control_converges_through_install_and_audit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: starting from a sidecar holding only the canonical marker row,
+    install leaves the unowned twin untouched and audit --ci reports no drift."""
+    world = _world(tmp_path, apm_binary_path, "claude")
+    world.run("install")
+    before = _seed_partial_record(world, use_legacy_marker=False)
+
+    world.run("install")
+    assert json.loads((world.root / world.config).read_text(encoding="utf-8")) == before
+    after_record = json.loads((world.root / world.record).read_text(encoding="utf-8"))
+    assert "PreToolUse" not in after_record
+    assert "PostToolUse" in after_record
+
+    audit_output = world.run("audit", "--ci")
+    assert audit_output.isascii()
+
+
+def test_root_local_content_passes_audit_ci_without_path_traversal_error(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A clean project with both root-local hooks (producing a virtual self-entry
+    in apm.lock.yaml) and dependency hooks must pass apm audit --ci."""
+    world = _world(tmp_path, apm_binary_path, "claude")
+    local_hooks = world.root / ".apm" / "hooks"
+    local_hooks.mkdir(parents=True)
+    local_entry = {"matcher": "Write", "hooks": [{"type": "command", "command": "echo local"}]}
+    (local_hooks / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [local_entry]}}), encoding="utf-8"
+    )
+
+    world.run("install")
+    lock_text = (world.root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "local_deployed_files" in lock_text
+    config_text = (world.root / world.config).read_text(encoding="utf-8")
+    assert "echo local" in config_text
+    assert "echo hi" in config_text
+
+    audit_output = world.run("audit", "--ci")
+    assert audit_output.isascii()

@@ -975,6 +975,20 @@ def _hook_ownership_verifies(
     return True
 
 
+def _lockfile_identities(lockfile, apm_modules: Path) -> list[tuple[str, str]]:
+    """Return ``(relative_install_path, canonical_marker)`` for package dependencies."""
+    identities: list[tuple[str, str]] = []
+    for locked_dependency in lockfile.get_package_dependencies():
+        dependency = locked_dependency.to_dependency_ref()
+        identities.append(
+            (
+                dependency.get_install_path(apm_modules).relative_to(apm_modules).as_posix(),
+                dependency_hook_source_marker(dependency),
+            )
+        )
+    return identities
+
+
 def lockfile_dependency_identities(
     project_root: Path,
 ) -> tuple[list[tuple[str, str]], bool]:
@@ -992,17 +1006,7 @@ def lockfile_dependency_identities(
         lockfile = LockFile.read(lockfile_path)
         if lockfile is None:
             return [], False
-        identities: list[tuple[str, str]] = []
-        apm_modules = project_root / "apm_modules"
-        for locked_dependency in lockfile.get_all_dependencies():
-            dependency = locked_dependency.to_dependency_ref()
-            identities.append(
-                (
-                    dependency.get_install_path(apm_modules).relative_to(apm_modules).as_posix(),
-                    dependency_hook_source_marker(dependency),
-                )
-            )
-        return identities, True
+        return _lockfile_identities(lockfile, project_root / "apm_modules"), True
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return [], False
 
@@ -1048,6 +1052,52 @@ def _lock_root_holding(package_info, dependency_ref, project_root: Path) -> Path
     return project_root
 
 
+def _leaf_identities_from_lockfile(lockfile, legacy_marker: str) -> set[str]:
+    try:
+        identities = _lockfile_identities(lockfile, Path("apm_modules"))
+    except (AttributeError, OSError, TypeError, ValueError, KeyError):
+        return set()
+    return {
+        canonical_identity
+        for relative_path, canonical_identity in identities
+        if Path(relative_path).name == legacy_marker
+    }
+
+
+def _dependency_legacy_marker_is_unambiguous(
+    dependency_ref,
+    project_root: Path,
+    legacy_marker: str,
+    *,
+    package_info=None,
+    lockfile=None,
+    user_scope: bool | None = None,
+) -> bool:
+    if dependency_ref is None:
+        return False
+    canonical = dependency_hook_source_marker(dependency_ref)
+    if lockfile is not None:
+        matching = _leaf_identities_from_lockfile(lockfile, legacy_marker)
+        lockfile_readable = True
+        is_user_scope = bool(user_scope)
+    else:
+        lock_root = _lock_root_holding(package_info, dependency_ref, project_root)
+        matching, lockfile_readable = _leaf_identities(lock_root, legacy_marker)
+        is_user_scope = lock_root != project_root
+    if not lockfile_readable or matching != {canonical}:
+        return False
+    if not is_user_scope:
+        return True
+    if legacy_marker == "_local":
+        return False  # the user's own root hooks there, never a dependency's (as before)
+    # A project rooted at HOME shares the user-scope config files; a leaf its own
+    # lock also names may be that project's record, so it stays unattributed.
+    shared, shared_readable = _leaf_identities(project_root, legacy_marker)
+    if shared_readable:
+        return not shared
+    return _no_lock(project_root)
+
+
 def legacy_source_marker_is_unambiguous(
     package_info,
     project_root: Path,
@@ -1058,22 +1108,54 @@ def legacy_source_marker_is_unambiguous(
         dependency_ref = vars(package_info).get("dependency_ref")
     except TypeError:
         dependency_ref = None
-    if dependency_ref is None:
-        return False
-    lock_root = _lock_root_holding(package_info, dependency_ref, project_root)
-    matching, lockfile_readable = _leaf_identities(lock_root, legacy_marker)
-    if not lockfile_readable or matching != {dependency_hook_source_marker(dependency_ref)}:
-        return False
-    if lock_root == project_root:
-        return True
-    if legacy_marker == "_local":
-        return False  # the user's own root hooks there, never a dependency's (as before)
-    # A project rooted at HOME shares the user-scope config files; a leaf its own
-    # lock also names may be that project's record, so it stays unattributed.
-    shared, shared_readable = _leaf_identities(project_root, legacy_marker)
-    if shared_readable:
-        return not shared
-    return _no_lock(project_root)
+    return _dependency_legacy_marker_is_unambiguous(
+        dependency_ref,
+        project_root,
+        legacy_marker,
+        package_info=package_info,
+    )
+
+
+def resolve_hook_source_markers(
+    primary: str,
+    package_name: str,
+    project_root: Path,
+    *,
+    root_local: bool = False,
+    dependency_ref=None,
+    package_info=None,
+    lockfile=None,
+    user_scope: bool | None = None,
+    dependency_sources: set[str] | None = None,
+) -> tuple[str, frozenset[str]]:
+    """Return ``(primary, legacy_markers)`` for one hook owner (install and audit).
+
+    The single authority deciding which legacy leaf marker is safe to attribute
+    to *primary*:
+    - Root-local package: *package_name* is not claimed by any installed dependency.
+    - Dependency: the owning lockfile maps *package_name* only to *primary*, and
+      at user scope no project lock at *project_root* also claims it.
+    """
+    legacy: set[str] = set()
+    if primary != package_name:
+        root_legacy_is_unambiguous = False
+        if root_local:
+            known_dependency_sources = (
+                dependency_sources
+                if dependency_sources is not None
+                else dependency_hook_sources(project_root)
+            )
+            root_legacy_is_unambiguous = package_name not in known_dependency_sources
+        if root_legacy_is_unambiguous or _dependency_legacy_marker_is_unambiguous(
+            dependency_ref,
+            project_root,
+            package_name,
+            package_info=package_info,
+            lockfile=lockfile,
+            user_scope=user_scope,
+        ):
+            legacy.add(package_name)
+    return primary, frozenset(legacy)
 
 
 def _no_lock(root: Path) -> bool:

@@ -93,6 +93,8 @@ _AGENT_PLUGIN_LOADER = "src/apm_cli/agent_plugins/loader.py"
 
 _INSTALL_DRIFT = "src/apm_cli/install/drift.py"
 
+_DRIFT_REPLAY_SUPPORT = "src/apm_cli/install/drift_replay_support.py"
+
 _LOCAL_BUNDLE_HOOKS = "src/apm_cli/install/local_bundle_hooks.py"
 
 
@@ -956,11 +958,14 @@ def _nhc_config_writes(provider: FactsProvider, rule_id: str) -> tuple[Violation
 
 def _nhc_ownership_markers(provider: FactsProvider, rule_id: str) -> tuple[Violation, ...]:
     """Merged-hook ownership markers must route through ``hook_ownership.py``."""
-    facts_by_path, failures = _read_required(provider, rule_id, (_HOOK_OWNERSHIP, _HOOK_INTEGRATOR))
+    facts_by_path, failures = _read_required(
+        provider, rule_id, (_HOOK_OWNERSHIP, _HOOK_INTEGRATOR, _DRIFT_REPLAY_SUPPORT)
+    )
     if failures:
         return failures
     owner = facts_by_path[_HOOK_OWNERSHIP]
     consumer = facts_by_path[_HOOK_INTEGRATOR]
+    replay = facts_by_path[_DRIFT_REPLAY_SUPPORT]
     findings: list[Violation] = []
     findings.extend(
         _require(
@@ -980,10 +985,42 @@ def _nhc_ownership_markers(provider: FactsProvider, rule_id: str) -> tuple[Viola
     )
     findings.extend(
         _require(
+            _count_regex_lines(owner, r"^def resolve_hook_source_markers\(") == 1,
+            rule_id,
+            _HOOK_OWNERSHIP,
+            "hook_ownership.py must define resolve_hook_source_markers exactly once",
+        )
+    )
+    findings.extend(
+        _require(
             _has_fixed(consumer, "from apm_cli.integration.hook_ownership import ("),
             rule_id,
             _HOOK_INTEGRATOR,
             "HookIntegrator must import ownership markers from hook_ownership.py",
+        )
+    )
+    findings.extend(
+        _require(
+            _has_fixed(consumer, "resolve_hook_source_markers("),
+            rule_id,
+            _HOOK_INTEGRATOR,
+            "HookIntegrator must resolve hook source markers through hook_ownership.py",
+        )
+    )
+    findings.extend(
+        _require(
+            _has_fixed(replay, "resolve_hook_source_markers("),
+            rule_id,
+            _DRIFT_REPLAY_SUPPORT,
+            "HookRecordReplay must resolve hook source markers through hook_ownership.py",
+        )
+    )
+    findings.extend(
+        _require(
+            not _has_regex(replay, r"\b(_leaf_identities|_no_lock)\b"),
+            rule_id,
+            _DRIFT_REPLAY_SUPPORT,
+            "HookRecordReplay must not reimplement legacy marker disambiguation locally",
         )
     )
     findings.extend(
