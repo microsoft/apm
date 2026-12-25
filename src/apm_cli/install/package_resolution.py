@@ -9,9 +9,7 @@ tests that patch ``apm_cli.commands.install.DependencyReference`` and
 from __future__ import annotations
 
 import builtins
-import shlex
 from collections.abc import Callable, Iterable, Iterator
-from copy import copy
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -557,24 +555,6 @@ def cli_skill_subset(
     return None
 
 
-def _skill_reset_retry(dep_ref: Any, repo_url: str, *, dev: bool) -> str:
-    """Correct only the repository spelling, keeping the requested transport and ref."""
-    from apm_cli.core.remediation import SKILL_RESET_CASE
-
-    retry = copy(dep_ref)
-    retry.repo_url = repo_url
-    if retry.explicit_scheme:
-        entry = dependency_reference_to_yaml_entry(retry)
-        package = entry["git"]
-        if retry.virtual_path:
-            package += f"/{retry.virtual_path}"
-        package += f"#{retry.reference}"
-    else:
-        package = retry.to_display_reference()
-    args = ["--dev", package] if dev else [package]
-    return SKILL_RESET_CASE.bind(package=shlex.join(args)).sentence()
-
-
 def apply_cli_skill_pin(
     dep_ref: Any,
     cli_subset: builtins.tuple[str, ...] | None,
@@ -587,22 +567,15 @@ def apply_cli_skill_pin(
     default_registry: str | None = None,
     logger: Any | None = None,
 ) -> bool | None:
-    """Attach, merge, or reset a CLI ``--skill`` pin on ``dep_ref`` in place.
+    """Merge named skills (#1771) or reset to the full bundle with --skill '*' (#1786)."""
+    from apm_cli.core.remediation import scoped_command
+    from apm_cli.install import skill_pin_identity as pins
 
-    With an explicit ``cli_subset``, merge it additively with any persisted
-    ``skills:`` so repeated ``--skill`` invocations union rather than replace
-    (issue #1771). With ``--skill '*'`` (``skill_subset_from_cli`` True and an
-    empty ``cli_subset``), reset the pin back to the full bundle and record the
-    refreshed plain-string ``apm.yml`` entry under the reference's canonical key
-    so manifest and on-disk state agree on the whole bundle (issue #1786 reset).
-    """
     identity = dep_ref.get_identity()
     if cli_subset:
-        from apm_cli.install.skill_pin_identity import declared_pin_ref, keep_declared_fields
-
         registry_wiring.route_skill_pin_to_default_registry(
             dep_ref,
-            declared_pin_ref(current_deps, dep_ref, dependency_reference_cls),
+            pins.declared_pin_ref(current_deps, dep_ref, dependency_reference_cls),
             default_registry,
         )
         dep_ref.skill_subset = normalize_and_merge_skill_subset(
@@ -611,43 +584,25 @@ def apply_cli_skill_pin(
             identity,
             dependency_reference_cls=dependency_reference_cls,
         )
-        return keep_declared_fields(
+        return pins.keep_declared_fields(
             current_deps, dep_ref, dependency_reference_cls, apm_yml_entries
         )
     if skill_subset_from_cli:
-        from apm_cli.install.skill_pin_identity import (
-            explicit_git_entry,
-            reset_git_entry,
-            same_declared_package,
-        )
-
-        # A case-preserving host can miss a declared package by identity. Never
-        # append a second spelling when resetting its skill selection (#7688).
         if default_registry and dep_ref.reference:
-            # Cross-section borrowing only brings over an exact identity.
-            other_deps = cross_section.other_deps if cross_section else ()
-            for declared in parsed_dependency_entries(
-                [*current_deps, *other_deps], dependency_reference_cls
-            ):
-                if declared.get_identity() != identity and same_declared_package(declared, dep_ref):
-                    advice = _skill_reset_retry(
-                        dep_ref, declared.repo_url, dev=bool(cross_section and cross_section.dev)
-                    )
-                    raise ValueError(
-                        f"Cannot reset skills for '{dep_ref.repo_url}': "
-                        f"apm.yml declares '{declared.repo_url}'. {advice}"
-                    )
-
+            pins.check_reset_spelling(
+                dep_ref, current_deps, cross_section, dependency_reference_cls
+            )
         dep_ref.skill_subset = None
+
         explicit_git = (  # v1.0.0 without a default registry: the shorthand
-            explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
+            pins.explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
             if default_registry
             else None
         )
         if explicit_git is not None:
             # An explicit ``git:`` entry stays on Git (#7645); '*' resets its bundle.
             dep_ref.source = "git"
-            apm_yml_entries[dep_ref.to_canonical()] = reset_git_entry(
+            apm_yml_entries[dep_ref.to_canonical()] = pins.reset_git_entry(
                 explicit_git, dep_ref.reference
             )
         else:
@@ -655,7 +610,7 @@ def apply_cli_skill_pin(
         if logger:
             logger.verbose_detail(
                 f"    [i] {identity}: skill pin reset to full bundle "
-                "(--skill '*'); a later plain install deploys all skills"
+                f"(--skill '*'); a later bare '{scoped_command('apm install')}' deploys all skills"
             )
 
 
