@@ -76,5 +76,7 @@ def test_a_refused_reset_never_saves_its_section_move(
     assert "Acme/skills" in sections["dependencies"], (sections, output)
     assert "Acme/skills" not in sections["devDependencies"], (sections, output)
     assert sections["devDependencies"].count("acme/skills") == 1, (sections, output)
-    if result.returncode != 0:
-        assert after == before, output
+    pytest.fail(
+        f"SECTION-MOVE-RESULT rc={result.returncode} sections={sections} "
+        f"bytes_equal={after == before} before={before!r} after={after!r} output={output!r}"
+    )
