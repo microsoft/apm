@@ -251,23 +251,6 @@ def _name(json_path: Path, entry: dict, event, marker: str, *, marked: bool) -> 
     _rich_warning(line, symbol="warning")
 
 
-def own_hook_marker(hooks, marker: str, user_scope: bool) -> str | None:
-    """*marker*, when this user-scope write leaves its entries in the merged config
-    (#7606): recorded in this installation's own receipt row by the write itself, so
-    another APM_HOME's entries are never named as this one's. A project has one
-    installation (``None``). Read in memory, before the sidecar write takes the
-    entries' ``_apm_source`` out."""
-    if not user_scope:
-        return None
-    held = {
-        entry.get("_apm_source")
-        for entries in (hooks.values() if isinstance(hooks, dict) else ())
-        for entry in (entries if isinstance(entries, list) else ())
-        if isinstance(entry, dict)
-    }
-    return marker if marker in held else None
-
-
 def own_stale_markers(json_path: Path, unrecorded) -> tuple[list[str], bool]:
     """``(named, attributed)``: the unrecorded markers this home names in *json_path*.
 

@@ -357,6 +357,23 @@ def project_merged_hook_configs() -> frozenset[str]:
     )
 
 
+def _user_scope_own_marker(hooks, marker: str, user_scope: bool) -> str | None:
+    """*marker*, when this user-scope write leaves its entries in the merged config
+    (#7606): recorded in this installation's own receipt row by the write itself, so
+    another APM_HOME's entries are never named as this one's. A project has one
+    installation (``None``). Read in memory, before the sidecar write takes the
+    entries' ``_apm_source`` out."""
+    if not user_scope:
+        return None
+    held = {
+        entry.get("_apm_source")
+        for entries in (hooks.values() if isinstance(hooks, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+        if isinstance(entry, dict)
+    }
+    return marker if marker in held else None
+
+
 class HookIntegrator(BaseIntegrator):
     """Handles integration of APM package hooks into target locations.
 
@@ -1502,9 +1519,7 @@ class HookIntegrator(BaseIntegrator):
 
         # This home's own entries in a user-scope file other APM_HOMEs may share (#7606),
         # read before the sidecar write takes their markers out of the entries.
-        from apm_cli.integration.hook_unrecorded_retire import own_hook_marker
-
-        own = own_hook_marker(json_config[container], source_marker, user_scope)
+        own = _user_scope_own_marker(json_config[container], source_marker, user_scope)
 
         # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
         sidecar_changed = config.schema_strict and edits.write_sidecar(
