@@ -69,10 +69,17 @@ def test_marketplace_doctor_not_available():
     assert "doctor  " not in result.output  # column-aligned listing
 
 
-def test_apm_doctor_runs_diagnostics(mock_subprocess_success):
-    """Top-level invocation should produce the diagnostics table."""
-    runner = CliRunner()
-    result = runner.invoke(cli, ["doctor"])
-    # Network check may legitimately fail in sandboxed test env -> non-zero ok.
-    assert result.exit_code in (0, 1)
-    assert "git" in result.output.lower()
+def test_apm_doctor_runs_diagnostics(mock_subprocess_success, tmp_path, monkeypatch):
+        """Top-level invocation should produce the diagnostics table."""
+        monkeypatch.chdir(tmp_path)
+        network = mock_subprocess_success.return_value
+        with patch(
+        "apm_cli.utils.git_env.git_remote_refs", return_value=network
+        ) as remote_refs:
+            runner = CliRunner()
+            result = runner.invoke(cli, ["doctor"])
+        remote_refs.assert_called_once()
+        assert result.exit_code == 0
+        assert "git version 2.42.0" in result.output
+        assert "github.com reachable" in result.output
+        assert "No marketplace authoring config" in result.output
