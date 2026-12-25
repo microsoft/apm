@@ -7,13 +7,15 @@ integration/hook_merge_keeps.py kept_script_claims).
 
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.integration.hook_merge_keeps import kept_script_claims, retained_records
-from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_words
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
@@ -95,3 +97,56 @@ def test_identical_moved_copies_keep_one_record_per_leaf(owners: tuple, kept: li
         retained = retained_records(hooks, sidecar)
 
     assert [r["_apm_source"] for r in retained.get("PreToolUse", [])] == kept
+
+
+_CONTINUATION_SCRIPT = ".claude/hooks/p/scripts/start.sh"
+
+
+def _held_by_user_command(monkeypatch: pytest.MonkeyPatch, home: Path, command: str):
+    monkeypatch.setenv("HOME", str(home))
+    target = KNOWN_TARGETS["claude"].for_scope(user_scope=True)
+    script = home / _CONTINUATION_SCRIPT
+    script.parent.mkdir(parents=True)
+    script.write_text("echo ran\n", encoding="utf-8")
+    edited = {"hooks": [{"type": "command", "command": command}]}
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [edited]}}), encoding="utf-8"
+    )
+    return kept_script_claims(home, target, "p", {"p"}, {_CONTINUATION_SCRIPT}), script
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell line continuations (#7926)")
+@pytest.mark.parametrize(
+    "command_template",
+    [
+        '"$HOME"/.claude/hooks/p/scripts/st\\\nart.sh --edited',
+        '"{home}/.claude/hooks/p/scripts/st\\\nart.sh" --edited',
+        '"$HOME"/.claude/hooks/p/scripts/st\\\nart.sh # user\'s hook',
+    ],
+    ids=["unquoted-continuation", "double-quoted-continuation", "continuation-with-comment"],
+)
+def test_a_line_continuation_inside_a_script_path_still_claims_the_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_template: str
+) -> None:
+    """Outside single quotes a backslash-newline joins the two halves of a script path,
+    so a kept hook edited with a line continuation still claims its script (#7926)."""
+    home = tmp_path / "John Doe"
+    command = command_template.format(home=home)
+
+    held, script = _held_by_user_command(monkeypatch, home, command)
+
+    assert held.target_paths == [script]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell line continuations (#7926)")
+def test_a_single_quoted_backslash_newline_is_not_a_line_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: inside single quotes, backslash-newline is literal and keeps today's reading."""
+    home = tmp_path / "John Doe"
+    command = f"'{home}/.claude/hooks/p/scripts/st\\\nart.sh' --edited"
+
+    held, _script = _held_by_user_command(monkeypatch, home, command)
+
+    assert posix_shell_words(command) == f"{home}/.claude/hooks/p/scripts/st\\\nart.sh --edited"
+    assert held.target_paths == []
