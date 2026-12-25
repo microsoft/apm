@@ -1,5 +1,6 @@
 {
   "issue": 7538,
+  "pr": 7850,
   "fixed_in": "Unreleased",
   "summary": "A local bundle install given a flag it does not take (--skill, --dry-run, --runtime, ...) failed with Click's usage block, whose only command (apm install --help) installs nothing, plus 'Install interrupted' and an elapsed line for work that never ran. The refusal is now LocalBundleFlagRefusal (install/errors.py): exit 2, one [x] block on stderr naming this command line without the rejected flags, a skills hint when --skill was rejected, and no elapsed line (finalization.owes_elapsed_line).",
   "failure_modes": [

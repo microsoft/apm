@@ -136,7 +136,7 @@ steps:
         has: {.claude/skills/review/SKILL.md: [Review the change.]}
     run: [apm install ./dist/my-pkg-1.0.0.zip --target claude]
     exit: 0
-    files: [apm.lock.yaml, .claude/skills/review/SKILL.md, .claude/skills/p-skill/SKILL.md]
+    files: [apm.lock.yaml, .gitattributes, .claude/skills/review/SKILL.md, .claude/skills/p-skill/SKILL.md]
     key_lines: ["[*] Installed 2 file(s) from local bundle"]
     forbidden_lines: ["[x]"]
 known_cells:
