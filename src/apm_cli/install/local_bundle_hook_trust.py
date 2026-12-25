@@ -24,10 +24,15 @@ from typing import Any
 
 from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED, kept_note
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
+
+# Three path helpers live in their sibling; used here and re-exported for existing callers.
 from apm_cli.install.local_bundle_hook_configs import (
+    _record_value,
+    _relative_value,
     bundle_config_path,
     claims_of,
     config_key,
+    contained_bundle_path,
     set_aside_edited_scripts,
     set_aside_running_entries,
     settle_edited_configs,
@@ -73,13 +78,6 @@ class UnadmittedBundleHooks:
     slug: str
     reason: str
     hook_files: tuple[str, ...] = ()
-
-
-def _record_value(path: Path, project_root: Path) -> str:
-    """Return the lockfile value for *path*: project-relative, else absolute."""
-    if path.is_relative_to(project_root):
-        return path.relative_to(project_root).as_posix()
-    return path.as_posix()
 
 
 def _collect_per_file(
@@ -256,43 +254,6 @@ def bundle_hook_ownership(
             for slug in sorted(scripted - _recorded_slugs(state))
         ]
     return problems
-
-
-def contained_bundle_path(project_root: Path, value: str, prefixes: Collection[str]) -> Path | None:
-    """Return the in-project path a bundle record or lock row names, or ``None``.
-
-    Records and lock rows are committed files, so a value is acted on only
-    when it names a path under one of *prefixes* (project-relative roots such
-    as ``.github/hooks/``) with no ``.``/``..`` segment and no linked
-    component, and resolves inside *project_root*.
-    """
-    from pathlib import PureWindowsPath
-
-    from apm_cli.utils.path_security import (
-        PathTraversalError,
-        ensure_path_within,
-        has_symlink_component,
-    )
-
-    root = Path(project_root)
-    rel = _relative_value(value, root).replace("\\", "/")
-    parts = rel.split("/")
-    if (
-        not prefixes
-        or Path(rel).is_absolute()
-        or PureWindowsPath(rel).is_absolute()
-        or any(part in ("", ".", "..") for part in parts)
-        or not rel.startswith(tuple(prefixes))
-    ):
-        return None
-    path = root / rel
-    if has_symlink_component(root, path):
-        return None
-    try:
-        ensure_path_within(path, root)
-    except PathTraversalError:
-        return None
-    return path
 
 
 def _target_base(project_root: Path, target: Any) -> Path:
@@ -641,11 +602,6 @@ def bundle_hook_identities(
     for slug in bundle_hook_leftovers(project_root, targets, lock_paths):
         found.setdefault(slug, set())
     return found
-
-
-def _relative_value(value: str, project_root: Path) -> str:
-    path = Path(value)
-    return _record_value(path, project_root) if path.is_absolute() else value
 
 
 def _per_file_configs_running(
