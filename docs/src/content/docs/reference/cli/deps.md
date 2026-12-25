@@ -233,7 +233,7 @@ Like `apm update`, it refuses an unsupported lockfile format before changing any
 
 Remove the entire project `apm_modules/` directory. Does not touch `apm.yml` or `apm.lock.yaml`.
 
-If `apm_modules` is a symlink, the command exits with status 1 before prompting.
+If `apm_modules` is a link, the command exits with status 1 before prompting.
 It shows where the link points and prints a command to remove only the link, leaving its target untouched.
 
 ```bash

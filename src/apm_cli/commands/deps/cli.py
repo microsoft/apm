@@ -39,6 +39,7 @@ from ...models.dependency.materialization import (
 )
 from ...models.manifest_io import InvalidManifestError
 from ...utils.credential_rendering import display_ref
+from ...utils.file_ops import is_link
 from ...utils.path_security import PathTraversalError
 from .._helpers import (
     UnknownPackageError,
@@ -1177,13 +1178,14 @@ def clean(dry_run: bool, yes: bool) -> None:
     project_root = Path(".")
     apm_modules_path = project_root / APM_MODULES_DIR
 
-    if apm_modules_path.is_symlink():
+    # A symlink or a Windows junction: clean removes neither, nor what it points to (#7889).
+    if is_link(str(apm_modules_path)):
         try:
             target = os.readlink(apm_modules_path)
         except OSError as exc:
-            message = f"apm_modules is a symlink, but its target is unreadable: {str(exc)!a}."
+            message = f"apm_modules is a link, but its target is unreadable: {str(exc)!a}."
         else:
-            message = f"apm_modules is a symlink to {target!a}."
+            message = f"apm_modules is a link to {target!a}."
         logger.refusal(message, soft_wrap=True)
         logger.info(apm_modules_symlink_remedy(), soft_wrap=True)
         sys.exit(1)

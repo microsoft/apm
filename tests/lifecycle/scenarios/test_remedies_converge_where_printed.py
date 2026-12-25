@@ -88,7 +88,7 @@ def test_deps_clean_prints_a_remedy_that_removes_only_the_link(
     assert ArtifactSnapshotSet.capture(roots) == linked
     assert refused.returncode == 1, _output(refused)
     assert refused.stderr.isascii() and refused.stdout.isascii()
-    assert refused.stderr.splitlines() == [f"[x] apm_modules is a symlink to {pointer!a}."]
+    assert refused.stderr.splitlines() == [f"[x] apm_modules is a link to {pointer!a}."]
     (hint,) = refused.stdout.splitlines()
     match = re.fullmatch(r"\[i\] Run '([^']+)' to remove only the link\.", hint)
     assert match, hint
