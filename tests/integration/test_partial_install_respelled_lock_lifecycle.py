@@ -8,6 +8,7 @@ add a second one, and must still retire the files its new version dropped.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -41,9 +42,11 @@ _PLATFORM_ENV = {
 _OTHER = f"{GHES}/Team/Other"
 
 
-def _declare(project: Path, *entries: tuple[str, str]) -> None:
+def _declare(project: Path, *entries: tuple[str, str | None]) -> None:
     manifest = load_yaml(project / "apm.yml")
-    manifest["dependencies"] = {"apm": [{"git": name, "ref": ref} for name, ref in entries]}
+    manifest["dependencies"] = {
+        "apm": [{"git": name, **({"ref": ref} if ref else {})} for name, ref in entries]
+    }
     dump_yaml(manifest, project / "apm.yml")
 
 
@@ -210,6 +213,84 @@ def test_a_child_the_respelled_parent_dropped_goes_and_one_it_keeps_stays(
     assert after.dependencies[f"{GHES}/Team/Kept"].resolved_by == "org/repo"
     assert not (skills / "gone" / "SKILL.md").exists()
     assert (skills / "kept" / "SKILL.md").is_file()
+    apm("install", "--frozen")
+    apm("audit", "--ci")
+
+
+@pytest.mark.parametrize("ref", [None, "main"], ids=["unpinned", "branch"])
+@pytest.mark.parametrize("respelled_by", ["project", "parent"])
+def test_a_respelled_package_keeps_the_dependencies_of_its_locked_commit(
+    tmp_path: Path, apm_binary_path: Path, respelled_by: str, ref: str | None
+) -> None:
+    """Upstream moved from A to B, and B needs other packages; the ref did not change.
+
+    The graph must come from A, the commit the lock keeps. Built from B, it
+    called A's dependency dropped and removed it. The package may be re-spelled
+    by apm.yml or by a new version of the parent that declares it.
+    """
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    needed, newer = (
+        {"git": f"https://{GHES}/Team/{name}.git", "ref": "v1.0.0"} for name in ("Needed", "Newer")
+    )
+    moving = _skill_repo(repositories, "moving", [needed])
+    pin = {"ref": ref} if ref else {}
+    parent = _skill_repo(repositories, "parent", [{"git": f"https://{GHES}/Org/Repo.git", **pin}])
+    package = load_yaml(parent.worktree / "apm.yml")
+    package["dependencies"] = {"apm": [{"git": f"https://{GHES}/org/repo.git", **pin}]}
+    dump_yaml(package, parent.worktree / "apm.yml")
+    repositories.tag(parent, "v1.1.0", repositories.commit(parent, message="v2"))
+    env = repositories.url_rewrite_subprocess_env_many(
+        [
+            (moving, f"https://{GHES}/Org/Repo.git"),
+            (moving, f"https://{GHES}/org/repo.git"),
+            (parent, f"https://{GHES}/Team/Parent.git"),
+            (_skill_repo(repositories, "needed"), needed["git"]),
+            (_skill_repo(repositories, "newer"), newer["git"]),
+        ]
+    )
+    env.update(
+        HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", APM_E2E_TESTS="1"
+    )
+    env.update(_PLATFORM_ENV)
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml({"name": "consumer", "version": "1.0.0", "targets": ["claude"]}, project / "apm.yml")
+    skills = project / ".claude" / "skills"
+
+    def apm(*args: str) -> None:
+        result, _ = _run(apm_binary_path, project, env, GHES, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+
+    by_parent = respelled_by == "parent"
+    _declare(project, ("Team/Parent", "v1.0.0") if by_parent else ("Org/Repo", ref))
+    apm("install")
+    before = _lock(project)
+    commit_a = before.dependencies[f"{GHES}/Org/Repo"].resolved_commit
+    assert (skills / "needed" / "SKILL.md").is_file()
+
+    package = load_yaml(moving.worktree / "apm.yml")
+    package["dependencies"] = {"apm": [newer]}
+    dump_yaml(package, moving.worktree / "apm.yml")
+    skill = moving.worktree / ".apm" / "skills" / "moving" / "SKILL.md"
+    skill.write_text("---\nname: moving\ndescription: d\n---\nbody B\n", encoding="ascii")
+    assert repositories.commit(moving, message="B").sha != commit_a
+    shutil.rmtree(project / "apm_modules")  # the package has to be downloaded again
+
+    _declare(project, ("Team/Parent", "v1.1.0") if by_parent else ("org/repo", ref))
+    apm("install", "Team/Parent" if by_parent else "org/repo")
+
+    after = _lock(project)
+    expected = {f"{GHES}/org/repo", f"{GHES}/Team/Needed"}
+    if by_parent:
+        expected.add(f"{GHES}/Team/Parent")
+    assert set(after.dependencies) == _owners(after) == expected
+    assert after.dependencies[f"{GHES}/org/repo"].resolved_commit == commit_a
+    assert "body B" not in (skills / "moving" / "SKILL.md").read_text(encoding="utf-8")
+    assert (skills / "needed" / "SKILL.md").is_file()
+    assert not (skills / "newer").exists()
     apm("install", "--frozen")
     apm("audit", "--ci")
 

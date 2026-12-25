@@ -646,11 +646,7 @@ def _resolve_dependencies(
 
             # T5: Use locked commit for reproducibility, unless the manifest
             # ref has drifted from what the lockfile recorded (spec drift).
-            _locked_dep = (
-                existing_lockfile.get_dependency(dep_ref.get_unique_key())
-                if existing_lockfile
-                else None
-            )
+            _locked_dep = locked_dependency(existing_lockfile, dep_ref)
             _ref_changed = detect_ref_change(dep_ref, _locked_dep, update_refs=update_refs)
 
             # When ref drifts, signal downstream that a content-hash change
@@ -988,7 +984,10 @@ def run(ctx: InstallContext) -> None:
     _prepare_existing_materialization_paths(ctx, staging_session, materialization_reader)
     _setup_downloader(ctx)
     seed_ref_resolver_from_lockfile(ctx)
-    _resolve_dependencies(ctx, staging_session, materialization_reader)
+    from apm_cli.install.phases.lockfile_respell import respelled_rows_readable
+
+    with respelled_rows_readable(ctx):
+        _resolve_dependencies(ctx, staging_session, materialization_reader)
     _record_update_plan_complete_dep_keys(ctx)
     _record_partial_subtree_reconciliation(ctx)
     if ctx.only_packages:

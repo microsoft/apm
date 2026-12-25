@@ -6,11 +6,16 @@ process, which left the old spelling beside the new one. This owner renames the
 old row instead: cleanup then compares the package with its own previous files,
 and the merge replaces that one row. A lock that already holds both spellings
 converges to one row the same way.
+
+The rename needs the complete graph, so it follows resolution. Until then the
+old row answers for the new spelling: the graph must come from the commit the
+renamed row keeps, not from what upstream has moved to.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
@@ -20,6 +25,55 @@ if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
 
     _Claims = tuple[list[str], dict[str, str]]
+
+
+class _RespelledRows(dict[str, "LockedDependency"]):
+    """Lock rows whose ``get`` also finds a row under another casing of its repository.
+
+    It matches what :func:`respelled_keys` renames: the row's own key comes first,
+    then the first row on a GitHub host that differs in repository casing alone.
+    """
+
+    def __init__(self, rows: Mapping[str, LockedDependency]) -> None:
+        from apm_cli.utils.github_host import default_host, is_github_hostname
+
+        super().__init__(rows)
+        self._folded: dict[str, list[tuple[str, int, int]]] = {}
+        for key, row in rows.items():
+            start = key.find(row.repo_url)
+            if start < 0 or row.replacement is not None or row.source == "local":
+                continue
+            if is_github_hostname(row.host or default_host()):
+                span = (key, start, start + len(row.repo_url))
+                self._folded.setdefault(key.lower(), []).append(span)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key in self:
+            return self[key]
+        for old, start, end in self._folded.get(key.lower(), ()):
+            # Outside the repository, a virtual path included, casing counts.
+            if key[:start] == old[:start] and key[end:] == old[end:]:
+                return self[old]
+        return default
+
+
+@contextmanager
+def respelled_rows_readable(ctx: InstallContext) -> Iterator[None]:
+    """Let a partial install resolve a re-spelled package at its locked commit.
+
+    Lookups only: the rows and their keys stay as read. A full install writes a
+    new row for a new spelling, so it has no old pin to resolve from.
+    """
+    lockfile = ctx.existing_lockfile
+    if not ctx.only_packages or lockfile is None:
+        yield
+        return
+    rows = lockfile.dependencies
+    lockfile.dependencies = _RespelledRows(rows)
+    try:
+        yield
+    finally:
+        lockfile.dependencies = rows
 
 
 def respelled_keys(
@@ -108,6 +162,7 @@ def settle_respelled_rows(ctx: InstallContext) -> None:
     lockfile = ctx.existing_lockfile
     if not ctx.only_packages or lockfile is None or ctx.callback_failures:
         return
+    from apm_cli.install.helpers.ref_seed import seed_locked_refs
     from apm_cli.install.package_selection import selected_subtree_dependencies
 
     selected = selected_subtree_dependencies(
@@ -118,6 +173,7 @@ def settle_respelled_rows(ctx: InstallContext) -> None:
         return
     ctx.respelled_dep_keys = renames
     _rename_rows(lockfile, renames, {ref.get_unique_key(): ref.repo_url for ref in selected})
+    seed_locked_refs(ctx)  # a branch still means the locked commit under its new key
 
 
 def with_current_keys(

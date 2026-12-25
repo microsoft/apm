@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.drift import build_download_ref
-from apm_cli.install.phases.lockfile_respell import _rename_rows, respelled_keys
+from apm_cli.install.phases.lockfile_respell import (
+    _rename_rows,
+    respelled_keys,
+    respelled_rows_readable,
+)
 from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = [
@@ -151,3 +157,66 @@ def test_a_host_where_casing_counts_keeps_both_packages() -> None:
     lock = _lock(LockedDependency(repo_url="Acme/Skills", host="gitlab.corp.test"))
     ref = DependencyReference.parse("gitlab.corp.test/acme/skills")
     assert respelled_keys(lock, [ref], {ref.get_unique_key()}) == {}
+
+
+def _resolving(lock: LockFile, *only: str) -> SimpleNamespace:
+    return SimpleNamespace(existing_lockfile=lock, only_packages=list(only))
+
+
+def test_the_old_row_answers_for_the_new_spelling_only_while_resolving() -> None:
+    lock = _lock(LockedDependency(repo_url="Acme/Skills", host=GHES, resolved_commit="a" * 40))
+    new = f"{GHES}/acme/skills"
+    with pytest.raises(RuntimeError), respelled_rows_readable(_resolving(lock, "acme/skills")):
+        assert lock.get_dependency(new).resolved_commit == "a" * 40
+        assert set(lock.dependencies) == {f"{GHES}/Acme/Skills"}
+        raise RuntimeError("resolution failed")
+    assert lock.get_dependency(new) is None
+    assert type(lock.dependencies) is dict
+
+
+def test_a_full_install_reads_rows_by_their_own_key() -> None:
+    lock = _lock(LockedDependency(repo_url="Acme/Skills", host=GHES))
+    with respelled_rows_readable(_resolving(lock)):
+        assert lock.get_dependency(f"{GHES}/acme/skills") is None
+
+
+def test_the_row_under_the_current_spelling_answers_first() -> None:
+    lock = _lock(
+        LockedDependency(repo_url="Acme/Skills", host=GHES, resolved_commit="a" * 40),
+        LockedDependency(repo_url="acme/skills", host=GHES, resolved_commit="b" * 40),
+    )
+    with respelled_rows_readable(_resolving(lock, "acme/skills")):
+        assert lock.get_dependency(f"{GHES}/acme/skills").resolved_commit == "b" * 40
+
+
+@pytest.mark.parametrize(
+    ("row", "key"),
+    [
+        ({"repo_url": "Acme/Skills", "host": "gitlab.corp.test"}, "gitlab.corp.test/acme/skills"),
+        ({"repo_url": "Acme/Skills", "host": GHES}, "other.corp.test/acme/skills"),
+        (
+            {
+                "repo_url": "Acme/Skills",
+                "host": GHES,
+                "is_virtual": True,
+                "virtual_path": "skills/Lint",
+            },
+            f"{GHES}/acme/skills/skills/lint",
+        ),
+    ],
+    ids=["casing-counts-on-this-host", "another-host", "another-virtual-path"],
+)
+def test_another_package_never_answers(row: dict, key: str) -> None:
+    lock = _lock(LockedDependency(**row))
+    with respelled_rows_readable(_resolving(lock, key)):
+        assert lock.get_dependency(key) is None
+
+
+def test_a_virtual_package_is_found_under_its_new_repository_spelling() -> None:
+    lock = _lock(
+        LockedDependency(
+            repo_url="Acme/Skills", host=GHES, is_virtual=True, virtual_path="skills/Lint"
+        )
+    )
+    with respelled_rows_readable(_resolving(lock, "acme/skills")):
+        assert lock.get_dependency(f"{GHES}/acme/skills/skills/Lint") is not None
