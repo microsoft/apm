@@ -295,7 +295,7 @@ def service_pending_count(ctx: Any) -> int:
     candidates = getattr(ctx, "service_candidate_keys", None) or ()
     if not candidates or getattr(ctx, "service_deploying_owners", None) is not None:
         return 0
-    return len(candidates) if getattr(ctx, "reconcile_services", None) is not None else 0
+    return len(candidates)
 
 
 def pipeline_reconciler(ctx: Any) -> Any:
