@@ -393,16 +393,16 @@ def test_swapped_parenthesised_links_are_not_claimed(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("pinned_manual", "live_alias", "kind"),
+    ("pinned_manual", "live_other_file", "kind"),
     [(True, False, "stale"), (False, False, "modified"), (True, True, "stale")],
     ids=[
         "pinned-copy-proves-stale",
         "pinned-copy-missing-shows-drift",
-        "live-cache-alias-is-not-read",
+        "live-cache-entry-is-not-read",
     ],
 )
 def test_audit_proof_on_a_cold_checkout_checks_the_pinned_copy(
-    tmp_path, pinned_manual, live_alias, kind
+    tmp_path, pinned_manual, live_other_file, kind
 ) -> None:
     """#7707 review: on a CI checkout with no live ``apm_modules`` the proof
     checks the referenced file in the pinned replay copy, so ``audit --ci``
@@ -430,7 +430,7 @@ def test_audit_proof_on_a_cold_checkout_checks_the_pinned_copy(
     manual = (
         live / "apm_modules" / "org" / "p-linked" / ".apm" / "context" / "manual(v2).context.md"
     )
-    if live_alias:
+    if live_other_file:
         other = manual.with_name("other.md")
         other.parent.mkdir(parents=True)
         other.write_text("# Other\n", encoding="ascii")
@@ -627,11 +627,11 @@ def test_a_project_under_an_ancestor_apm_modules_folder_proves_its_earlier_rende
     assert [(f.path, f.kind) for f in marked] == [(rel, "stale")]
 
 
-def test_a_working_alias_link_with_no_locked_hash_is_not_an_earlier_render(tmp_path) -> None:
+def test_a_reaching_link_with_no_locked_hash_is_not_an_earlier_render(tmp_path) -> None:
     """#7928 review: with no locked hash binding the bytes, a differing link is judged
-    by where it really leads. A link through a folder of the user's own that reaches
-    today's target is not a broken pre-#7705 link, so it is not claimed; a caller that
-    bound the bytes to their locked hash keeps the lexical judgment."""
+    by where it really leads. A link that still reaches today's target by another
+    spelling is not a broken pre-#7705 link, so it is not claimed; a caller that
+    bound the bytes to their locked hash keeps the judgment by spelling."""
     import os
 
     live, rendered, _old = _parenthesised_world(tmp_path, "skill")
@@ -640,9 +640,9 @@ def test_a_working_alias_link_with_no_locked_hash_is_not_an_earlier_render(tmp_p
         (tmp_path / "context").symlink_to(context, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks are not available")
-    alias = "../../../context/manual(v2).context.md"
-    assert os.path.isfile(live.parent / alias)
-    deployed = f"Read [the manual]({alias}).\n".encode("ascii")
+    spelled = "../../../context/manual(v2).context.md"
+    assert os.path.isfile(live.parent / spelled)
+    deployed = f"Read [the manual]({spelled}).\n".encode("ascii")
 
     assert not retired_renders.trusts_earlier_spelling(rendered, deployed, live)
     assert retired_renders.trusts_earlier_spelling(rendered, deployed, live, hash_bound=True)

@@ -868,12 +868,12 @@ def _install_linked_at_user_scope(world, preload: str | None = None) -> Path:
     return world.home / _LINKED_SKILL
 
 
-def test_a_user_link_that_reaches_its_target_another_way_is_kept_by_install(
+def test_a_user_respelled_link_is_kept_by_install(
     lifecycle_world,
 ) -> None:
-    """#7928 review: the user rewrote the deployed skill's manual link to a folder of
-    their own that leads to the same file. Nothing proves APM wrote that spelling, so
-    a plain ``apm install -g`` keeps the user's skill byte for byte."""
+    """#7928 review: the user changed the deployed skill's manual link to another
+    spelling that still reaches the same file. Nothing proves APM wrote that spelling,
+    so a plain ``apm install -g`` keeps the user's skill byte for byte."""
     world = lifecycle_world
     skill = _install_linked_at_user_scope(world)
     manual = world.apm_home / "apm_modules" / ORG / _LINKED / ".apm" / "context"
