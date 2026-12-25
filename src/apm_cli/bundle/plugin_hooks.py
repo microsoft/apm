@@ -68,6 +68,7 @@ class PluginHookResources:
         self.required: dict[str, Path] = {}
         self.required_directories: set[str] = set()
         self.visited_roots: set[Path] = set()
+        self.module_roots: set[Path] = set()
 
     def _selected(self, source: Path) -> bool:
         if self.includes is None:
@@ -172,6 +173,7 @@ class PluginHookResources:
                 if module_source.exists() or module_source.is_symlink():
                     self._add_resource(module_source)
                 else:
+                    self.module_roots.add(source_root)
                     self.generated[relative] = (
                         json.dumps({"type": _hook_module_type(self.root, source_root)}, indent=2)
                         + "\n"

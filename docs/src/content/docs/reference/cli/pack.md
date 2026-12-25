@@ -24,6 +24,21 @@ The bundle is built from `apm.lock.yaml`. An enriched copy of the lockfile (per-
 
 Bundles are target-agnostic. The consumer's project decides where files land at install time -- the bundle carries no harness binding. Flags whose scope does not match the detected outputs are silent no-ops, not errors, so the same `apm pack` invocation works in CI across projects that produce only a bundle, only a marketplace, or both.
 
+## Publishing local plugins
+
+Run `apm pack --marketplace all` to publish the catalog and the native
+files in each local plugin folder that has an `apm.yml`. Commit the generated
+`plugin.json`, any `.mcp.json` from `dependencies.mcp`, and the hook outputs
+(`hooks.json` and `.claude-plugin/plugin.json`) alongside the
+marketplace project’s `.apm/marketplace-native.json`. This record stores hashes
+by relative plugin source so subsequent packs can distinguish generated files
+from authored files. Consumers install the plugin folders directly. The bundle output directory stays separate.
+
+Use `--check-clean` with the marketplace selection to check existing generated
+files without writing. Missing files produce a notice. Pack refuses to replace
+authored or edited files and leaves obsolete files in place. Plain `apm pack`,
+`--marketplace none` and remote entries do not publish local files.
+
 ## Options
 
 | Flag | Default | Description |
