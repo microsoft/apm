@@ -1,0 +1,20 @@
+{
+  "issue": 7726,
+  "pr": 7872,
+  "fixed_in": "Unreleased",
+  "summary": "Installing a local hook bundle changed apm-hooks.json without naming it in the install summary. Bundle installs now report changed hook paths like package installs and stay quiet on identical reinstalls.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "The bundle tests checked the installed hooks and their ownership records without checking which paths the CLI reported.",
+  "regression_tests": [
+    "tests/integration/test_copilot_home_bundle_hooks_lifecycle.py::test_an_unset_copilot_home_installs_and_uninstalls_as_before",
+    "tests/integration/test_local_bundle_hooks_lifecycle.py::test_bundle_hook_retirement_names_changed_sidecar",
+    "tests/integration/test_local_bundle_hooks_lifecycle.py::test_bundle_hooks_register_for_copilot_and_user_scope",
+    "tests/integration/test_local_bundle_hooks_lifecycle.py::test_bundle_hooks_park_then_register_like_a_source_install"
+  ],
+  "negative_control": "The CLI installed from 5921a30 omits the hook line for .github/apm-hooks.json, .claude/apm-hooks.json or .copilot/apm-hooks.json. At 65660d53b both retirement cases still omit the changed .github/apm-hooks.json."
+}

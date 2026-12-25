@@ -321,6 +321,7 @@ def _retire_per_file(
     stays owned and visible instead of orphaned. A sidecar that cannot be rewritten keeps its
     record and is reported, so the deleted files' lock rows are still reconciled.
     """
+    from apm_cli.install.local_bundle_hook_retirement import record_sidecar_change
     from apm_cli.integration import write_seam
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR
     from apm_cli.integration.hook_ownership import (
@@ -349,9 +350,11 @@ def _retire_per_file(
             if item.slug not in records:
                 continue
             key, files = records[item.slug]
-            write_per_file_bundle_record(
+            changed = write_per_file_bundle_record(
                 sidecar, item.slug, key, [v for v in files if v in kept or v in retain]
             )
+            if changed:
+                record_sidecar_change(target.root_dir, sidecar.name)
         except (OSError, ValueError, TypeError):
             unwritten.add(_record_value(sidecar, Path(project_root)))
     return kept, unwritten

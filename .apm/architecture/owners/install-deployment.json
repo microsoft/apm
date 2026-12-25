@@ -719,6 +719,7 @@
         "src/apm_cli/install/local_bundle_hook_entries.py",
         "src/apm_cli/install/local_bundle_hook_states.py",
         "src/apm_cli/install/local_bundle_hook_scope.py",
+        "src/apm_cli/install/local_bundle_hook_retirement.py",
         "src/apm_cli/install/hook_script_refs.py",
         "src/apm_cli/install/local_bundle_markdown_hooks.py",
         "src/apm_cli/install/local_bundle_canvas.py",

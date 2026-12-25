@@ -191,10 +191,12 @@ still cleans up its managed files, subject to the usual user-edit protections.
 ## Behavior
 
 - **Changed config files are named.** A merged hook line names the config and
-  its `apm-hooks.json` sidecar (`1 hook integrated -> .claude/settings.json,
-  .claude/apm-hooks.json`), and each MCP server line names the config file it
-  wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
-  neither names neither.
+  its changed `apm-hooks.json` sidecar (`1 hook(s) integrated -> .claude/settings.json,
+  .claude/apm-hooks.json`). A local bundle for Copilot lists the hook folder
+  and the changed sidecar (`1 hook(s) integrated -> .github/hooks/, .github/apm-hooks.json`).
+  If only the sidecar changes, `hook state updated` names it. An unchanged
+  bundle reinstall omits both paths from the hook summary. Each MCP server
+  line names the config file it wrote (`+- wrote: .cursor/mcp.json (Cursor)`).
 - **Hook entries are never written twice.** When a merged hook config already
   holds an entry identical to a package's hook, and APM has no record of
   writing it, install leaves that entry alone, does not own it, and names it
