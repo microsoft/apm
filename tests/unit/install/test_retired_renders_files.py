@@ -306,7 +306,7 @@ def test_a_parenthesised_link_from_every_layout_is_an_earlier_render(tmp_path, l
     deployed = f"Read [the manual]({old}).\n".encode("ascii")
 
     assert retired_renders.trusts_earlier_spelling(
-        rendered, deployed, live, parenthesised_only=True
+        rendered, deployed, live, parenthesised_only=True, hash_bound=True
     )
     assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
@@ -340,7 +340,7 @@ def test_the_earlier_render_proof_discovers_no_package_source(tmp_path, monkeypa
     with invocation_scope():
         for agent in (live, live_q):
             assert retired_renders.trusts_earlier_spelling(
-                rendered, deployed, agent, parenthesised_only=True
+                rendered, deployed, agent, parenthesised_only=True, hash_bound=True
             )
 
     assert walks == []
@@ -362,7 +362,7 @@ def test_a_resembling_parenthesised_link_is_not_claimed(tmp_path, deployed) -> N
     live, rendered, _old = _parenthesised_world(tmp_path, "skill")
 
     assert not retired_renders.trusts_earlier_spelling(
-        rendered, deployed, live, parenthesised_only=True
+        rendered, deployed, live, parenthesised_only=True, hash_bound=True
     )
     assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
@@ -387,7 +387,7 @@ def test_swapped_parenthesised_links_are_not_claimed(tmp_path) -> None:
     deployed = f"Read [the manual]({other_old}) and [the other]({old}).\n".encode("ascii")
 
     assert not retired_renders.trusts_earlier_spelling(
-        rendered, deployed, live, parenthesised_only=True
+        rendered, deployed, live, parenthesised_only=True, hash_bound=True
     )
     assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
@@ -574,7 +574,7 @@ def test_a_primitive_named_ancestor_folder_does_not_pick_the_layout(tmp_path) ->
     deployed = f"Read [the manual]({old}).\n".encode("ascii")
 
     assert retired_renders.trusts_earlier_spelling(
-        rendered, deployed, live, parenthesised_only=True
+        rendered, deployed, live, parenthesised_only=True, hash_bound=True
     )
     assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
 
@@ -643,7 +643,27 @@ def test_a_reaching_link_with_no_locked_hash_is_not_an_earlier_render(tmp_path) 
     spelled = "../../../context/manual(v2).context.md"
     assert os.path.isfile(live.parent / spelled)
     deployed = f"Read [the manual]({spelled}).\n".encode("ascii")
+    live.write_bytes(deployed)  # the lock's hash holds: only where the link leads decides
+    locked = [f"sha256:{hashlib.sha256(deployed).hexdigest()}"]
 
-    assert not retired_renders.trusts_earlier_spelling(rendered, deployed, live)
+    assert not retired_renders.trusts_earlier_spelling(rendered, deployed, live, locked=locked)
     assert retired_renders.trusts_earlier_spelling(rendered, deployed, live, hash_bound=True)
-    assert live.read_text(encoding="ascii") == "deployed\n"  # the proof writes nothing
+    assert live.read_bytes() == deployed  # the proof writes nothing
+
+
+def test_an_unbound_parenthesised_proof_needs_the_lock_hash_of_the_file(tmp_path) -> None:
+    """#7928 review: with no caller-bound hash, a parenthesised link an APM before #7705
+    left proves the file only when its bytes hold the one hash the lock records for it;
+    other bytes, or no recorded hash, prove nothing."""
+    live, rendered, old = _parenthesised_world(tmp_path, "skill")
+    deployed = f"Read [the manual]({old}).\n".encode("ascii")
+    live.write_bytes(deployed)
+
+    assert retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, locked=[f"sha256:{hashlib.sha256(deployed).hexdigest()}"]
+    )
+    assert not retired_renders.trusts_earlier_spelling(
+        rendered, deployed, live, locked=["sha256:" + "0" * 64]
+    )
+    assert not retired_renders.trusts_earlier_spelling(rendered, deployed, live)
+    assert live.read_bytes() == deployed  # the proof writes nothing

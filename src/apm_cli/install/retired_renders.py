@@ -546,6 +546,7 @@ def trusts_earlier_spelling(
     parenthesised_only: bool = False,
     pinned_modules: tuple[Path, Path] | None = None,
     hash_bound: bool = False,
+    locked: list[str] | None = None,
 ) -> bool:
     """The one owner of "is *deployed* APM's own render, written with an earlier link
     spelling?" (#7410). Frozen install, install's baseline and audit all ask it.
@@ -556,7 +557,10 @@ def trusts_earlier_spelling(
     lock's *expected* hashes: the file must also hold the one recorded hash. An install
     that rewrites it with *rendered* passes none: equal content is all it needs, and a
     differing link is then checked by where it really leads, not by its spelling.
-    *hash_bound* says the caller already proved the file holds its locked hash.
+    *hash_bound* says the caller already proved the file holds its locked hash. With
+    neither, a parenthesised link an APM before #7705 left proves the file only when
+    its bytes hold the one hash *locked* (the lock's, for this file) names: a user's
+    edit never does, and no recorded hash keeps the file (#7928).
     """
     return (
         _trusted_link_entry(
@@ -567,6 +571,7 @@ def trusts_earlier_spelling(
             parenthesised_only=parenthesised_only,
             pinned_modules=pinned_modules,
             physical_reach=expected is None and not hash_bound,
+            locked=locked,
         )
         is not None
     )
@@ -581,6 +586,7 @@ def _trusted_link_entry(
     parenthesised_only: bool = False,
     pinned_modules: tuple[Path, Path] | None = None,
     physical_reach: bool = False,
+    locked: list[str] | None = None,
 ) -> RetiredRender | None:
     """The retired entry proving *deployed*, or ``None``: :data:`LINK_SPELLING` for an
     earlier HOME/APM_HOME spelling, :data:`PARENTHESISED_LINK` when a parenthesised
@@ -608,6 +614,8 @@ def _trusted_link_entry(
     if found is None:
         return None
     links, parenthesised = found
+    if parenthesised and physical_reach and not _locked_hash_matches(locked or [], live):
+        return None  # cost: one file hash, only for an unbound parenthesised proof
     entry = PARENTHESISED_LINK if parenthesised else LINK_SPELLING
     if _normalize_line_endings(
         entry.render({"rendered": rendered, "links": links}).encode("utf-8")
