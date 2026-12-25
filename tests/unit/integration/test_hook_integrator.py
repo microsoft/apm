@@ -1122,12 +1122,10 @@ class TestSidecarRobustness:
         yield project
         shutil.rmtree(temp_dir, ignore_errors=True)
 
-    def test_corrupt_sidecar_degrades_gracefully_on_install(self, temp_project):
-        """Corrupt sidecar JSON must not crash integrate_package_hooks_claude.
+    def test_corrupt_sidecar_refuses_the_install_by_name(self, temp_project):
+        """An unreadable ownership record stops the merge before any write (#7843).
 
-        When .claude/apm-hooks.json contains invalid JSON, the integrator
-        must degrade gracefully: skip the sidecar, treat ownership metadata
-        as empty, and complete the install successfully without raising.
+        Merging past it would take every entry APM wrote for the user's own.
         """
         # Write a valid settings.json with an existing hook
         settings_path = temp_project / ".claude" / "settings.json"
@@ -1151,13 +1149,12 @@ class TestSidecarRobustness:
         pkg_info = _make_package_info(pkg_dir, "my-pkg")
         integrator = HookIntegrator()
 
-        # Must not raise
-        result = integrator.integrate_package_hooks_claude(pkg_info, temp_project)
-        assert result.files_integrated == 1
+        before = settings_path.read_bytes()
+        with pytest.raises(ValueError, match=r"Refusing to change \.claude/apm-hooks\.json"):
+            integrator.integrate_package_hooks_claude(pkg_info, temp_project)
 
-        # settings.json must have the new hook (install succeeded)
-        settings = json.loads(settings_path.read_text())
-        assert "Stop" in settings["hooks"]
+        assert settings_path.read_bytes() == before
+        assert sidecar_path.read_text() == "{this is: not valid json!!!"
 
     def test_corrupt_sidecar_degrades_gracefully_on_sync(self, temp_project):
         """Corrupt sidecar JSON must not crash sync_integration (uninstall path).

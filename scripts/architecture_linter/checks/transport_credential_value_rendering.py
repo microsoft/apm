@@ -392,7 +392,7 @@ _HOOK_COMMAND_NON_DISPLAY: frozenset[tuple[str, str]] = frozenset(
         ("src/apm_cli/integration/hook_exact_twin.py", "_script_words"),
         ("src/apm_cli/integration/hook_integrator.py", "HookIntegrator._iter_hook_entries"),
         ("src/apm_cli/integration/hook_integrator.py", "HookIntegrator._rewrite_hooks_data"),
-        ("src/apm_cli/integration/hook_merge_keeps.py", "_adopt_identical_twins.runs_claimed"),
+        ("src/apm_cli/integration/hook_merge_keeps.py", "runs_script"),
         ("src/apm_cli/integration/hook_merge_keeps.py", "_runs_any"),
         ("src/apm_cli/integration/hook_merge_keeps.py", "kept_script_claims"),
         ("src/apm_cli/integration/hook_native_formats.py", "inspect_native_hooks"),

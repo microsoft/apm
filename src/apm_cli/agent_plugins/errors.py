@@ -125,6 +125,7 @@ def preflight_reintegration_survivors(
     modules_dir: Path,
     *,
     require_valid_installed: bool = False,
+    hook_sources: Iterable[str] = (),
 ) -> list[tuple[DependencyReference, PackageInfo]]:
     """Validate installed survivors before clear-then-rebuild integration.
 
@@ -137,8 +138,12 @@ def preflight_reintegration_survivors(
     "cannot be refreshed right now" state to warn about. Structural
     corruption (missing IR, wrong route) is still fatal.
     """
+    from apm_cli.core.remediation import scoped_command
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
     from apm_cli.models.apm_package import build_installed_package_info
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
+    owners: set[str] | None = None
     plan = []
     seen: set[str] = set()
     for dependency in dependencies:
@@ -154,7 +159,19 @@ def preflight_reintegration_survivors(
             continue
         package_info = build_installed_package_info(dependency, modules_dir)
         if package_info is None:
-            if require_valid_installed and install_path.exists():
+            if not install_path.exists():
+                if owners is None:
+                    owners = set(hook_sources)
+                if owners and owners.intersection(
+                    (dep_key, dependency_hook_source_marker(dependency), install_path.name)
+                ):
+                    remedy = scoped_command("apm install")
+                    raise ValueError(
+                        f"Cannot rebuild hooks for {printable_ascii_text(dependency.get_identity())}: "
+                        "its copy in apm_modules/ is missing. Nothing was changed. "
+                        f"Run '{remedy}' and try again."
+                    )
+            elif require_valid_installed:
                 raise ValueError(
                     "Cannot validate surviving package before integration rebuild: "
                     f"{dependency.get_identity()}"

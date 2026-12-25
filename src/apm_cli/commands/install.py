@@ -15,12 +15,9 @@ from apm_cli.agent_plugins.errors import (
     enforce_agent_plugin_deployment_boundary,
 )
 from apm_cli.core.remediation import (
-    BUNDLE_REPACK_PLUGIN,
     FROZEN_UPDATE_CONFLICT,
-    LEGACY_BUNDLE_UNPACK,
     PROJECT_MANIFEST_BOOTSTRAP,
     PROJECT_MANIFEST_MISSING,
-    REGISTRY_PACKAGE_INSTALL,
     USER_MANIFEST_MISSING,
     either_sentence,
 )
@@ -55,6 +52,7 @@ from apm_cli.install.errors import (
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
+    refuse_non_bundle_archive,
     reject_manifest_before_write,
     render_apm_dependency_failure,
 )
@@ -379,12 +377,13 @@ def _resolve_package_references(
             explicit_source = marketplace_dep_ref is not None or direct_virtual_resolved
             # A catalog names its own source, structured or not: never the default registry.
             catalog_source = explicit_source or marketplace_provenance is not None
-            if (skill_subset or not dep_ref.reference) and not catalog_source:
+            if not catalog_source:
                 identity = declared_pins.skill_pin_identity(
                     dep_ref,
                     current_deps,
                     default_registry,
                     dependency_reference_cls=DependencyReference,
+                    folds_casing=bool(skill_subset) or not dep_ref.reference,
                 )
             existing_source_is_registry = propagate_existing_registry_source(
                 dep_ref,
@@ -413,7 +412,11 @@ def _resolve_package_references(
                 logger=logger,
             )
             declared_pins.refuse_unrouted_skill_pin(dep_ref, declared_ref)
-            if declared_ref is not None or (skill_subset and dep_ref.source == "registry"):
+            if (
+                existing_source_is_registry
+                or declared_ref is not None
+                or (skill_subset and dep_ref.source == "registry")
+            ):
                 # Routing can fold the casing; the install selects by this key.
                 canonical = dep_ref.to_canonical()
                 routed_identity = dep_ref.get_identity()
@@ -1171,6 +1174,7 @@ def install(  # noqa: PLR0913
     # even if logger init itself raised.
     install_started_at = time.perf_counter()
     summary_rendered = False
+    usage_refusal = False
     logger = dry_run_manifest_tmp = None
     command_result: InstallResult | None = None
     transaction: InstallTransaction | None = None
@@ -1366,30 +1370,7 @@ def install(  # noqa: PLR0913
                 # The local-bundle handler renders its own success summary.
                 summary_rendered = True
                 return
-            # IM7: path exists but isn't a recognised bundle.  For archive
-            # extensions (.zip / .tar.gz / .tgz) raise a targeted UsageError
-            # instead of falling through to the registry clone path.
-            # For bare directories we still fall through, because
-            # ``apm install ./packages/source-pkg`` is a supported local-path
-            # install that goes through the dependency-resolver pipeline.
-            _suffix = _probe.name.lower()
-            if _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
-                # Distinguish legacy --format apm bundles (apm.lock.yaml
-                # present, plugin.json absent) from arbitrary tarballs so
-                # the error message guides the user to the right next step.
-                from ..bundle.local_bundle import _looks_like_legacy_apm_bundle
-
-                if _looks_like_legacy_apm_bundle(_probe):
-                    raise click.UsageError(
-                        f"'{packages[0]}' was packed with '--format apm' (legacy format). "
-                        "'apm install <bundle>' requires the plugin format. "
-                        f"{either_sentence(BUNDLE_REPACK_PLUGIN, LEGACY_BUNDLE_UNPACK)}"
-                    )
-                raise click.UsageError(
-                    f"'{packages[0]}' is not a valid APM bundle archive "
-                    "(no plugin.json found at the bundle root). "
-                    f"{either_sentence(REGISTRY_PACKAGE_INSTALL, BUNDLE_REPACK_PLUGIN)}"
-                )
+            refuse_non_bundle_archive(_probe, packages)
         # IM8: --as is only meaningful for local-bundle installs.  If we get
         # here, no local bundle was detected, so reject --as instead of
         # silently ignoring it.
@@ -1699,6 +1680,8 @@ def install(  # noqa: PLR0913
     except click.UsageError:
         # Conflict matrix / argv parser raises UsageError -- let Click
         # render with exit code 2 and the standard "Usage: ..." prefix.
+        # A refusal is not an interruption (#6986).
+        usage_refusal = True
         raise
     except Exception as e:
         failure_logger = logger or InstallLogger(verbose=verbose, dry_run=dry_run)
@@ -1724,6 +1707,8 @@ def install(  # noqa: PLR0913
                     and command_result.disposition is InstallDisposition.FAILED
                 ):
                     logger.install_failed(elapsed_seconds=elapsed)
+                elif usage_refusal:
+                    logger.install_refused(elapsed_seconds=elapsed)
                 else:
                     logger.install_interrupted(elapsed_seconds=elapsed)
         # HACK(#852) cleanup: restore APM_VERBOSE so it stays scoped to this call.

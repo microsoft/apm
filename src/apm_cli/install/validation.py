@@ -603,6 +603,9 @@ def _validate_github_package(
     verbose_log,
     package: str,
     logger,
+    *,
+    protocol_pref=None,
+    allow_protocol_fallback: bool | None = None,
 ) -> bool:
     """Validate a GitHub.com (or GHES) package via the GitHub REST API.
 
@@ -691,6 +694,27 @@ def _validate_github_package(
             exc, host_info.display_name, verbose_log
         ):
             return True
+        from ..deps.github_downloader_validation import (
+            github_url_is_rewritten,
+            rewritten_github_reachable,
+        )
+
+        if getattr(exc, "status_code", None) in (401, 403, 404) and github_url_is_rewritten(
+            dep_ref
+        ):
+            # Not visible to the REST API, but a vetted rewrite serves it: git decides (#7548),
+            # anonymously first as the clone does, then through the transport plan.
+            if rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_log):
+                return True
+            return _validate_ado_git_package(
+                dep_ref,
+                auth_resolver,
+                verbose_log,
+                package,
+                logger,
+                protocol_pref=protocol_pref,
+                allow_protocol_fallback=allow_protocol_fallback,
+            )
         if verbose_log:
             try:
                 ctx = auth_resolver.build_error_context(
@@ -933,7 +957,14 @@ def _validate_package_exists(
 
         # For GitHub.com, use AuthResolver with unauth-first fallback
         return _validate_github_package(
-            dep_ref, auth_resolver, verbose, verbose_log, package, logger
+            dep_ref,
+            auth_resolver,
+            verbose,
+            verbose_log,
+            package,
+            logger,
+            protocol_pref=protocol_pref,
+            allow_protocol_fallback=allow_protocol_fallback,
         )
 
     except AuthenticationError:

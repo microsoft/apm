@@ -54,6 +54,8 @@ class MergeKeeps:
     markers: frozenset = frozenset()
     # Taken before write_sidecar strips the inline markers the decision reads.
     beside: dict = field(default_factory=dict)
+    # Set when write_sidecar replaced a symlinked sidecar (#7818).
+    link_replaced: list = field(default_factory=list)
 
     def write_sidecar(
         self, hooks: dict, sidecar_path: Path, project_root: Path, user_scope
@@ -81,8 +83,11 @@ class MergeKeeps:
             if leaves := leaf_markers(self.markers):
                 data = {event: kept_leaf_copies(records, leaves) for event, records in data.items()}
         before = _sidecar_bytes(sidecar_path)
+        was_link = sidecar_path.is_symlink()
         if data:  # kept records alone still keep the file (an emptied descriptor)
             write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+            if was_link and not sidecar_path.is_symlink():
+                self.link_replaced.append(sidecar_path.name)
             # A preview writes nothing, so a sidecar that did not exist still does not.
             return _sidecar_bytes(sidecar_path) != before
         if sidecar_path.exists():
@@ -101,10 +106,16 @@ class MergeKeeps:
 
     def warn(self, diagnostics, integrator, package_info, project_root: Path, target, json_path):
         """Name each kept edited entry once on the merge path (R137); exit stays 0."""
-        if not self.kept or diagnostics is None:
+        if diagnostics is None or (not self.kept and not self.link_replaced):
             return
         owner = integrator._get_package_name(package_info, project_root)
         shown = f"{getattr(target, 'root_dir', json_path.parent.name)}/{json_path.name}"
+        for name in self.link_replaced:
+            diagnostics.info(
+                f"{shown.rsplit('/', 1)[0]}/{name} was a symbolic link; "
+                "install replaced it with a regular file",
+                package=owner,
+            )
 
         def written(event: str, entry: dict) -> bool:
             return self.beside.get(id(entry), self._written(event, entry))
@@ -360,6 +371,7 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         kept_unproven_entries,
         target_user_scope,
     )
+    from apm_cli.integration.targets import posix_shell_words
 
     paths: list[Path] = []
     config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
@@ -407,17 +419,21 @@ def kept_script_claims(project_root: Path, target, name, markers, managed, *, pr
         kept = kept_unproven_entries(
             mine, {}, set(markers), (prefix, local) if local else (prefix,)
         )
-        commands = [
-            command.replace("\\", "/")
-            for event, entry in kept
-            for command in _ho._entry_commands(event, entry)
-        ]
+        raw = [command for event, entry in kept for command in _ho._entry_commands(event, entry)]
+        # As written, and as the shell reads a word #7711 quotes or escapes (one owner).
+        try:
+            read = [words for command in raw if (words := posix_shell_words(command))]
+        except ValueError:  # no reading parses: it may run any script, so all stay (fail safe)
+            read = None
+        commands = [command.replace("\\", "/") for command in raw] + (read or [])
         # Only the exact files a kept entry runs, matched as R135 matches them (an
         # anchored whole token); a retired entry's script goes (R94d).
         user_scope = target_user_scope(target)
         forms = _root_forms(target, project_root, user_scope)
 
         def runs(path: str) -> bool:
+            if read is None:
+                return True
             patterns = [_claimed_script_pattern({path}, forms, bare=not user_scope)]
             if local and path.startswith(root_prefix):
                 patterns.append(_claimed_script_pattern({path[len(root_prefix) :]}, [r"\./"]))
@@ -448,7 +464,8 @@ def name_merge_kept_entries(
     deployed: list[Path],
     user_scope: bool,
     diagnostics,
-) -> None:
+    proven: frozenset[tuple[str, str]],
+) -> list:
     """Adopt an exact unrecorded twin, then name what an install merge kept (#5642).
 
     R135 (amends R94c): an unmarked entry in this config that is
@@ -458,36 +475,28 @@ def name_merge_kept_entries(
     fresh entry instead of being duplicated. Anything weaker is kept
     and named through :func:`unrecorded_entry_notices` (R133), read before
     the merge writes, so retire and merge paths share one line per config.
+    A fresh entry whose twin is not adopted gives way to it (#7843); returns
+    those kept twins (:func:`yield_to_identical_entries`).
     """
     from apm_cli.integration.hook_bundle import hook_cleanup_root
-    from apm_cli.integration.hook_command_paths import hook_scripts_parent
 
-    if target is None or not isinstance(hooks, dict):
-        return
-    scripts = f"{hook_scripts_parent(config.target_key, target.root_dir)}{name}/"
+    if target is None or not isinstance(hooks, dict):  # None: deprecated entry points
+        return []
+    shown = f"{target.root_dir}/{config.config_filename}"
     json_path = project_root / target.root_dir / config.config_filename
-    # Exact script files this package claims (lock rows, or this run's deployments);
-    # scanned only when a twin exists, so a healthy merge never walks managed_files.
-    # A readable record of the package already proved its entry (R163): a twin
-    # beside it is the user's, so only an unrecorded twin is adopted (R135).
-    claimed = (
-        _has_twin(hooks, marker)
-        and not _recorded(json_path, markers)
-        and {
-            path
-            for path in (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
-            if path.startswith(scripts)
-        }
-    )
     adopted: list = []
-    if claimed:
-        claimed |= _rendered_claims(claimed, target, user_scope)
-        pattern = _claimed_script_pattern(
-            claimed, _root_forms(target, project_root, user_scope), bare=not user_scope
+    # Claims are scanned only when a twin exists, so a healthy merge never walks managed_files.
+    if _has_twin(hooks, marker):
+        claims = (*map(str, managed_files or ()), *portable_relpaths(deployed, project_root))
+        pattern = adoption_pattern(
+            _recorded(json_path, markers), claims, name, target, project_root, user_scope
         )
-        adopted = _adopt_identical_twins(hooks, marker, pattern)
+        if pattern is not None:
+            adopted = _adopt_identical_twins(hooks, marker, pattern)
+    yielded = yield_to_identical_entries(hooks, marker, proven)
+    name_yielded(yielded, name, shown, diagnostics)
     if diagnostics is None or not _holds_unmarked(hooks):
-        return  # a full adoption keeps nothing: silent
+        return yielded  # a full adoption keeps nothing: silent
     _name_unrecorded_twins(hooks, marker, markers, json_path, target, config, diagnostics)
     lines = _ho.unrecorded_entry_notices(
         json_path,
@@ -498,17 +507,121 @@ def name_merge_kept_entries(
         markers=set(markers),
         managed_files=managed_files,
         user_scope=user_scope,
-        adopted=adopted,  # an adopted twin is APM's entry, not a kept one (R135, R151)
+        # An adopted twin is APM's entry; a yielded-to one is already named (R135, #7843).
+        adopted=[*adopted, *yielded],
     )
     if lines and _writes_record(hooks):
         # R151: the line describes the state when the command ends. This merge rewrites
         # apm-hooks.json, which then exists and holds no record of the kept entries.
-        shown = f"{target.root_dir}/{config.config_filename}"
         lines = _ho._unrecorded_notice(lines, shown, target.root_dir, "has no record of it")
     elif _writes_record(hooks):
-        _restate_end_state(diagnostics, f"{target.root_dir}/{config.config_filename}", target)
+        _restate_end_state(diagnostics, shown, target)
     for line in lines:
         diagnostics.warn(line)
+    return yielded
+
+
+def adoption_pattern(
+    recorded: bool, claims, name: str, target, project_root: Path, user_scope: bool
+) -> re.Pattern[str] | None:
+    """The scripts an exact twin must run for APM to adopt it, or None to adopt nothing.
+
+    The one adoption rule, for install and for the audit replay. A readable
+    record of the package already proved its entry (*recorded*, R163), so a twin
+    beside it is the user's. An unrecorded twin is adopted only when it runs an
+    exact script file *claims* holds for the package *name* (R135).
+    """
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    if recorded:
+        return None
+    scripts = f"{hook_scripts_parent(target.name, target.root_dir)}{name}/"
+    claimed = {path for path in claims if path.startswith(scripts)}
+    return script_pattern(claimed, target, project_root, user_scope) if claimed else None
+
+
+def owned_contents(hooks: dict, markers) -> frozenset[tuple[str, str]]:
+    """The ``(event, content)`` pairs a package provably owns in *hooks* before a merge (#7843)."""
+    return frozenset(
+        (event, _ho._content_key(entry))
+        for event, entries in hooks.items()
+        if isinstance(entries, list)
+        for entry in entries
+        if owned_by(entry, markers)
+    )
+
+
+def yield_to_identical_entries(hooks: dict, marker: str, proven) -> list:
+    """Drop each fresh entry *hooks* already holds unproven; return those kept.
+
+    Runs after adoption, so nothing proves who wrote the entry still there: it
+    is neither claimed nor written a second time (#7843). An entry *proven*
+    before the merge is not affected: an identical copy beside it is the user's.
+    """
+    kept = []
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            continue
+        unmarked = {
+            _ho._content_key(e): e
+            for e in entries
+            if isinstance(e, dict) and "_apm_source" not in e
+        }
+
+        def yields(entry, event=event, unmarked=unmarked) -> bool:
+            if not (isinstance(entry, dict) and entry.get("_apm_source") == marker):
+                return False
+            key = _ho._content_key(entry)
+            return key in unmarked and (event, key) not in proven
+
+        fresh = [entry for entry in entries if yields(entry)]
+        if fresh:
+            entries[:] = [entry for entry in entries if not yields(entry)]
+            kept += [(event, unmarked[_ho._content_key(entry)]) for entry in fresh]
+    return kept
+
+
+def name_yielded(yielded: list, name: str, shown: str, diagnostics) -> None:
+    """Name each entry a package's identical hook gave way to, once per command (#7843)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if diagnostics is None:
+        return
+    named = invocation_memo("hook-yielded-entries")
+    for event, entry in yielded:
+        key = (shown, event, _ho._content_key(entry))
+        if named is not None:
+            if key in named:
+                continue
+            named[key] = True
+        diagnostics.info(
+            kept_note(
+                f"a {_slot(event, entry)} hook entry in {shown}"
+                f"{_ho._commands_suffix([(event, entry)])}",
+                f"it is identical to {printable_ascii_text(name)}'s hook, but APM has no record "
+                "of writing it, so APM does not own it and wrote no second copy",
+                "To let APM manage it, remove the entry, then re-run.",
+            )
+        )
+
+
+def without_yielded(pending: list, yielded: list) -> list:
+    """The per-file display rows of a merge, less the entries that gave way (#7843)."""
+    if not yielded:
+        return pending
+    contents = {(event, _ho._content_key(entry)) for event, entry in yielded}
+    rows = []
+    for label, path, hook_file, events in pending:
+        written = {
+            event: [e for e in entries if (event, _ho._content_key(e)) not in contents]
+            for event, entries in events.items()
+        }
+        written = {event: entries for event, entries in written.items() if entries}
+        if written:
+            rows.append((label, path, hook_file, written))
+    return rows
 
 
 def _restate_end_state(diagnostics, shown: str, target) -> None:
@@ -579,6 +692,19 @@ def _claimed_script_pattern(
     rooted = f"(?:{'|'.join(forms)})" + ("?" if bare else "")
     paths = "|".join(re.escape(path) for path in sorted(claimed))
     return re.compile(rf"(?:^|(?<=[\s\"'=])){rooted}(?:{paths})(?![\w./-])")
+
+
+def script_pattern(paths: set[str], target, root: Path, user_scope: bool) -> re.Pattern[str]:
+    """The claimed scripts *paths* as a hook of *target* runs them."""
+    rendered = paths | _rendered_claims(paths, target, user_scope)
+    return _claimed_script_pattern(
+        rendered, _root_forms(target, root, user_scope), bare=not user_scope
+    )
+
+
+def runs_script(event: str, entry: dict, pattern: re.Pattern[str]) -> bool:
+    """Whether a command of *entry* runs a script *pattern* names."""
+    return any(pattern.search(command) for command in _ho._entry_commands(event, entry))
 
 
 def _body(entry: dict) -> str:
@@ -664,10 +790,6 @@ def _has_twin(hooks: dict, marker: str) -> bool:
 
 def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -> list:
     """Drop each unmarked exact twin of *marker*'s fresh entries; return the adopted pairs."""
-
-    def runs_claimed(event: str, entry: dict) -> bool:
-        return any(pattern.search(command) for command in _ho._entry_commands(event, entry))
-
     adopted = []
     for event, entries in hooks.items():
         if not isinstance(entries, list):
@@ -680,7 +802,7 @@ def _adopt_identical_twins(hooks: dict, marker: str, pattern: re.Pattern[str]) -
                     if isinstance(e, dict)
                     and "_apm_source" not in e
                     and _body(e) == _body(fresh)
-                    and runs_claimed(event, e)
+                    and runs_script(event, e, pattern)
                 ),
                 None,
             )
@@ -779,14 +901,18 @@ def _runs_any(event: str, entry: dict, scripts) -> bool:
     return any(spelling in command for command in commands for spelling in spellings)
 
 
-def _former_twin_notice(event: str, entry: dict, shown: str) -> str:
-    from apm_cli.core.remediation import kept_note
+def _slot(event: str, entry: dict) -> str:
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
-    slot = printable_ascii_text(f"{event}/{matcher}")
+    return printable_ascii_text(f"{event}/{matcher}")
+
+
+def _former_twin_notice(event: str, entry: dict, shown: str) -> str:
+    from apm_cli.core.remediation import kept_note
+
     return kept_note(
-        f"a {slot} hook entry in {shown} that runs a script of the removed package"
+        f"a {_slot(event, entry)} hook entry in {shown} that runs a script of the removed package"
         f"{_ho._commands_suffix([(event, entry)])}",
         "no ownership record claims it, so APM left it and the script it runs in place",
         "Remove them yourself if they are no longer wanted.",

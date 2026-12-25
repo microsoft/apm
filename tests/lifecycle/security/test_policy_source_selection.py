@@ -17,6 +17,7 @@ Contents API. Blocked runs also assert no durable change (I4, I7).
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -57,6 +59,8 @@ pytestmark = [
 SSH_HOST = "ssh.lifecycle.test"
 SOURCE_HOST = routes.MIRROR_HOSTS[0]
 NETRC_SECRET = "netrc-sentinel-5547"
+_EXPLICIT_USER = "alice"
+_EXPLICIT_SECRET = "explicit-sentinel-5793"
 _ALLOW = {"name": "selected-allow", "version": "1.0", "enforcement": "block"}
 
 
@@ -494,6 +498,517 @@ def test_selected_url_receives_no_ambient_credentials(lifecycle_world: World) ->
         assert "authorization" not in names, request.headers
 
 
+def _netrc_for_source(world: World) -> None:
+    netrc = world.home / ".netrc"
+    netrc.write_text(f"machine {SOURCE_HOST} login apm password {NETRC_SECRET}\n")
+    netrc.chmod(0o600)
+
+
+def _secret_forms() -> tuple[str, ...]:
+    forms = [NETRC_SECRET, _EXPLICIT_SECRET]
+    for user, secret in (("apm", NETRC_SECRET), (_EXPLICIT_USER, _EXPLICIT_SECRET)):
+        forms.append(base64.b64encode(f"{user}:{secret}".encode()).decode("ascii"))
+        forms.append(base64.b64encode(secret.encode()).decode("ascii"))
+    return tuple(forms)
+
+
+def _assert_no_secret_in_cache(world: World) -> list[Path]:
+    assert world.cache_root is not None
+    files = [path for path in world.cache_root.rglob("*") if path.is_file()]
+    text = "\n".join(path.read_text(encoding="utf-8", errors="ignore") for path in files)
+    for form in _secret_forms():
+        assert form not in text, f"secret form written to the policy cache: {form!r}"
+    return files
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_private_raw_policy_source_names_refusal_and_remedies(
+    lifecycle_world: World, status: int
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=status))
+
+    result = _install_exec(world)
+
+    output = " ".join(_output(result).split())
+    assert result.returncode == 1, _output(result)
+    assert f"HTTP {status}" in output, output
+    parsed_urls = [
+        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", output)
+    ]
+    assert any(parsed.hostname == SOURCE_HOST for parsed in parsed_urls), output
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "explicit credential in this URL" in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
+    assert "with the --policy option" not in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(result)
+    _assert_no_secret_in_cache(world)
+
+
+def test_explicit_credential_remedy_succeeds_for_private_raw_policy_source(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    path = "/policies/private.yml"
+    world.services.script(SOURCE_HOST, path, 401, {"Content-Type": "text/plain"}, b"private")
+    world.services.script(
+        SOURCE_HOST,
+        path,
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    _select(world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}{path}")
+
+    result = _install_exec(world)
+
+    assert result.returncode == 0, _output(result)
+    fetched = [
+        request for request in world.services.proxy.requests_to(SOURCE_HOST) if request.path == path
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(result)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+
+def test_printed_explicit_credential_remedy_loads_after_the_refusal(
+    lifecycle_world: World,
+) -> None:
+    """Run the printed remedy as written: same URL, explicit credential added (#5793)."""
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    path = "/policies/private.yml"
+    world.services.script(SOURCE_HOST, path, 401, {"Content-Type": "text/plain"}, b"private")
+    world.services.script(
+        SOURCE_HOST,
+        path,
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    _select(world, f"https://{SOURCE_HOST}{path}")
+
+    refused = _install_exec(world)
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "explicit credential in this URL" in output, output
+
+    _select(world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}{path}")
+    loaded = _install_exec(world)
+
+    assert loaded.returncode == 0, _output(loaded)
+    fetched = [
+        request for request in world.services.proxy.requests_to(SOURCE_HOST) if request.path == path
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+
+def _publish_forge_policy(world: World, slug: str) -> None:
+    tree = world.root / "forge-policy-src"
+    tree.mkdir(parents=True, exist_ok=True)
+    (tree / "apm-policy.yml").write_bytes(yaml.safe_dump(_ALLOW).encode())
+    bare = world.root / "forge-policy.git"
+    git = ("git", "-c", "user.name=lifecycle", "-c", "user.email=lifecycle@example.invalid")
+    for args in (
+        ("-C", str(tree), "init", "-q", "--initial-branch=main"),
+        ("-C", str(tree), "add", "-A"),
+        ("-C", str(tree), "commit", "-qm", "policy"),
+        ("clone", "-q", "--bare", str(tree), str(bare)),
+    ):
+        subprocess.run((*git, *args), env=world.env, check=True, capture_output=True)
+    world.services.serve(slug, bare)
+
+
+def test_printed_env_credential_remedy_loads_after_the_refusal(
+    lifecycle_world: World,
+) -> None:
+    """Run the printed remedy as written: same selected URL, explicit credential added."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=401))
+
+    refused = _install_exec(world)
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
+    assert "with the --policy option" not in output, output
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    world.services.proxy.clear()
+    _select(
+        world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml"
+    )
+    loaded = _install_exec(world)
+
+    assert loaded.returncode == 0, _output(loaded)
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+
+
+def test_printed_user_scope_credential_remedy_loads_and_still_blocks(
+    lifecycle_world: World,
+) -> None:
+    """Credentialed config selection loads, and a deny policy still blocks (#5793 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    url = _serve(world, "private.yml", b"", status=401)
+    configured = _run(world, ["config", "set", "policy-source", url])
+    assert configured.returncode == 0, _output(configured)
+
+    refused = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec], scope="user")
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "HTTP 401" in output, output
+    parsed_urls = [
+        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", output)
+    ]
+    assert any(
+        parsed.hostname == SOURCE_HOST and parsed.path == "/policies/private.yml"
+        for parsed in parsed_urls
+    ), output
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "explicit credential in this URL" in output, output
+    assert "unset APM_POLICY_SOURCE" not in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
+    assert "with the --policy option" not in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(refused)
+    _assert_no_secret_in_cache(world)
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    configured = _run(
+        world,
+        [
+            "config",
+            "set",
+            "policy-source",
+            f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml",
+        ],
+    )
+    assert configured.returncode == 0, _output(configured)
+
+    world.services.proxy.clear()
+    loaded = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec], scope="user")
+
+    assert loaded.returncode == 0, _output(loaded)
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/deny.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_DENY_EVERYTHING).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    configured = _run(
+        world,
+        [
+            "config",
+            "set",
+            "policy-source",
+            f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/deny.yml",
+        ],
+    )
+    assert configured.returncode == 0, _output(configured)
+    blocked = driver.run(world, ["install", world.packages[DENIED_PACKAGE].spec], scope="user")
+    assert blocked.returncode == 1, _output(blocked)
+    assert "denied by pattern" in _output(blocked), _output(blocked)
+    for form in _secret_forms():
+        assert form not in _output(blocked)
+
+
+def test_policy_status_printed_remedy_loads_after_flag_form_refusal(
+    lifecycle_world: World,
+) -> None:
+    """Policy status prints its own flag in the remedy, and running it loads (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    use_policy(world, "allow")
+    _netrc_for_source(world)
+    url = _serve(world, "private.yml", b"", status=401)
+
+    refused = _run(world, ["policy", "status", "--policy-source", url])
+
+    output = " ".join(_output(refused).split())
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "explicit credential in this URL" in output, output
+    assert "forge source (owner/repo) with the --policy-source option" in output, output
+    assert "with the --policy option" not in output, output
+    parsed_urls = [
+        urlparse(match.group(0).rstrip(":")) for match in re.finditer(r"https://[^\s]+", output)
+    ]
+    assert any(
+        parsed.hostname == SOURCE_HOST and parsed.path == "/policies/private.yml"
+        for parsed in parsed_urls
+    ), output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(refused)
+    _assert_no_secret_in_cache(world)
+
+    world.services.proxy.clear()
+    _publish_forge_policy(world, "testorg/forge-policy")
+    loaded = _run(world, ["policy", "status", "--policy-source", "testorg/forge-policy"])
+
+    assert loaded.returncode == 0, _output(loaded)
+    contents = [
+        entry
+        for entry in world.services.egress_log()
+        if entry["host"] == API_HOST and entry["path"].endswith("/contents/apm-policy.yml")
+    ]
+    assert contents, world.services.egress_log()
+    assert _source_requests(world) == [], world.services.egress_log()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+
+
+def test_policy_status_under_env_selection_printed_remedy_loads(
+    lifecycle_world: World,
+) -> None:
+    """Status under APM_POLICY_SOURCE names the variable, and setting it loads (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    use_policy(world, "allow")
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=401))
+
+    refused = _run(world, ["policy", "status"])
+
+    output = " ".join(_output(refused).split())
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
+    assert "with the --policy option" not in output, output
+    assert "--policy-source option" not in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(refused)
+    _assert_no_secret_in_cache(world)
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    world.services.proxy.clear()
+    _select(
+        world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml"
+    )
+    loaded = _run(world, ["policy", "status"])
+
+    assert loaded.returncode == 0, _output(loaded)
+    assert "cache_miss_fetch_fail" not in _output(loaded), _output(loaded)
+    assert "private raw policy URL" not in _output(loaded), _output(loaded)
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+
+
+def test_compile_under_env_selection_names_variable_without_flag(
+    lifecycle_world: World,
+) -> None:
+    """A command with no policy flag prints no flag it does not have (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    _select(world, _serve(world, "private.yml", b"", status=401))
+
+    refused = _run(world, ["compile"])
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "rerun this command" not in output, output
+    assert "forge source (owner/repo)" not in output, output
+    assert "with the --policy option" not in output, output
+    assert "--policy-source option" not in output, output
+    assert world.services.proxy.requests_to(SOURCE_HOST), "the refusal left no recorded egress"
+    assert re.search(r"put an explicit credential in this URL\.(?:\s|\)|;|$)", output), output
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(refused)
+    _assert_no_secret_in_cache(world)
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/private.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    world.services.proxy.clear()
+    _select(
+        world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/private.yml"
+    )
+    loaded = _run(world, ["compile"])
+
+    assert loaded.returncode == 0, _output(loaded)
+    fetched = [
+        request
+        for request in world.services.proxy.requests_to(SOURCE_HOST)
+        if request.path == "/policies/private.yml"
+    ]
+    assert fetched, "the remedy fetch was never recorded"
+    assert any(request.header("Authorization") == f"Basic {explicit_basic}" for request in fetched)
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+    assert _assert_no_secret_in_cache(world), "the successful fetch wrote no cache to scan"
+
+    world.services.script(
+        SOURCE_HOST,
+        "/policies/deny.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_DENY_EVERYTHING).encode(),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    _select(world, f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}/policies/deny.yml")
+    before = _replay(world).observe()
+    blocked = _run(world, ["compile"])
+
+    assert blocked.returncode == 1, _output(blocked)
+    assert "Compile blocked by org policy -- nothing was written." in _output(blocked), _output(
+        blocked
+    )
+    assert not oracles.durable_changes(before, _replay(world).observe())
+    for form in _secret_forms():
+        assert form not in _output(blocked)
+
+
+@pytest.mark.parametrize(
+    "host,port",
+    [(routes.MIRROR_HOSTS[1], None), (SOURCE_HOST, 8443)],
+    ids=["other-host", "other-port"],
+)
+def test_raw_policy_url_sends_no_netrc_secret_to_other_origins(
+    lifecycle_world: World, host: str, port: int | None
+) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _netrc_for_source(world)
+    world.services.script(
+        host,
+        "/policies/allow.yml",
+        200,
+        {"Content-Type": "text/yaml"},
+        yaml.safe_dump(_ALLOW).encode(),
+    )
+    authority_port = f":{port}" if port is not None else ""
+    _select(world, f"https://{host}{authority_port}/policies/allow.yml")
+
+    result = _install_exec(world)
+
+    assert result.returncode == 0, _output(result)
+    assert world.services.proxy.requests_to(host, port), "the fetch was never recorded"
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(result)
+
+
 @pytest.mark.parametrize("op", ["install", "update", "lock"])
 def test_selected_source_is_checked_without_dependencies(lifecycle_world: World, op: str) -> None:
     world = lifecycle_world
@@ -539,10 +1054,133 @@ def test_policy_add_layers_on_the_selected_source(lifecycle_world: World) -> Non
     assert result.returncode == 1, _output(result)
     report = json.loads(result.stdout)
     selected, added = report["policy"]["chain"]
-    assert SOURCE_HOST in selected and added.endswith("allow.yml"), report["policy"]
+    parsed_selected = urlparse(selected.removeprefix("url:"))
+    parsed_added = urlparse(added)
+    assert (
+        parsed_selected.hostname == SOURCE_HOST
+        and parsed_selected.path == "/policies/deny.yml"
+        and parsed_added.scheme == "file"
+        and parsed_added.path == "allow.yml"
+    ), report["policy"]
     (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
     assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
+
+
+def test_printed_policy_add_remedy_names_policy_add_and_loads_after_refusal(
+    lifecycle_world: World,
+) -> None:
+    """The additive refusal names --policy-add, and following it loads the layer (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    path = "/policies/private-add.yml"
+    world.services.script(SOURCE_HOST, path, 401, {"Content-Type": "text/plain"}, b"private")
+
+    refused = _run(world, ["audit", "--ci", "--policy-add", f"https://{SOURCE_HOST}{path}"])
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "with the --policy-add option" in output, output
+    assert "with the --policy option" not in output, output
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        path,
+        200,
+        {"Content-Type": "text/yaml"},
+        _document("deny-pkg"),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    loaded = _run(
+        world,
+        [
+            "audit",
+            "--ci",
+            "--policy-add",
+            f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}{path}",
+            "-f",
+            "json",
+        ],
+    )
+
+    assert loaded.returncode == 1, _output(loaded)
+    report = json.loads(loaded.stdout)
+    added = report["policy"]["chain"][-1]
+    parsed_added = urlparse(added.removeprefix("url:"))
+    assert parsed_added.hostname == SOURCE_HOST and parsed_added.path == path, report["policy"]
+    (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
+    assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
+
+
+def test_refused_policy_add_over_selected_base_names_forge_remedy(
+    lifecycle_world: World,
+) -> None:
+    """An explicit additive layer over a selected base keeps the forge remedy (#7402 review)."""
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _netrc_for_source(world)
+    base_path = "/policies/base-allow.yml"
+    _select(world, _serve(world, "base-allow.yml", yaml.safe_dump(_ALLOW).encode()))
+    path = "/policies/private-layer.yml"
+    world.services.script(SOURCE_HOST, path, 401, {"Content-Type": "text/plain"}, b"private")
+
+    refused = _run(world, ["audit", "--ci", "--policy-add", f"https://{SOURCE_HOST}{path}"])
+
+    output = " ".join(_output(refused).split())
+    assert refused.returncode == 1, _output(refused)
+    assert "private raw policy URL with no explicit credential" in output, output
+    assert "forge source (owner/repo)" in output, output
+    assert "with the --policy-add option" in output, output
+    assert "with the --policy option" not in output, output
+
+    explicit_basic = base64.b64encode(f"{_EXPLICIT_USER}:{_EXPLICIT_SECRET}".encode()).decode(
+        "ascii"
+    )
+    world.services.script(
+        SOURCE_HOST,
+        path,
+        200,
+        {"Content-Type": "text/yaml"},
+        _document("deny-pkg"),
+        when=lambda request: explicit_basic in (request.header("Authorization") or ""),
+    )
+    loaded = _run(
+        world,
+        [
+            "audit",
+            "--ci",
+            "--policy-add",
+            f"https://{_EXPLICIT_USER}:{_EXPLICIT_SECRET}@{SOURCE_HOST}{path}",
+            "-f",
+            "json",
+        ],
+    )
+
+    assert loaded.returncode == 1, _output(loaded)
+    report = json.loads(loaded.stdout)
+    layers = {
+        (parsed.hostname, parsed.path)
+        for parsed in (urlparse(entry.removeprefix("url:")) for entry in report["policy"]["chain"])
+    }
+    assert (SOURCE_HOST, base_path) in layers, report["policy"]
+    assert (SOURCE_HOST, path) in layers, report["policy"]
+    (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
+    assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
+    assert world.services.proxy.authorities_receiving(_EXPLICIT_SECRET) == {f"{SOURCE_HOST}:443"}
+    assert world.services.proxy.authorities_receiving(NETRC_SECRET) == set()
+    for form in _secret_forms():
+        assert form not in _output(loaded)
 
 
 def test_replacing_policy_keeps_its_own_extends_org(lifecycle_world: World) -> None:

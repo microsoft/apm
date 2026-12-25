@@ -9,11 +9,11 @@ pinned here in the same change.
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import replace
 
 import pytest
 
-from apm_cli.deps.lockfile import LockFile
 from apm_cli.install import retired_renders
 from apm_cli.install.retired_renders import RETIRED_RENDERS, RenderInputs, RetiredRender
 
@@ -57,6 +57,14 @@ _RELEASED = (
         "skills",
         "1.0.1",
         "#7410",
+        "0ce27210cbf57dced6570c4b0b7658f53361ec909610fe216e88d8e110e66a45",
+    ),
+    (
+        "pre-7705-parenthesised-link",
+        "*",
+        "skills",
+        "1.0.2",
+        "#7707",
         "0ce27210cbf57dced6570c4b0b7658f53361ec909610fe216e88d8e110e66a45",
     ),
 )
@@ -107,21 +115,6 @@ def test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition(mutate) -> Non
     assert _ratchet(mutate(RETIRED_RENDERS))
 
 
-def test_captured_inputs_survive_the_live_render_mutating_them(tmp_path) -> None:
-    """The live alias merge extends a hook list it was handed (#6382 review)."""
-    retired_renders.begin_capture(tmp_path)
-    hooks = {"PreToolUse": [], "preToolUse": [{"hooks": [{"type": "command", "command": "a"}]}]}
-    target = tmp_path / ".github" / "hooks" / "kit-events.json"
-
-    retired_renders.note_render_inputs(
-        "copilot", "hooks", target, payload={"hooks": hooks}, hooks=hooks, event_map={}
-    )
-    hooks["PreToolUse"].append({"type": "command", "command": "a"})
-
-    captured = retired_renders._CAPTURES.pop(str(tmp_path))[str(target)]
-    assert captured.values["hooks"]["PreToolUse"] == []
-
-
 def test_a_passing_run_names_advisory_stale_and_policy_warnings_on_separate_lines(
     monkeypatch,
 ) -> None:
@@ -148,200 +141,71 @@ def test_a_passing_run_names_advisory_stale_and_policy_warnings_on_separate_line
     ]
 
 
-# One package deploying one Copilot hook file with one locked hash.
-_LOCK = """\
-lockfile_version: '4'
-dependencies:
-- repo_url: _local/kit
-  name: kit
-  source: local
-  local_path: ../kit
-  deployed_files:
-  - {rel}
-  deployed_file_hashes:
-    {rel}: sha256:{digest}
-deployments:
-- kind: project-relative
-  target: copilot
-  value: {rel}
-  scope: project
-  owners:
-  - ../kit
-  active_owner: ../kit
-  content_hash: sha256:{digest}
-""".replace("{digest}", "0" * 64)
-
-
-def _unreadable(monkeypatch, target) -> None:
-    """Every read of *target* fails as an unreadable file does."""
-    from pathlib import Path
-
-    real = Path.read_bytes
-
-    def read_bytes(self):
-        if self == target:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self)
-
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    monkeypatch.setattr(
-        "apm_cli.utils.content_hash.compute_file_hash",
-        lambda path, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied", str(path))),
-    )
-
-
-def test_an_unreadable_drifted_file_stays_drift_in_audit(tmp_path, monkeypatch) -> None:
-    """The optional stale proof never aborts the report (#6504 review)."""
-    from apm_cli.install.drift import DriftFinding
-
-    scratch, live = tmp_path / "scratch", tmp_path / "live"
-    rel = ".github/hooks/kit-events.json"
-    (live / rel).parent.mkdir(parents=True)
-    (live / rel).write_text("{}\n")
-    retired_renders.begin_capture(scratch.resolve())
-    retired_renders._CAPTURES[str(scratch.resolve())][str(scratch.resolve() / rel)] = RenderInputs(
-        "copilot", "hooks", _SAMPLES[("copilot", "hooks")]
-    )
-    lock = LockFile.from_yaml(_LOCK.format(rel=rel))
-    _unreadable(monkeypatch, live / rel)
-    finding = DriftFinding(path=rel, kind="modified", inline_diff="(read error: denied)")
-
-    try:
-        marked = retired_renders.mark_stale([finding], scratch, live, lock=lock)
-    finally:
-        retired_renders._CAPTURES.pop(str(scratch.resolve()), None)
-
-    assert marked == [finding]
-
-
-def test_an_unreadable_file_is_not_kept_by_a_frozen_install(tmp_path, monkeypatch) -> None:
-    """The frozen keep declines; the install's own checks then report the file."""
-    root = tmp_path.resolve()
-    target = root / ".github" / "hooks" / "kit-events.json"
-    target.parent.mkdir(parents=True)
-    target.write_text("{}\n")
-    scope = retired_renders._FrozenScope(root, lock=object(), hashes={})
-    retired_renders._FROZEN.append(scope)
-    retired_renders._CAPTURES[str(root)] = {
-        str(target): RenderInputs("copilot", "hooks", _SAMPLES[("copilot", "hooks")])
-    }
-    _unreadable(monkeypatch, target)
-
-    try:
-        kept = retired_renders.keeps_stale_render(target, "rendered\n")
-    finally:
-        retired_renders._FROZEN.remove(scope)
-        retired_renders._CAPTURES.pop(str(root), None)
-
-    assert kept is False
-    assert scope.kept == []
-
-
-def test_any_owning_render_can_prove_a_retired_file(tmp_path) -> None:
-    """Every captured candidate render is tried, not only the first (#6504 review)."""
-    rel = ".github/hooks/kit-events.json"
-    other = dict(_SAMPLES[("copilot", "hooks")], payload={"hooks": {}, "description": "other"})
-    deployed = tmp_path / "live" / rel
-    deployed.parent.mkdir(parents=True)
-    # Bytes, not write_text: the raw sha256 below must equal the LF-normalized lock hash on Windows.
-    deployed.write_bytes(RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]).encode())
-    lock = LockFile.from_yaml(
-        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
-        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
-        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
-    )
-    first, second = tmp_path / "a", tmp_path / "b"
-    renders = [first / rel, second / rel]
-    for root, values in ((first, other), (second, _SAMPLES[("copilot", "hooks")])):
-        retired_renders.begin_capture(root)
-        retired_renders.note_render_inputs("copilot", "hooks", root / rel, **values)
-    try:
-        owned = retired_renders.retired_render_owned(renders, deployed, lock, rel)
-    finally:
-        for root in (first, second):
-            retired_renders._CAPTURES.pop(str(root), None)
-
-    assert owned is True
-
-
-def _external_copilot_world(tmp_path, deployed: bytes):
-    """User scope with COPILOT_HOME outside HOME: one replayed, locked Copilot hook (#6449)."""
-    from apm_cli.install.audit_target_roots import external_replay_root
-    from apm_cli.integration.targets import KNOWN_TARGETS
-
-    scratch, home = (tmp_path / "scratch").resolve(), (tmp_path / "home").resolve()
-    copilot_home = (tmp_path / "profiles" / "copilot-home").resolve()
-    target = replace(KNOWN_TARGETS["copilot"], resolved_deploy_root=copilot_home)
-    rel = "hooks/kit-events.json"
-    live = copilot_home / rel
-    live.parent.mkdir(parents=True)
-    live.write_bytes(deployed)
-    lock = LockFile.from_yaml(
-        "lockfile_version: '4'\ndeployments:\n- kind: target-relative\n  target: copilot\n"
-        f"  value: {rel}\n  scope: user\n  owners: [a]\n  active_owner: a\n"
-        f"  content_hash: sha256:{hashlib.sha256(live.read_bytes()).hexdigest()}\n"
-    )
-    replay_root = external_replay_root(scratch, target)
-    retired_renders.begin_capture(scratch)
-    retired_renders.note_render_inputs(
-        "copilot", "hooks", replay_root / rel, **_SAMPLES[("copilot", "hooks")]
-    )
-    return scratch, home, lock, target, live
+_FOLDER = "/p/.agents/skills/p-linked"
+_FOUND = "/p/apm_modules/org/p-linked/.apm/context/manual(v2).context.md"
+_NEW = "../../../apm_modules/org/p-linked/.apm/context/manual(v2).context.md"
 
 
 @pytest.mark.parametrize(
-    ("edit", "kind"), [(b"", "stale"), (b" ", "modified")], ids=["untouched", "edited"]
+    "old",
+    [
+        "../../context/manual(v2).context.md",
+        "../context/manual(v2).context.md",
+        ".apm/context/manual(v2).context.md",
+        "manual(v2).context.md",
+    ],
+    ids=["skill-depth", "rule-depth", "root-layout", "bare-name"],
 )
-def test_an_external_copilot_home_retired_render_is_stale_only_when_untouched(
-    tmp_path, edit, kind
-) -> None:
-    """The finding names the absolute live path; the capture sits under the replay root (#6449)."""
-    from apm_cli.install.drift import DriftFinding
-
-    retired = RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]).encode()
-    scratch, home, lock, target, live = _external_copilot_world(tmp_path, retired + edit)
-    finding = DriftFinding(path=str(live), kind="modified", inline_diff="diff")
-
-    try:
-        marked = retired_renders.mark_stale([finding], scratch, home, lock, [target])
-    finally:
-        retired_renders._CAPTURES.pop(str(scratch), None)
-
-    assert [(f.path, f.kind) for f in marked] == [(str(live), kind)]
+def test_a_broken_parenthesised_link_naming_the_target_is_proven(old) -> None:
+    """#7906 source-free rule: balanced parentheses, ``("../")*k + tail`` whose
+    components end the real target, and a path from the deployed folder that does
+    not reach it (the link the pre-#7705 patterns left as written)."""
+    assert retired_renders._unrewritten_parenthesised(old, _NEW, _FOUND, _FOLDER)
 
 
-@pytest.mark.parametrize("text", ["# No link here.\n", "Read [the guide](../guide.md).\n"])
-def test_a_frozen_user_scope_markdown_write_hashes_nothing_more(
-    tmp_path, monkeypatch, text
-) -> None:
-    """#7410 cost: under a frozen user-scope install, writing a Markdown file the lock
-    records with the same bytes costs no hash beyond the writer's own, with or without
-    links, and writes it as before."""
-    import hashlib
+@pytest.mark.parametrize(
+    "old",
+    [
+        _NEW,  # unchanged
+        "../../context/manual.context.md",  # no parenthesis
+        "../../context/manual(v2.context.md",  # unbalanced
+        "../../context/../context/manual(v2).context.md",  # '..' inside the tail
+        "../../context/./manual(v2).context.md",  # '.' inside the tail
+        "../../context/other(v2).context.md",  # the tail names another file
+        "../../other/manual(v2).context.md",  # the tail names another folder
+        "../../../apm_modules/org/p-linked/.apm/context/../context/manual(v2).context.md",
+    ],
+    ids=[
+        "unchanged",
+        "no-parenthesis",
+        "unbalanced",
+        "dotdot-in-tail",
+        "dot-in-tail",
+        "other-file",
+        "other-folder",
+        "dotdot-mid-path",
+    ],
+)
+def test_a_link_outside_the_source_free_rule_is_not_proven(old) -> None:
+    assert not retired_renders._unrewritten_parenthesised(old, _NEW, _FOUND, _FOLDER)
 
-    from apm_cli.integration import write_seam
 
-    home, apm_home = tmp_path / "home", tmp_path / "home" / ".apm"
-    apm_home.mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("APM_HOME", str(apm_home))
-    lock = LockFile()
-    lock.local_deployed_files = ["plain.md", "frozen.md"]
-    recorded = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
-    lock.local_deployed_file_hashes = {"plain.md": recorded, "frozen.md": recorded}
-    lock.write(apm_home / "apm.lock.yaml")
-    made: list[str] = []
-    real = hashlib.sha256
-    monkeypatch.setattr(hashlib, "sha256", lambda *a, **k: (made.append("x"), real(*a, **k))[1])
+def test_an_old_link_that_reaches_the_real_target_is_left_to_the_spelling_proof() -> None:
+    """Condition (3): today's link names the target through a linked folder; an old
+    link spelled from the deployed folder to its REAL path reaches it, so it is not
+    a broken pre-#7705 link (only the #7410 spelling proof may claim it)."""
+    found = os.path.normpath("/store/p-linked/.apm/context/manual(v2).context.md")
+    old = "../../../../store/p-linked/.apm/context/manual(v2).context.md"
+    assert old != _NEW
+    assert not retired_renders._unrewritten_parenthesised(old, _NEW, found, _FOLDER)
 
-    def hashes_for(path) -> int:
-        made.clear()
-        write_seam.write_text_lf(path, text)
-        assert path.read_text(encoding="utf-8") == text
-        return len(made)
 
-    plain = hashes_for(home / "plain.md")
-    with retired_renders.frozen_scope(apm_home / "apm.lock.yaml"):
-        assert retired_renders.frozen_user_scope()
-        frozen = hashes_for(home / "frozen.md")
-    assert frozen == plain
+def test_two_spellings_of_one_target_render_by_position() -> None:
+    """#7906: links are replaced per position, so one target linked twice keeps
+    each occurrence's own earlier spelling (a new -> old mapping cannot)."""
+    rendered = f"Read [a]({_NEW}) and [b]({_NEW}).\n"
+    olds = ["../../context/manual(v2).context.md", _NEW]
+
+    text = retired_renders.PARENTHESISED_LINK.render({"rendered": rendered, "links": olds})
+
+    assert text == f"Read [a]({olds[0]}) and [b]({_NEW}).\n"

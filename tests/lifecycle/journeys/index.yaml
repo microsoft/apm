@@ -1971,6 +1971,41 @@ journeys:
     - O6
     - O8a
     - O9
+  - n: 29
+    cmd: apm config set policy-source https://proxy.lifecycle.test/artifactory/github/apm-policy.yml
+    argv:
+    - - apm
+      - config
+      - set
+      - policy-source
+      - https://proxy.lifecycle.test/artifactory/github/apm-policy.yml
+    kind: apm
+    exit: 0
+    key_lines:
+    - User-scope (-g) installs, updates and uninstalls now enforce it.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 30
+    cmd: user policy-source is a private raw URL returning 401; apm install -g --target claude refuses; remedy names only an explicit credential in this URL
+    argv:
+    - - apm
+      - install
+      - -g
+      - --target
+      - claude
+    kind: apm
+    exit: 1
+    key_lines:
+    - private raw policy URL with no explicit credential
+    - put an explicit credential in this URL
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle
@@ -2059,6 +2094,68 @@ journeys:
     oracles:
     - O7
   - n: 6
+    cmd: apm install ./received/my-pkg-1.0.0
+    argv:
+    - - apm
+      - install
+      - ./received/my-pkg-1.0.0
+    kind: apm
+    exit: 1
+    key_lines:
+    - the refusal names a fresh copy and the same install
+    forbidden_lines:
+    - apm pack
+    files:
+    - none changed
+    oracles:
+    - O6
+  - n: 7
+    cmd: apm install ./received/my-pkg-1.0.0 (step 6's printed hint, run as printed); apm audit --ci
+    argv:
+    - - apm
+      - install
+      - ./received/my-pkg-1.0.0
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 8
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines:
+    - the refusal names a fresh copy and the same install
+    forbidden_lines:
+    - apm pack
+    files:
+    - none changed
+    oracles:
+    - O6
+  - n: 9
+    cmd: apm install (step 8's printed hint, run as printed); apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+  - n: 10
     cmd: apm install <bundle> --target claude --skill <name> (refused, names the command without --skill)
     argv:
     - - apm
@@ -2075,8 +2172,8 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 7
-    cmd: apm install <bundle> --target claude (step 6's printed command, run as printed)
+  - n: 11
+    cmd: apm install <bundle> --target claude (step 10's printed command, run as printed)
     argv:
     - - apm
       - install
@@ -3031,6 +3128,44 @@ journeys:
     files: []
     oracles:
     - O5
+  - n: 9
+    cmd: apm pack
+    argv:
+    - - apm
+      - pack
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 10
+    cmd: apm install ./build/my-package-1.0.0
+    argv:
+    - - apm
+      - install
+      - ./build/my-package-1.0.0
+    kind: apm
+    exit: 1
+    key_lines:
+    - the refusal names 'apm pack'
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 11
+    cmd: apm pack; apm install ./build/my-package-1.0.0
+    argv:
+    - - apm
+      - pack
+    - - apm
+      - install
+      - ./build/my-package-1.0.0
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
 - id: P03
   persona: producer
   title: Plugin init and publish to a marketplace
@@ -3556,6 +3691,37 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 7
+    cmd: rm apm.lock.yaml; apm approve --pending
+    argv:
+    - - apm
+      - approve
+      - --pending
+    kind: apm
+    exit: 0
+    key_lines:
+    - apm.lock.yaml is missing
+    forbidden_lines:
+    - All packages with executables are approved
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O5
+    - O3
+  - n: 8
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O6
+    - O8a
 - id: E03
   persona: enterprise
   title: Proxy-only and air-gapped
@@ -3900,6 +4066,36 @@ journeys:
     oracles:
     - O5
     - O8a
+  - n: 6
+    cmd: declare an id with a path whose longer id the registry also serves; apm experimental enable registries; apm install (warns)
+    argv:
+    - - apm
+      - experimental
+      - enable
+      - registries
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 7
+    cmd: declare the longer id as step 6 printed; apm install (installs the other package)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
 - id: E07
   persona: enterprise
   title: Consent covers deploy
