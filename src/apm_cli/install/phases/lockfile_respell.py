@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
@@ -27,33 +28,38 @@ if TYPE_CHECKING:
     _Claims = tuple[list[str], dict[str, str]]
 
 
+def _may_be_respelled(row: LockedDependency) -> bool:
+    return row.replacement is None and row.source != "local"
+
+
 class _RespelledRows(dict[str, "LockedDependency"]):
     """Lock rows whose ``get`` also finds a row under another casing of its repository.
 
-    It matches what :func:`respelled_keys` renames: the row's own key comes first,
-    then the first row on a GitHub host that differs in repository casing alone.
+    ``same_declared_package`` decides, as it does for :func:`respelled_keys`. The
+    row under the exact key comes first, then the first old row, which is the one
+    the rename keeps.
     """
 
     def __init__(self, rows: Mapping[str, LockedDependency]) -> None:
-        from apm_cli.utils.github_host import default_host, is_github_hostname
-
         super().__init__(rows)
-        self._folded: dict[str, list[tuple[str, int, int]]] = {}
+        self._by_folded_key: dict[str, list[LockedDependency]] = {}
         for key, row in rows.items():
-            start = key.find(row.repo_url)
-            if start < 0 or row.replacement is not None or row.source == "local":
-                continue
-            if is_github_hostname(row.host or default_host()):
-                span = (key, start, start + len(row.repo_url))
-                self._folded.setdefault(key.lower(), []).append(span)
+            if _may_be_respelled(row):
+                self._by_folded_key.setdefault(key.lower(), []).append(row)
 
     def get(self, key: str, default: Any = None) -> Any:
         if key in self:
             return self[key]
-        for old, start, end in self._folded.get(key.lower(), ()):
-            # Outside the repository, a virtual path included, casing counts.
-            if key[:start] == old[:start] and key[end:] == old[end:]:
-                return self[old]
+        from apm_cli.install.skill_pin_identity import same_declared_package
+
+        for row in self._by_folded_key.get(key.lower(), ()):
+            start = key.lower().find(row.repo_url.lower())
+            spelling = key[start : start + len(row.repo_url)]
+            asked = replace(row, repo_url=spelling, materialization_repo_url=None)
+            if asked.get_unique_key() == key and same_declared_package(
+                row.to_dependency_ref(), asked.to_dependency_ref()
+            ):
+                return row
         return default
 
 
@@ -90,7 +96,7 @@ def respelled_keys(
     candidates = {
         key: row.to_dependency_ref()
         for key, row in lockfile.dependencies.items()
-        if key not in declared_keys and row.replacement is None and row.source != "local"
+        if key not in declared_keys and _may_be_respelled(row)
     }
     renames: dict[str, str] = {}
     for ref in selected:
