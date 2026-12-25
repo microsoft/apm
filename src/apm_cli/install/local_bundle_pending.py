@@ -321,10 +321,15 @@ def _write_sources(state_root: Path, workspace: Path, bundles: dict[str, dict]) 
         spaces[key] = bundles
     else:
         spaces.pop(key, None)
+    ignore = path.parent / ".gitignore"
+    if ignore.exists():
+        # Checked before the last entry goes too, as _sources_blocker does.
+        rules = ignore.read_bytes() if ignore.is_file() else b""  # sealed-source-exempt: APM state
+        if rules != b"*\n":
+            return False
     if not spaces:
         write_seam.unlink(path, missing_ok=True)
         return True
-    ignore = path.parent / ".gitignore"
     if not ignore.exists():
         from ..core.local_state import ensure_local_state
 
