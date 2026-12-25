@@ -90,8 +90,6 @@ COMPONENT_ONLY: dict[str, str] = {
     "deployed loose hooks",
     "skill-path-migration-conflict": _LEGACY_SKILLS,
     "skill-path-migration-legacy": _LEGACY_SKILLS,
-    "skill-reset-case": "executed as printed by test_registry_skill_pin_lifecycle::"
-    "test_reset_retry_uses_the_declared_spelling",
     "content-hash-cache-clean": _RESTORE,
     "content-hash-lock-restore": _RESTORE,
     "content-hash-lock-restore-global": _HASH,
