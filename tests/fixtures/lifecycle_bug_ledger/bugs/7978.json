@@ -1,5 +1,6 @@
 {
   "issue": 7978,
+  "pr": 8021,
   "fixed_in": "Unreleased",
   "summary": "apm compile --watch kept stale compiled output when a primitive file was saved by truncate-then-write: APMFileHandler._changed only ran the empty-save _save_signature/_recheck_when_settled check when is_manifest was True, so an empty primitive write consumed the debounce slot and the completing write 50-300 ms later was dropped. Checking _save_signature(src_path) for every watched primitive skips the mid-save empty event and rebuilds once from the completed file.",
   "failure_modes": [
