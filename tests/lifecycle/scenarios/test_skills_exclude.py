@@ -599,6 +599,25 @@ def test_an_agent_plugin_skipped_by_the_targets_still_locks_its_kept_skills(
     assert row["skill_subset"] == ["two"]
 
 
+def test_an_exclusion_on_a_natively_registered_agent_plugin_is_refused(
+    lifecycle_world: World,
+) -> None:
+    """Native registration takes the whole plugin, so an exclusion would leave `one` enabled."""
+    world = lifecycle_world
+    _agent_plugin_world(world, {"exclude": ["one"]})
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["copilot"]
+    manifest["dependencies"]["apm"] = manifest["dependencies"]["apm"][1:]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    before = _snapshot(world)
+    result = driver.run(world, ("install",))
+    text = result.stdout + result.stderr
+    assert result.returncode != 0, text
+    assert "exclude" in text and "native" in text, text
+    assert not (world.project / ".agents" / "plugins" / "ap").exists()
+    assert _snapshot(world) == before
+
+
 @pytest.mark.xfail(
     strict=True,
     reason=(

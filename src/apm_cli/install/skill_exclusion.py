@@ -30,6 +30,10 @@ def exclusion_candidates(
 
     if enforce_boundary:
         enforce_agent_plugin_deployment_boundary(package_info)
+        from apm_cli.copilot_plugins.capability import admits_native_plugin
+
+        if admits_native_plugin(package_info):
+            return None  # native registration takes the plugin whole; it cannot be filtered
     package_path = package_info.install_path
     if (package_path / "SKILL.md").is_file():
         return None
