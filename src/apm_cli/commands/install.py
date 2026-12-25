@@ -255,7 +255,7 @@ def _resolve_package_references(
     updated_packages_out=None,
     protocol_pref=None,
     allow_protocol_fallback: bool | None = None,
-    existing_lockfile=None,
+    cross_section=None,
 ):
     """Validate, canonicalize, and resolve package references.
 
@@ -269,6 +269,7 @@ def _resolve_package_references(
     """
     from ..install.registry_wiring import should_skip_github_probe_for_dep, validate_registry_ref
 
+    existing_lockfile = None
     valid_outcomes = []  # (canonical, already_present) tuples
     invalid_outcomes = []  # (package, reason) tuples
     # Marketplace ref pins each requested package staged while it resolved.
@@ -408,6 +409,7 @@ def _resolve_package_references(
                 current_deps,
                 requested_entries,
                 dependency_reference_cls=DependencyReference,
+                cross_section=cross_section,
                 default_registry=None if catalog_source else default_registry,
                 logger=logger,
             )
@@ -643,6 +645,7 @@ def _validate_and_add_packages_to_apm_yml(
             packages,
             current_deps,
             existing_identities,
+            cross_section=cross_section,
             auth_resolver=auth_resolver,
             logger=logger,
             scope=scope,
