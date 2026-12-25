@@ -82,6 +82,7 @@ def _merged_hook_states(
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_ownership import (
+        _refuse_non_text_marker,
         project_hook_config,
         read_user_hook_object,
         target_user_scope,
@@ -117,7 +118,10 @@ def _merged_hook_states(
                 # A -g link written through is read in its judged directory (#5578).
                 linked_config = not sidecar and path.is_symlink()
                 reader = read_user_hook_object if linked_config else read_hook_object
-                documents.append(None if linked else reader(path, regular_only=True))
+                document = None if linked else reader(path, regular_only=True)
+                if sidecar:  # a non-text owner proves nothing: the record is unreadable (#7890)
+                    _refuse_non_text_marker(document, path)
+                documents.append(document)
             except (OSError, ValueError, TypeError):
                 documents.append(None)
         yield _MergedHookState(
