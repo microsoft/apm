@@ -697,11 +697,6 @@ def claude_native_switch_loose_hooks(*, user_scope: bool) -> Remediation:
     )
 
 
-SKILL_RESET_CASE = _entry(
-    "skill-reset-case",
-    "apm install {package} --skill '*'",
-    "reset skills using the spelling in apm.yml",
-)
 SKILL_PATH_MIGRATION_CONFLICT = _entry(
     "skill-path-migration-conflict",
     "apm install",
