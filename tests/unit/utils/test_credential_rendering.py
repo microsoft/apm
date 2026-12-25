@@ -15,7 +15,9 @@ from apm_cli.deps.registry.resolver import RegistryPackageResolver, RegistryReso
 from apm_cli.deps.registry_proxy import RegistryConfig
 from apm_cli.models.apm_package import _parse_registries_block
 from apm_cli.utils.credential_rendering import (
+    UNPRINTED_PACKAGE,
     mask_known_values,
+    recorded_package,
     redact_secrets,
     redact_url_userinfo,
     render_config_value,
@@ -531,3 +533,37 @@ def test_the_credential_collector_reads_apm_credential_vars_only() -> None:
     environ.update(HOME="/home/someone-long", PATH="/usr/bin:/bin", SHORT_TOKEN="abc1234")
 
     assert sorted(credential_env_values(environ)) == sorted(environ[name] for name in names)
+
+
+_LONG_USER = "AbCdEfGhIjKlMnOpQrSt"
+
+
+@pytest.mark.parametrize(
+    ("rest", "held"),
+    [
+        (f"{_LONG_USER}@gitlab.example/o/r", True),
+        ("user:FAKE0secret@github.com/o/r", True),
+        ("intranet/owner/repo@v1", False),
+        (f"{_LONG_USER}/uv@github.com/o/r", True),
+        ("user:FAK/x@github.com/o/r", True),
+        ("FAKE0usr/x@github.com/o/r", False),
+    ],
+    ids=[
+        "long-user",
+        "user-secret",
+        "host-path-at-ref",
+        "long-user-slash",
+        "user-secret-slash",
+        "short-user-slash",
+    ],
+)
+def test_both_url_spellings_get_one_verdict(rest: str, held: bool) -> None:
+    """5055803632: a word is judged alike as "https://..." and as scheme-relative "//...".
+    A long or token-shaped user and a "user:secret" are held back, cut short by a "/" too;
+    a "host/path@ref" and a user name alone are kept as typed."""
+    verdicts = {
+        spelling: recorded_package(spelling + rest) == UNPRINTED_PACKAGE
+        for spelling in ("https://", "//")
+    }
+
+    assert verdicts == {"https://": held, "//": held}

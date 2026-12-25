@@ -20,7 +20,6 @@ from apm_cli.install.manifest_journal import (
     ManifestJournal,
     replay_abandoned_manifest,
 )
-from apm_cli.utils.credential_rendering import UNPRINTED_PACKAGE, recorded_package
 
 pytestmark = [
     pytest.mark.component,
@@ -280,40 +279,6 @@ def test_a_word_that_only_looks_like_a_credential_is_recorded_and_printed_as_typ
     said = _said(logger)
     assert f"apm install {shell_words([word])}" in said, said
     assert "<your-package>" not in said, said
-
-
-_LONG_USER = "AbCdEfGhIjKlMnOpQrSt"
-
-
-@pytest.mark.parametrize(
-    ("rest", "held"),
-    [
-        (f"{_LONG_USER}@gitlab.example/o/r", True),
-        ("user:FAKE0secret@github.com/o/r", True),
-        ("intranet/owner/repo@v1", False),
-        (f"{_LONG_USER}/uv@github.com/o/r", True),
-        ("user:FAK/x@github.com/o/r", True),
-        ("FAKE0usr/x@github.com/o/r", False),
-    ],
-    ids=[
-        "long-user",
-        "user-secret",
-        "host-path-at-ref",
-        "long-user-slash",
-        "user-secret-slash",
-        "short-user-slash",
-    ],
-)
-def test_both_url_spellings_get_one_verdict(rest: str, held: bool) -> None:
-    """5055803632: a word is judged alike as "https://..." and as scheme-relative "//...".
-    A long or token-shaped user and a "user:secret" are held back, cut short by a "/" too;
-    a "host/path@ref" and a user name alone are kept as typed."""
-    verdicts = {
-        spelling: recorded_package(spelling + rest) == UNPRINTED_PACKAGE
-        for spelling in ("https://", "//")
-    }
-
-    assert verdicts == {"https://": held, "//": held}
 
 
 def _old_record(workspace: Path, packages: list[str] | None = None) -> ManifestJournal:
