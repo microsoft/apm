@@ -249,8 +249,16 @@ def test_a_user_name_alone_is_recorded_and_printed_as_typed(workspace: Path, wor
         "owner/repo/tokenizer",
         "acme/password-manager",
         "//github.com/owner/repo",
+        "//intranet/owner/repo@v1",
     ],
-    ids=["backslash-drive", "slash-drive", "keyword-prefix", "keyword-name", "scheme-relative"],
+    ids=[
+        "backslash-drive",
+        "slash-drive",
+        "keyword-prefix",
+        "keyword-name",
+        "scheme-relative",
+        "scheme-relative-path-at",
+    ],
 )
 def test_a_word_that_only_looks_like_a_credential_is_recorded_and_printed_as_typed(
     workspace: Path, word: str

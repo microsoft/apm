@@ -1467,7 +1467,9 @@ def _parse_missed_credential(form: str) -> bool:
     any value, a userinfo the parser cuts short at a "/", "?" or "#" (also after a space),
     or a scheme-less password holding a "/" or whitespace (never a drive path)."""
     # A scheme-relative "//user:..." reads as a URL; the cut is judged the same (5055420078).
-    url = f"https:{form}" if form.startswith("//") else form
+    # Without a ":" before its first "/", "//host/path@ref" holds no userinfo (5055803632).
+    relative = form.startswith("//") and ":" in form[2:].split("/", 1)[0]
+    url = f"https:{form}" if relative else form
     return bool(
         _PACKAGE_KEYWORD_RE.search(form)
         or _hidden_userinfo(re.sub(r"\s", "%20", url)) is not None

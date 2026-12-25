@@ -1312,6 +1312,42 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
     assert manifest.read_bytes() == before, _output(retried)
 
 
+def test_an_interrupted_install_s_retry_keeps_a_word_without_a_credential_and_runs_as_printed(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5055803632: "//intranet/owner/repo@v1" holds no credential; its "@v1" is path. The
+    record and the printed retry keep it as typed, and the retry run as printed installs
+    the other package of that command and skips only the word APM refuses."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import ManifestJournal
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+    word = "//intranet/owner/repo@v1"
+    good = str(world.packages["p-skill"].spec)
+    monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
+    journal = ManifestJournal(manifest, world.project, before, [good, word])
+    journal.expect(before.decode() + "# added\n")
+    manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    release_record_owner(journal.path)  # its install died
+
+    resumed = _run_verbatim(world, "apm install", "project")
+
+    said = _output(resumed)
+    assert manifest.read_bytes() == before, said
+    step = re.search(r"Run (['\"])(apm install .+?)\1 to add it again", said)
+    assert step and word in step.group(2), said
+    assert "<your-package>" not in said, said
+    retried = _run_verbatim(world, step.group(2), "project")
+    assert retried.returncode == 0, _output(retried)
+    assert "Protocol-relative URLs are not supported" in _output(retried)
+    assert "Traceback" not in _output(retried), _output(retried)
+    declared = (yaml.safe_load(manifest.read_bytes()).get("dependencies") or {}).get("apm") or []
+    assert any("p-skill" in str(entry) for entry in declared), _output(retried)
+    assert word not in manifest.read_text(encoding="utf-8"), _output(retried)
+
+
 def test_audit_reads_an_old_install_record_without_changing_it(
     lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
