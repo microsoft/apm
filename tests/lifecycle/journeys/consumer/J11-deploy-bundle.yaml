@@ -215,9 +215,40 @@ steps:
     files: ["*"]
     key_lines: ["Removed hooks from local bundle 'nb-inst'"]
     forbidden_lines: ["Removed hooks from local bundle 'other'"]
-  # Step 25: --skill does not apply to a bundle; the refusal names the same command
-  # without it, and prints no usage block or elapsed line (#7538).
   - n: 25
+    run: ["python -c \"import shutil; shutil.copytree('../twin-a/build/nb-inst-1.0.0', 'nb-inst')\""]
+    exit: 0
+    files: ["*"]
+    note: the folder ./nb-inst holds a copy of twin-a again
+  - n: 26
+    run: [apm install ../twin-b/build/nb-inst-1.0.0]
+    exit: 0
+    files: ["*"]
+  - n: 27
+    run: [apm uninstall _local/nb-inst-1.0.0]
+    exit: 1
+    files: []
+    key_lines:
+      - "Rename or move ./nb-inst, then run 'apm uninstall nb-inst'"
+  - n: 28
+    run: ["python -c \"import shutil; shutil.move('nb-inst', '../moved-nb-inst-2')\""]
+    exit: 0
+    files: ["*"]
+    note: the step that step 27 printed starts with moving ./nb-inst aside
+  - n: 29
+    hint:
+      from: 27
+      advice: apm uninstall nb-inst
+      outcome:
+        absent: [.github/hooks/nb-inst-hooks.json]
+    run: [apm uninstall nb-inst]
+    exit: 0
+    files: ["*"]
+    key_lines: ["Removed hooks from local bundle 'nb-inst'"]
+    forbidden_lines: ["Removed hooks from local bundle 'other'"]
+  # Step 30: --skill does not apply to a bundle; the refusal names the same command
+  # without it, and prints no usage block or elapsed line (#7538).
+  - n: 30
     run: [apm install ./dist/my-pkg-1.0.0.zip --target claude --skill review]
     exit: 2
     files: []
@@ -226,10 +257,10 @@ steps:
       - "Run 'apm install ./dist/my-pkg-1.0.0.zip --target claude' to install the bundle without --skill."
       - "To pick skills, declare the package in apm.yml with a skills: selection."
     forbidden_lines: ["Install interrupted", "Usage:", "apm install --help"]
-  # Step 26 runs step 25's printed command as printed: the bundle deploys to Claude.
-  - n: 26
+  # Step 31 runs step 30's printed command as printed: the bundle deploys to Claude.
+  - n: 31
     hint:
-      from: 25
+      from: 30
       advice: apm install ./dist/my-pkg-1.0.0.zip --target claude
       outcome:
         has: {.claude/skills/review/SKILL.md: [Review the change.]}
@@ -253,4 +284,9 @@ known_cells:
     law: O6
     tracking: "#7822"
     step: 24
+    match: 'changed but no output line announces it'
+  - id: local-bundle-key-line-uninstall-unannounced
+    law: O6
+    tracking: "#7822"
+    step: 29
     match: 'changed but no output line announces it'
