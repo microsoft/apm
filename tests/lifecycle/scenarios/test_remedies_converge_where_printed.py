@@ -1294,25 +1294,34 @@ def test_the_step_that_hides_a_credential_is_refused_cleanly_as_typed(
     assert not (world.project / "apm_modules").exists(), _output(refused)
 
 
+@pytest.mark.parametrize(
+    ("word", "secret"),
+    [
+        ("https://x-access-token:FAKE0secret@github.com/o/r", "FAKE0secret"),
+        ("owner/repo/password=/Q9", "password=/Q9"),  # #8020: a slash-first keyword value
+        ("%20https://user:FAKE0/x@github.com/o/r", "FAKE0/x"),  # #8020: encoded whitespace
+        ("//user:FAK/x@github.com/o/r", "FAK/x"),  # #8020: scheme-relative, a slash
+    ],
+    ids=["userinfo", "slash-value", "encoded-space", "scheme-relative"],
+)
 def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed(
-    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, secret: str
 ) -> None:
-    """#7891: an install killed after it wrote apm.yml left its record. The next install
-    restores apm.yml and prints the retry; neither it nor the record holds the credential
-    the package argument carried, and the retry run as printed refuses before any write,
-    naming what to type."""
+    """#7891, #8020: an install killed after it wrote apm.yml left its record. The next
+    install restores apm.yml and prints the retry; neither it nor the record holds the
+    credential the package argument carried, and the retry run as printed refuses before
+    any write, naming what to type."""
+    from apm_cli.install.locking import release_record_owner
     from apm_cli.install.manifest_journal import ManifestJournal
 
     world = lifecycle_world
     manifest = world.project / "apm.yml"
     before = manifest.read_bytes()
-    secret = "FAKE0secret"
     monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
-    journal = ManifestJournal(
-        manifest, world.project, before, [f"https://x-access-token:{secret}@github.com/o/r"]
-    )
+    journal = ManifestJournal(manifest, world.project, before, [word])
     journal.expect(before.decode() + "# added\n")
     manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    release_record_owner(journal.path)  # its install died (5055498303)
 
     resumed = _run_verbatim(world, "apm install", "project")
 
@@ -1329,6 +1338,52 @@ def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_
     assert "placeholder, not a package: nothing was installed" in _output(retried)
     assert "Traceback" not in _output(retried), _output(retried)
     assert manifest.read_bytes() == before, _output(retried)
+
+
+@pytest.mark.parametrize(
+    ("word", "refusal"),
+    [
+        ("//intranet/owner/repo@v1", "Protocol-relative URLs are not supported"),
+        ("https://intranet/owner/repo@v1", "Invalid Git host: 'intranet'"),
+        ("//corporategitserver/owner/repo@v1", "Protocol-relative URLs are not supported"),
+        ("https://corporategitserver/owner/repo@v1", "Invalid Git host: 'corporategitserver'"),
+    ],
+    ids=["scheme-relative", "https", "long-host-scheme-relative", "long-host-https"],
+)
+def test_an_interrupted_install_s_retry_keeps_a_word_without_a_credential_and_runs_as_printed(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, refusal: str
+) -> None:
+    """5055803632, 5056298921: "//intranet/owner/repo@v1" holds no credential; its "@v1" is
+    path, in either spelling and after a long host name too. The record and the printed
+    retry keep it as typed, and the retry run as printed installs the other package of
+    that command and skips only the word APM refuses."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import ManifestJournal
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+    good = str(world.packages["p-skill"].spec)
+    monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
+    journal = ManifestJournal(manifest, world.project, before, [good, word])
+    journal.expect(before.decode() + "# added\n")
+    manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    release_record_owner(journal.path)  # its install died
+
+    resumed = _run_verbatim(world, "apm install", "project")
+
+    said = _output(resumed)
+    assert manifest.read_bytes() == before, said
+    step = re.search(r"Run (['\"])(apm install .+?)\1 to add it again", said)
+    assert step and word in step.group(2), said
+    assert "<your-package>" not in said, said
+    retried = _run_verbatim(world, step.group(2), "project")
+    assert retried.returncode == 0, _output(retried)
+    assert refusal in _output(retried), _output(retried)
+    assert "Traceback" not in _output(retried), _output(retried)
+    declared = (yaml.safe_load(manifest.read_bytes()).get("dependencies") or {}).get("apm") or []
+    assert any("p-skill" in str(entry) for entry in declared), _output(retried)
+    assert word not in manifest.read_text(encoding="utf-8"), _output(retried)
 
 
 def test_audit_reads_an_old_install_record_without_changing_it(

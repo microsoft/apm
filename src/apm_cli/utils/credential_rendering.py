@@ -1443,9 +1443,10 @@ _SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
 # the scheme-less parse stops at; a "//" after the colon is a scheme (5054533178).
 _SCHEMELESS_PASSWORD_RE = re.compile(r"^[^@/:\s]+:(?!//).+@[^@/:\s]+(?:[:/]|$)")
 # A credential keyword with any value in a package word: SECRET_RE's keywords, without the
-# four-character floor its free-text rule needs (5054670890).
+# four-character floor its free-text rule needs, also a value that starts with "/"
+# (5054670890, 5054972228).
 _PACKAGE_KEYWORD_RE = re.compile(
-    r"(?:token|password|secret|authorization|api[_-]?key)\s*[:=]\s*[^\s/]", re.IGNORECASE
+    r"(?:token|password|secret|authorization|api[_-]?key)\s*[:=]\s*\S", re.IGNORECASE
 )
 
 
@@ -1461,15 +1462,38 @@ _PACKAGE_TOKEN_RE = re.compile(
 )
 
 
+# A path's "@ref" version tag, never a host: v1, 1.2, v1.2.3-rc.1 (an IPv4 has four parts).
+_VERSION_TAG_RE = re.compile(r"v?\d+(?:\.\d+){0,2}(?:[-+][\w.-]*)?", re.IGNORECASE)
+
+
+def _cut_userinfo(url: str) -> bool:
+    """A userinfo the URL parser cuts short at a "/", "?" or "#": the cut part reads as one
+    by SECRET_RE's URL rules (a "user:secret", a long or token-shaped user), so a
+    "host/path@ref" holds none (5055803632). A long user without a password counts only
+    before a host, never before a path's "@ref" (5056298921)."""
+    if _hidden_userinfo(url) is None:
+        return False
+    cut = re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0]
+    authority = f"://{cut}@"
+    if redact_secrets(authority) == authority:
+        return False
+    after = re.split(r"[/?#]", url.rpartition("@")[2], maxsplit=1)[0]
+    return ":" in cut or (_reads_as_host(after) and not _VERSION_TAG_RE.fullmatch(after))
+
+
 def _parse_missed_credential(form: str) -> bool:
     """A credential the URL and scheme-less parses miss in *form*: a credential keyword with
     any value, a userinfo the parser cuts short at a "/", "?" or "#" (also after a space),
     or a scheme-less password holding a "/" or whitespace (never a drive path)."""
     return bool(
         _PACKAGE_KEYWORD_RE.search(form)
-        or _hidden_userinfo(re.sub(r"\s", "%20", form)) is not None
+        or _cut_userinfo(re.sub(r"\s", "%20", form))
         or (_SCHEMELESS_PASSWORD_RE.match(form) and not _LOCAL_PATH_RE.match(form))
     )
+
+
+def _https_spelling(form: str) -> str:
+    return f"https:{form}" if form.startswith("//") else form
 
 
 def holds_credential(word: str) -> bool:
@@ -1483,10 +1507,12 @@ def holds_credential(word: str) -> bool:
     token shape anywhere in the word, and a ``key=value`` with a credential keyword.
     Each form is judged in every bounded decoded spelling.
     """
-    # Whitespace around the word never hides a credential (5054670872).
-    if is_hostile_encoding(word) or (word != word.strip() and holds_credential(word.strip())):
+    if is_hostile_encoding(word):
         return True
-    for form in _decodings(word):
+    # Whitespace around a spelling, typed or decoded, never hides a credential
+    # (5054670872, 5054972262); a scheme-relative "//..." is judged as its "https://"
+    # spelling, by every rule (5055420078).
+    for form in (_https_spelling(spelling.strip()) for spelling in _decodings(word)):
         if _parse_missed_credential(form):
             return True
         users = [schemeless_userinfo(form)]  # a later "://" never hides it
