@@ -1,0 +1,21 @@
+{
+  "issue": 7926,
+  "pr": 7975,
+  "fixed_in": "Unreleased",
+  "summary": "Outside single quotes, hook_script_operands._double_quote_escapes left an unquoted backslash-newline line continuation in place, so shlex turned it into a literal newline inside the script path and kept_script_claims failed to claim the script during cleanup. _double_quote_escapes now removes backslash-newline outside single quotes (both unquoted and double-quoted) while leaving single-quoted text literal, so cleanup retains the byte-identical script and the kept hook still executes.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_hook_one_shell_word.py::test_an_edited_line_continuation_entry_keeps_its_script_when_the_package_drops_its_hook",
+    "tests/unit/integration/test_hook_merge_keeps.py::test_a_line_continuation_inside_a_script_path_still_claims_the_script[unquoted-continuation]",
+    "tests/unit/integration/test_hook_merge_keeps.py::test_a_line_continuation_inside_a_script_path_still_claims_the_script[continuation-with-comment]",
+    "tests/unit/integration/test_hook_merge_keeps.py::test_a_single_quoted_backslash_newline_is_not_a_line_continuation"
+  ],
+  "why_missed": "The #7711 hook-claim cells and unit tests covered double-quoted escapes, shell comments and glued operators, but never split a kept hook's script path across an unquoted backslash-newline line continuation.",
+  "negative_control": "At cb4c64bc9 src, test_an_edited_line_continuation_entry_keeps_its_script_when_the_package_drops_its_hook fails at assert script_path.is_file() because install cleans ~/.claude/hooks/spaced/scripts/start.sh while keeping the edited entry, and the unquoted-continuation and continuation-with-comment unit rows return [] instead of [script]; the double-quoted-continuation and single-quoted controls pass there."
+}

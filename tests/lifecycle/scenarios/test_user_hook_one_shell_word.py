@@ -458,6 +458,57 @@ def test_an_edited_compound_entry_keeps_its_script_when_the_package_drops_its_ho
     assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
 
 
+def _replace_in_entry(world: World, root: Path, old: str, new: str) -> str:
+    """Replace *old* with *new* in the deployed command naming the script; return it."""
+
+    def walk(node) -> str | None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in _SHELL_FIELDS and _SCRIPT in str(value) and old in str(value):
+                    node[key] = str(value).replace(old, new, 1)
+                    return node[key]
+                if found := walk(value):
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                if found := walk(value):
+                    return found
+        return None
+
+    for path in _hook_files(world, root):
+        if path.name == "apm-hooks.json":
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if edited := walk(data):
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            return edited
+    raise AssertionError(f"no command naming {_SCRIPT} containing {old!r} under {root}")
+
+
+def test_an_edited_line_continuation_entry_keeps_its_script_when_the_package_drops_its_hook(
+    lifecycle_world: World, tmp_path: Path
+) -> None:
+    """An unquoted backslash-newline inside the kept script path joins the two halves
+    as a POSIX shell does (#7926): cleanup keeps the byte-identical script and the
+    retained hook still executes."""
+    world = spaced_home(lifecycle_world)
+    package, root = _deploy(world, "claude", "SessionStart")
+    scripts_before = [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]
+    assert len(scripts_before) == 1
+    script_path = scripts_before[0]
+    script_bytes = script_path.read_bytes()
+    edited = _replace_in_entry(world, root, "scripts/", "scri\\\npts/")
+    shutil.rmtree(package / ".apm" / "hooks")
+
+    result = _run(world, "install", str(package))
+
+    assert result.stdout.isascii() and result.stderr.isascii(), _said(result)
+    assert [command for *_, command in _entries(world, root)] == [edited], _said(result)
+    assert script_path.is_file(), _said(result)
+    assert script_path.read_bytes() == script_bytes
+    assert _runs(world, edited, tmp_path) == (0, "ran\n"), edited
+
+
 def _moved_under_home(world: World, target: str) -> World:
     root = world.home / "Tool Home" / target
     root.mkdir(parents=True)
