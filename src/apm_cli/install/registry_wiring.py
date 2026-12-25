@@ -228,6 +228,7 @@ def record_registry_selection(
     if not dep_ref.is_virtual:
         return
     from apm_cli.deps.carried_license import carried_license_paths
+    from apm_cli.drift import splits_id_alike
     from apm_cli.install.source_helpers import (
         locked_version_unchanged,
         package_digests,
@@ -239,6 +240,8 @@ def record_registry_selection(
     version = getattr(package_info.resolved_reference, "ref_name", None)
     if not locked_version_unchanged(locked, version) or not locked.content_hash:
         return
+    if not splits_id_alike(dep_ref, locked):
+        return  # the row records another package under this key (#7758)
     if not _holds_locked_content(package_info, locked, ctx.existing_lockfile):
         excluded = carried_license_paths(package_info.carried_licenses)
         digests = package_digests(ctx, package_info.install_path, excluded)

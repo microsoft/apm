@@ -3,7 +3,6 @@
 import errno
 import os
 import posixpath
-import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -1933,9 +1932,11 @@ class BaseIntegrator:
         if resolved == content:
             return content, 0
 
-        link_pattern = re.compile(r"\]\(([^)]+)\)")
-        original_links = set(link_pattern.findall(content))
-        resolved_links = set(link_pattern.findall(resolved))
+        # Complete destinations, fragment/query included: a rewrite beside an
+        # unchanged ``guide.context.md#intro`` still counts (#7707 review).
+        link_pattern = UnifiedLinkResolver.LINK_PATTERN
+        original_links = {m.group(2) for m in link_pattern.finditer(content)}
+        resolved_links = {m.group(2) for m in link_pattern.finditer(resolved)}
         return resolved, len(original_links - resolved_links)
 
     # ------------------------------------------------------------------

@@ -356,10 +356,16 @@ def _rich_success(message: str, symbol: str = None):  # noqa: RUF013
 EMITTED: list[str] = []
 
 
-def _rich_error(message: str, symbol: str = None, *, err: bool = True):  # noqa: RUF013
+def _rich_error(
+    message: str,
+    symbol: str = None,  # noqa: RUF013
+    *,
+    err: bool = True,
+    soft_wrap: bool = False,
+):
     """Display an error message in red on stderr."""
     EMITTED.append(message)
-    _rich_echo(message, color="red", symbol=symbol, err=err)
+    _rich_echo(message, color="red", symbol=symbol, err=err, soft_wrap=soft_wrap)
 
 
 def _rich_warning(message: str, symbol: str = None, *, err: bool = False):  # noqa: RUF013

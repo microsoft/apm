@@ -19,6 +19,7 @@ from apm_cli.install.local_bundle_hook_configs import (
     move_aside,
     moved_aside_notice,
 )
+from apm_cli.utils.path_security import PathTraversalError
 
 pytestmark = [
     pytest.mark.unit,
@@ -52,6 +53,33 @@ def test_move_aside_never_overwrites_an_earlier_aside(tmp_path: Path) -> None:
     assert moved.read_text(encoding="utf-8") == "mine"
     assert not config.exists()
     assert {path: path.read_text(encoding="utf-8") for path in earlier} == earlier
+
+
+def test_move_aside_keeps_an_absolute_row_below_its_own_folder(tmp_path: Path) -> None:
+    """A tool folder outside the deploy root records absolute rows. On Windows, joining
+    ``C:/...`` as it is replaced the new folder and wrote over ``<file>.disabled`` (#7838)."""
+    config = _config(tmp_path / "tool", "edited")
+    own = config.with_name(f"{config.name}.disabled")
+    own.write_text("mine", encoding="utf-8")
+    home = tmp_path / "home"
+
+    moved = move_aside(home, config, config.as_posix(), lock_dir=home / ".apm", stamp="S")
+
+    folder = home / ".apm" / "disabled-hooks" / "S"
+    assert moved == folder / f"{config.relative_to(config.anchor).as_posix()}.disabled"
+    assert moved.read_text(encoding="utf-8") == "edited"
+    assert own.read_text(encoding="utf-8") == "mine"
+    assert not config.exists()
+
+
+def test_move_aside_refuses_a_row_that_leaves_its_folder(tmp_path: Path) -> None:
+    config = _config(tmp_path, "mine")
+    before = sorted(path for path in tmp_path.rglob("*") if path.is_file())
+
+    with pytest.raises(PathTraversalError):
+        move_aside(tmp_path, config, "../../outside.json", lock_dir=tmp_path, stamp="S")
+
+    assert sorted(path for path in tmp_path.rglob("*") if path.is_file()) == before
 
 
 def test_user_scope_decides_the_aside_root_when_apm_home_is_home(tmp_path: Path) -> None:
