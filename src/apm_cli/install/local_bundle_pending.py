@@ -535,6 +535,15 @@ class BundleRecordStage:
             "were made. Fix that file, then run the same command again."
         )
 
+    def refuse_replaced_source(self, logger: Any, *, user_scope: bool) -> None:
+        """Stop the install before anything is written when :meth:`replaced_source_blocker`
+        names a reason (#7277): log it once and raise the already-rendered failure."""
+        if why := self.replaced_source_blocker(user_scope=user_scope):
+            from .errors import InstallFailureAlreadyRendered
+
+            logger.error(why)
+            raise InstallFailureAlreadyRendered("local bundle source record not updatable")
+
     def commit(self) -> None:
         """Persist the staged entry once; later calls are no-ops."""
         if self.committed:
