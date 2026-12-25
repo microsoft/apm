@@ -795,7 +795,7 @@ def _rootlink_world(tmp_path: Path, watched: bool):
     (package / "hooks" / "apm-hooks.json").write_text("{}", encoding="utf-8")
     fields = {"project": project, "env": {"HOME": str(home)}}
     if watched:
-        fields["watched"] = {"root-claude": package, "inside": home / "dotfiles"}
+        fields["watched"] = {"root-claude": package, "root-inside": home / "dotfiles"}
     return type("W", (), fields)(), package
 
 
@@ -849,3 +849,21 @@ def test_a_watched_package_file_that_looks_exempt_is_still_a_write(
     found = law_c.unexempt(before, law_c.capture(roots), result=result)
 
     assert found == [f"root-claude:{name}"], found
+
+
+@pytest.mark.parametrize("name", ["device-id", ".apm-lifecycle.lock"])
+def test_apm_own_roots_keep_the_per_process_exemption(tmp_path: Path, name: str) -> None:
+    """Only watched folders lose the exemptions: APM_HOME, under any label an oracle
+    gives it (the gate machine's ``apm-home``), still exempts its per-process files."""
+    assert law_c.exempt("apm-home", name)
+    assert law_c.exempt("apm_home", name)
+    assert not law_c.exempt("root-claude", name)
+
+
+def test_a_watched_folder_id_without_a_watched_prefix_is_refused(tmp_path: Path) -> None:
+    """A watched id outside the watched prefixes would borrow APM's exemptions."""
+    world, package = _rootlink_world(tmp_path, True)
+    world.watched = {"elsewhere": package}
+
+    with pytest.raises(ValueError, match="watched folder id 'elsewhere' must start with"):
+        law_c.world_roots(world)

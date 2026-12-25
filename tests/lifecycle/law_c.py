@@ -137,7 +137,7 @@ def exempt(root_id: str, path: str, report: str | None = None, change: str = "ch
     """A per-process file, git's own internals, the report the command was asked for, or
     a verdict-store removal (*change* is ``added``, ``removed`` or ``changed``). A watched
     folder (a user root's target) is not APM's: none of these exemptions covers it."""
-    if root_id not in _RESERVED_ROOT_IDS:
+    if root_id.startswith(WATCHED_ID_PREFIXES):
         return False
     if path.rsplit("/", 1)[-1] in PER_PROCESS_NAMES:
         return True
@@ -404,11 +404,18 @@ def world_roots(world) -> dict[str, Path]:
             raise ValueError(
                 f"watched folder id {root_id!r} is reserved: {sorted(_RESERVED_ROOT_IDS)}"
             )
+        if not root_id.startswith(WATCHED_ID_PREFIXES):  # else it would borrow exemptions
+            raise ValueError(
+                f"watched folder id {root_id!r} must start with one of {WATCHED_ID_PREFIXES}"
+            )
         if not any(_inside(Path(folder), root) for root in roots.values()):
             roots[root_id] = Path(folder)
     return roots
 
 
+# The ids a world gives its watched folders (world/scopes.py): a user root's target, a
+# package a root moved into, and a moved root's link folder. Not APM's: no exemption.
+WATCHED_ID_PREFIXES = ("root-", "package-", "link-")
 # Root ids the oracle builds or gives exemptions to; a watched folder never takes one.
 _RESERVED_ROOT_IDS = frozenset(
     {"project", "home", "apm_home", "user", "cache", "git-apm", "git-info"}
