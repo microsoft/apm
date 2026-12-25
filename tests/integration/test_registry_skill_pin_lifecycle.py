@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import sys
 from collections.abc import Iterator
@@ -637,6 +638,37 @@ def _carries(row: dict, wanted: frozenset[str]) -> bool:
 
 
 _DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
+
+
+@pytest.mark.promise("P-OWN-remediation-advice")
+def test_reset_retry_uses_the_declared_spelling(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Run the printed retry and check that a plain install keeps the full bundle."""
+    from apm_cli.core.remediation import SKILL_RESET_CASE
+
+    world = _casing_world(
+        tmp_path,
+        apm_binary_path,
+        registries=True,
+        sections={"dependencies": {"apm": [dict(_DECLARED_GIT)]}},
+    )
+    with world.serve(GITHUB_HOST=_GHES):
+        world.install()
+        before = _state(world)
+        result = world.attempt(
+            "install", "--policy", str(world.policy), "Acme/skills#1.0.0", "--skill", "*"
+        )
+        output = " ".join((result.stdout + " " + result.stderr).split())
+        assert result.returncode != 0, output
+        assert _state(world) == before
+        advice = SKILL_RESET_CASE.bind(package=shlex.quote("acme/skills#1.0.0"))
+        assert advice.sentence() in output, output
+        command = output.split('Run "apm ', 1)[1].split('" to ', 1)[0]
+        world.run(*shlex.split(command))
+        world.install()
+        state = _state(world)
+        assert state["entries"]["dependencies"] == [{"git": "acme/skills", "ref": "1.0.0"}]
+        assert set(state["deployed"]) == _ALL
+        assert len(state["lock"]) == 1 and _carries(state["lock"][0], _ALL)
 
 
 @pytest.mark.parametrize(
