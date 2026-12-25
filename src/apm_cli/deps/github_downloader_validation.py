@@ -1052,7 +1052,7 @@ def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_lo
         is not True
     ):
         return None
-    from ..utils.git_env import git_remote_refs
+    from ..utils.git_env import GitOutputDecodeError, git_remote_refs
 
     url = dep_ref.to_github_url()
     url = url if url.endswith(".git") else f"{url}.git"
@@ -1062,6 +1062,11 @@ def rewritten_github_reachable(dep_ref, auth_resolver, protocol_pref, verbose_lo
         result = git_remote_refs(
             url, timeout=30, env=env, options=("--heads", "--tags", "--exit-code")
         )
+    except GitOutputDecodeError:
+        # Raised only for rc 0: under --exit-code refs matched; the names go unread.
+        if verbose_log:
+            verbose_log("Anonymous git ls-remote through the rewrite: rc=0")
+        return True
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         if verbose_log:
             verbose_log(f"Anonymous git ls-remote through the rewrite did not answer: {exc}")
