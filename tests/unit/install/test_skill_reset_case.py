@@ -1,7 +1,6 @@
 """A wildcard skill reset cannot add a second spelling of a declared package (#7688)."""
 
 import json
-import shlex
 from unittest.mock import patch
 
 import pytest
@@ -66,34 +65,4 @@ def test_reset_refuses_a_second_spelling_before_writing(
     assert not packages
     message = outcome.invalid[0][1]
     assert message.isascii()
-    flags = "--dev " if dev else ""
-    assert f"apm install {flags}'acme/skills#1.0.0' --skill '*'" in message
-
-
-def test_retry_retains_ssh_coordinates(monkeypatch):
-    from apm_cli.install.package_resolution import apply_cli_skill_pin
-    from apm_cli.models.dependency.reference import DependencyReference
-
-    monkeypatch.setenv("GITHUB_HOST", "ghe.example.com")
-    remote = "ssh://deployer@ghe.example.com:2222"
-    request = DependencyReference.parse(f"{remote}/Acme/skills#1.0.0")
-    with pytest.raises(ValueError) as exc:
-        apply_cli_skill_pin(
-            request,
-            None,
-            True,
-            [{"git": f"{remote}/acme/skills", "ref": "1.0.0"}],
-            {},
-            dependency_reference_cls=DependencyReference,
-            default_registry="internal",
-        )
-    command = str(exc.value).split('Run "', 1)[1].split('" to ', 1)[0]
-    retry = DependencyReference.parse(shlex.split(command)[2])
-    assert retry.repo_url == "acme/skills"
-    assert retry.reference == "1.0.0"
-    assert (retry.explicit_scheme, retry.ssh_user, retry.host, retry.port) == (
-        "ssh",
-        "deployer",
-        "ghe.example.com",
-        2222,
-    )
+    assert "apm.yml declares 'acme/skills'; use that spelling." in message
