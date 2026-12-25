@@ -7,8 +7,11 @@ PROMISE: every printed hint reaches its stated outcome -- the one remedy (move i
 then run the same install again, named with -g at user scope) ends at rc 0.
 PROMISE: the refusal never repeats the packages and options the user gave, whose values can
 hold secrets; on a first install, running that same command again installs the package.
+PROMISE: when links in the package lead to the special file, the refusal names a link and
+the file it leads to, and the printed step (replace that file) ends at rc 0.
 CELL: OP=install PRIM=skill PLACE={deployed SKILL.md, deployed skill folder, package source}
       FTYPE={fifo,socket} SCOPE={project,user} TGT=claude POLICY=enforcement=block
+      LINK={none, read before the file, read after it, chain of two} (package source)
 """
 
 from __future__ import annotations
@@ -194,6 +197,58 @@ def test_a_special_file_in_a_package_source_is_named_with_a_remedy_that_converge
     # The rerun deploys the package as it now is: the moved file is gone, the skill stays.
     assert not (deployed / "data.txt").exists()
     assert (deployed / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize(
+    ("links", "kind", "scope"),
+    [
+        ({"a-link": "m-file"}, "fifo", "project"),
+        ({"a-link": "m-file"}, "socket", "project"),
+        ({"a-link": "m-file"}, "fifo", "user"),
+        ({"z-link": "m-file"}, "fifo", "project"),
+        ({"a-link": "b-link", "b-link": "m-file"}, "fifo", "project"),
+    ],
+    ids=["link-first", "link-first-socket", "link-first-user", "file-first", "chain"],
+)
+def test_a_link_to_a_special_file_in_a_package_source_names_both_and_converges(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    links: dict[str, str],
+    kind: str,
+    scope: str,
+) -> None:
+    """Moving only the special file aside would leave the link dangling, refused again."""
+    installed = _installed(tmp_path, apm_binary_path, scope)
+    source = installed.package / ".apm/skills/s"
+    real = source / "m-file"
+    write(real, "placeholder")
+    _plant(real, kind, monkeypatch)
+    for name, target in links.items():
+        (source / name).symlink_to(target)
+    before = installed.state()
+
+    refused = installed.install()
+
+    said = _said(refused)
+    printed = shlex.join(("apm", *installed.command))
+    shown = installed.shown(real)
+    assert refused.returncode == 1, said
+    assert (
+        f"Refusing to install: {installed.shown(source / min(links))} -> {shown} is not a "
+        f"regular file (it is a {_KINDS[kind]}), so it was not read. Replace {shown} with a "
+        f"regular file, then run the same '{printed}' command again to finish the install."
+    ) in said, said
+    assert "aside" not in said and "Errno" not in said and "Traceback" not in said, said
+    assert said.isascii(), said
+    assert installed.state() == before
+
+    real.unlink()  # the printed remedy
+    write(real, "real\n")
+    rerun = installed.install(*shlex.split(printed)[1:])
+    assert rerun.returncode == 0, _said(rerun)
+    for name in ("m-file", *links):
+        assert (installed.base / _SKILL / name).read_text(encoding="utf-8") == "real\n"
 
 
 def _skill_package(root: Path, name: str) -> None:

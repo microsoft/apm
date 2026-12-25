@@ -118,13 +118,16 @@ _SPECIAL_KINDS = (
 )
 
 
-def special_file_message(path: Path) -> str | None:
+def special_file_message(path: Path, *, package: Path | None = None) -> str | None:
     """Install's refusal of a named pipe, socket or device at *path*, or ``None`` (#7554).
 
     One ``stat``, which never opens *path*: any other file, or none, is not refused here.
     The one owner of the kind, the shown path and the remedy for every path install reads
     or writes; the sentence is compile's (``special_file_refusal``). The remedy never
     repeats the packages and options the user gave: their values can hold secrets.
+
+    In a *package* source whose links lead to *path*, the refusal names one of them too and
+    the remedy replaces the file: moved aside, it would leave each link dangling.
     """
     try:
         mode = os.stat(path).st_mode
@@ -134,13 +137,30 @@ def special_file_message(path: Path) -> str | None:
         return None
     kind = next((name for test, name in _SPECIAL_KINDS if test(mode)), "a special file")
     from apm_cli.compilation.output_writer import special_file_refusal
-    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR
+    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR, LINKED_FILE_NOT_REGULAR
 
     from .diagnostics import printable_ascii_text
 
     shown = printable_ascii_text(_shown_to_user(Path(os.path.abspath(path))))
+    remedy = DEPLOYED_PATH_NOT_REGULAR
+    link = _first_link_to(path, package) if package is not None else None
+    if link is not None:
+        remedy = LINKED_FILE_NOT_REGULAR.bind(path=shown)
+        shown = f"{printable_ascii_text(_shown_to_user(Path(os.path.abspath(link))))} -> {shown}"
     refusal = special_file_refusal(shown, "install", f"it is {kind}")
-    return f"{refusal} {DEPLOYED_PATH_NOT_REGULAR.same_command_sentence()}"
+    return f"{refusal} {remedy.same_command_sentence()}"
+
+
+def _first_link_to(path: Path, package: Path) -> Path | None:
+    """The first link below *package*, by path, that leads to *path*. Opens no file."""
+    from apm_cli.security.gate import is_vcs_metadata_name
+
+    real, found = os.path.realpath(path), []
+    for folder, folders, files in os.walk(package):  # never enters a linked folder
+        folders[:] = [name for name in folders if not is_vcs_metadata_name(name)]
+        entries = (Path(folder, name) for name in files if not is_vcs_metadata_name(name))
+        found += [e for e in entries if e.is_symlink() and os.path.realpath(e) == real]
+    return min(found, default=None)
 
 
 def _shown_to_user(path: Path) -> str:
@@ -153,14 +173,16 @@ def _shown_to_user(path: Path) -> str:
     return path.as_posix()
 
 
-def refuse_special_file(path: Path, *, mode: int | None = None) -> None:
+def refuse_special_file(
+    path: Path, *, mode: int | None = None, package: Path | None = None
+) -> None:
     """Raise install's refusal when *path* is a named pipe, socket or device (#7554).
 
     *mode* is the ``st_mode`` a caller already read, so a regular file costs no second ``stat``.
     """
     if mode is not None and (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
         return
-    message = special_file_message(path)
+    message = special_file_message(path, package=package)
     if message is not None:
         from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
 

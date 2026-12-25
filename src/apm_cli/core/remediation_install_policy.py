@@ -43,6 +43,13 @@ DEPLOYED_PATH_NOT_REGULAR = _entry(
     "finish the install",
     before="move it aside",
 )
+# The same, where links in the package lead to it: moved aside, it leaves them dangling (#7554).
+LINKED_FILE_NOT_REGULAR = _entry(
+    "linked-file-not-regular",
+    "apm install",
+    "finish the install",
+    before="replace {path} with a regular file",
+)
 # apm audit's ref-consistency: a newly declared dependency locks on install; a
 # rewritten identity re-resolves everything (#7471).
 REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")

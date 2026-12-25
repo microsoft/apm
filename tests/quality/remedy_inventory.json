@@ -6933,7 +6933,8 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
-        "deployed-path-not-regular"
+        "deployed-path-not-regular",
+        "linked-file-not-regular"
       ],
       "step": "J39:4",
       "outcome": "the skill file is deployed again where the named pipe was, and apm audit --ci exits 0"
