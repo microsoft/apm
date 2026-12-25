@@ -495,6 +495,9 @@ class ServiceReconciliation:
         # Options read from the pipeline's result at call time.
         self._call_options = call_options
         self._options = options
+        # --frozen writes no lockfile: the command runs this once the pipeline returns.
+        frozen = options.get("frozen_disposition")
+        self.after_pipeline = frozen is not None and frozen.withhold_lockfile_writes is True
         self.result: ServiceIntegrationResult | None = None
         self.failure: Exception | None = None
         # Declaring packages whose servers the stage left on a target (#7559).

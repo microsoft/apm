@@ -287,19 +287,22 @@ def deploying_package_count(ctx: Any) -> int:
 def service_pending_count(ctx: Any) -> int:
     """Packages declaring servers whose services-stage report is still to come (#7559).
 
-    Only a caller that settles the verdict after its services stage defers it: the
-    install pipeline's own stage, or ``install --frozen`` once the pipeline returns.
-    ``apm update``, ``deps update`` and ``lock`` do not, so they judge as before.
+    Only a caller that hands the pipeline its reconciler settles the verdict after its
+    services stage, so only it defers: ``apm install``, whose stage runs it in the
+    pipeline, or after it under ``--frozen``. ``apm update``, ``deps update``, ``lock``
+    and a frozen ``InstallService.run`` with no reconciler judge as before (#7570).
     """
     candidates = getattr(ctx, "service_candidate_keys", None) or ()
     if not candidates or getattr(ctx, "service_deploying_owners", None) is not None:
         return 0
-    if getattr(ctx, "reconcile_services", None) is None:
-        from apm_cli.install.service import InstallService
+    return len(candidates) if getattr(ctx, "reconcile_services", None) is not None else 0
 
-        if not InstallService.frozen_disposition(ctx).withhold_lockfile_writes:
-            return 0
-    return len(candidates)
+
+def pipeline_reconciler(ctx: Any) -> Any:
+    """The services reconciler the pipeline's own stage runs; ``None`` when there is
+    none or the command runs it once the pipeline returns (``--frozen``, #7570)."""
+    reconcile = getattr(ctx, "reconcile_services", None)
+    return None if getattr(reconcile, "after_pipeline", False) is True else reconcile
 
 
 def service_verdict_pending(result: InstallResult | None) -> bool:
@@ -322,7 +325,7 @@ def verdict_awaits_services(ctx: Any) -> bool:
     server declaration: a refusal then rolls the whole install back, so its deploy
     journal stays open until the verdict holds. Any other run never waits (#7570).
     """
-    if ctx.lockfile_only or ctx.reconcile_services is None:
+    if ctx.lockfile_only or pipeline_reconciler(ctx) is None:
         return False
     result = result_from_install_context(ctx)
     # A package a selected target receives settles it; a merely installed one does not.

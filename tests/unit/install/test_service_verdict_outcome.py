@@ -14,19 +14,21 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-outcome")]
 
 
 @pytest.mark.parametrize(
-    ("settles", "frozen", "pending"),
-    [(False, False, 0), (True, False, 1), (False, True, 1)],
-    ids=["update-or-lock", "install", "install-frozen"],
+    ("reconciler", "frozen", "pending"),
+    [(None, False, 0), ("pipeline", False, 1), ("after-pipeline", True, 1), (None, True, 0)],
+    ids=["update-or-lock", "install", "install-frozen", "frozen-service-without-reconciler"],
 )
 def test_a_server_declaration_holds_the_verdict_only_where_services_settle_it(
-    tmp_path: Path, settles: bool, frozen: bool, pending: int
+    tmp_path: Path, reconciler: str | None, frozen: bool, pending: int
 ) -> None:
-    """#7570: a declared server defers the #2796 verdict only for a caller that
-    settles it after its services stage (the install pipeline, or install --frozen);
-    apm update, deps update and lock never do, so they judge without it."""
+    """#7570: a declared server defers the #2796 verdict only for a caller that hands
+    the pipeline its reconciler (apm install, which runs it after the pipeline under
+    --frozen); apm update, deps update, lock and a frozen InstallService.run with no
+    reconciler never settle it, so they judge without it (#7570 review)."""
     context = InstallContext(project_root=tmp_path, apm_dir=tmp_path)
     context.service_candidate_keys.add("./vendor/mcp-only")
-    context.reconcile_services = Mock() if settles else None
+    if reconciler is not None:
+        context.reconcile_services = Mock(after_pipeline=reconciler == "after-pipeline")
     context.frozen = frozen
     assert result_from_install_context(context).service_pending_count == pending
 

@@ -49,7 +49,9 @@ def verdict_queue(ctx: InstallContext) -> list | None:
 
 
 def _reconcile(ctx: InstallContext) -> None:
-    reconcile = ctx.reconcile_services
+    from apm_cli.install.outcome import pipeline_reconciler
+
+    reconcile = pipeline_reconciler(ctx)
     if reconcile is None:
         return
     from apm_cli.install.outcome import TARGET_EXCLUDED_REFUSAL, result_from_install_context

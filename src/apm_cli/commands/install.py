@@ -1964,9 +1964,9 @@ def _install_apm_packages(ctx, outcome):
         old_mcp_target_servers_present=old_mcp_target_servers_present,
         frozen_disposition=frozen_disposition,
     )
-    # Reconciled before native registration commits the lockfile (#4329); --frozen writes none.
-    if not frozen_disposition.withhold_lockfile_writes:
-        pipeline_options["reconcile_services"] = reconcile_services
+    # Reconciled before native registration commits the lockfile (#4329); under --frozen,
+    # which writes none, after the pipeline, which still defers its verdict to it (#7570).
+    pipeline_options["reconcile_services"] = reconcile_services
     apm_diagnostics = None
     install_result = None
     if should_install_apm and (
