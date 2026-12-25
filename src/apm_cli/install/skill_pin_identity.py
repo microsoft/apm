@@ -223,6 +223,27 @@ def same_declared_package(existing_ref: Any, dep_ref: Any) -> bool:
     )
 
 
+def check_reset_spelling(
+    dep_ref: Any, current_deps: builtins.list, cross_section: Any, dependency_reference_cls: Any
+) -> None:
+    """Refuse a second spelling before resetting skills on a case-preserving host (#7688).
+
+    An exact-identity lookup can miss a declaration in either manifest section.
+    """
+    other_deps = cross_section.other_deps if cross_section else ()
+    identity = dep_ref.get_identity()
+    for declared in parsed_dependency_entries(
+        [*current_deps, *other_deps], dependency_reference_cls
+    ):
+        if declared.get_identity() == identity or declared.repo_url == dep_ref.repo_url:
+            continue
+        if same_declared_package(declared, dep_ref):
+            raise ValueError(
+                f"Cannot reset skills for '{dep_ref.repo_url}': "
+                f"apm.yml declares '{declared.repo_url}'; use that spelling."
+            )
+
+
 def reset_git_entry(declared: dict, reference: str | None) -> dict:
     """*declared* ``git:`` entry reset to its full bundle: its source coordinates kept,
     its ``skills``, ``targets`` and ``alias`` dropped, *reference* as its ref if given."""

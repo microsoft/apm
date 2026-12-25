@@ -4941,6 +4941,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Native agent-plugin registration admission loses its capability resolver.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-native-service-withheld",
+        rule_id="marketplace-integrations-native-service-withheld",
+        path="src/apm_cli/native_plugins/scopes.py",
+        old="or withheld_service_harnesses(plan.claude_native.harnesses, targets)",
+        new="or frozenset(plan.claude_native.harnesses)",
+        intent="The commit gate projects a native plugin's servers with its own harness set (#7465).",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-output-path",
         rule_id="marketplace-integrations-output-path",
         path="src/apm_cli/marketplace/output_profiles.py",

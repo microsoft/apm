@@ -26,7 +26,6 @@ from tests.integration.test_registry_redirect_origin_lifecycle import (
     REGISTRY_HOST,
     RegistryGateway,
 )
-from tests.lifecycle.known import KnownFailure
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.git_link_fixture import tree_bytes
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -582,6 +581,7 @@ def _state(world: _World) -> dict:
             for path in sorted(skills_root.glob("*/SKILL.md"))
         },
         "apm_yml": manifest_path.read_bytes(),
+        "module_bytes": tree_bytes(world.project / "apm_modules"),
         "lock_bytes": lock_path.read_bytes() if lock_path.exists() else b"",
     }
 
@@ -615,7 +615,11 @@ def _summary(row: str, steps: list[tuple[CommandResult, dict]]) -> str:
                         for line in f"{result.stdout}\n{result.stderr}".splitlines()
                         if line.strip().startswith(("[!]", "[x]", "[i]"))
                     ],
-                    **{k: v for k, v in state.items() if k not in ("apm_yml", "lock_bytes")},
+                    **{
+                        k: v
+                        for k, v in state.items()
+                        if k not in ("apm_yml", "lock_bytes", "module_bytes")
+                    },
                 }
                 for result, state in steps
             ],
@@ -633,43 +637,6 @@ def _carries(row: dict, wanted: frozenset[str]) -> bool:
 
 
 _DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
-# The '*' request exits 0, yet the invariant fails: the reset lands in a second entry.
-# The next plain install brings the skills; on a case-sensitive disk it fails instead
-# for a git: entry ("multiple package directories"). Both the same on v1.0.0.
-_REASON_7688 = (
-    "'*' on a GHES request in another casing exits 0 with a second entry; the next plain "
-    "install brings the skills, or on a case-sensitive disk fails with 'multiple package "
-    "directories' for a git: entry; same on v1.0.0"
-)
-_PLAIN_INSTALL_CONVERGES = KnownFailure("#7688", _REASON_7688, r'"rc": \[0, 0, 0\]')
-_PLAIN_INSTALL_FAILS = KnownFailure(
-    "#7688",
-    _REASON_7688,
-    r'"rc": \[0, 0, 1\].*Found multiple package directories for one dependency',
-)
-# The git: rows of that cell; their outcome depends on the tmp_path disk.
-_GIT_RESET_IN_ANOTHER_CASING = frozenset(
-    {"mixed-case-reset"}
-    | {
-        f"{form}-reg-ghes-{casing}-reset"
-        for form in ("git-url", "git-short")
-        for casing in ("owner", "repo")
-    }
-)
-
-
-def _mark_git_reset_in_another_casing(request: pytest.FixtureRequest, tmp_path: Path) -> None:
-    """Apply the #7688 cell to a git: row, by the case behaviour of tmp_path's disk."""
-    if request.node.callspec.id not in _GIT_RESET_IN_ANOTHER_CASING:
-        return
-    probe = tmp_path / "case-probe-A"
-    probe.touch()
-    try:
-        case_sensitive = not (tmp_path / "case-probe-a").exists()
-    finally:
-        probe.unlink()
-    cell = _PLAIN_INSTALL_FAILS if case_sensitive else _PLAIN_INSTALL_CONVERGES
-    request.applymarker(cell.mark())
 
 
 @pytest.mark.parametrize(
@@ -709,7 +676,6 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     the deployed skills unchanged. Every variant keeps the invariant: exit 0 means the
     requested skill is on disk, in the lock and in exactly one apm.yml entry; any other
     exit leaves apm.yml and the lock byte-equal. The same casing merges."""
-    _mark_git_reset_in_another_casing(request, tmp_path)
     world = _casing_world(
         tmp_path,
         apm_binary_path,
@@ -723,6 +689,10 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     (converge, declared), (result, after), (plain, final) = steps
     wanted = _ALL if "*" in request_ else frozenset({"beta"})
     assert converge.returncode == 0, summary
+    if "*" in request_:
+        assert plain.returncode == 0, summary
+        assert result.returncode == 0 or after["deployed"] == declared["deployed"], summary
+        assert result.returncode == 0 or after["module_bytes"] == declared["module_bytes"], summary
     if outcome == "refused":
         assert result.returncode != 0, summary
         assert (after["apm_yml"], after["lock_bytes"], after["deployed"]) == (
@@ -798,15 +768,6 @@ def _class_rows() -> list:
                                     f"{'ghes' if github_host else 'github'}-{casing}-"
                                     f"{'named' if skill == 'beta' else 'reset'}"
                                 ),
-                                marks=(
-                                    _PLAIN_INSTALL_CONVERGES.mark()
-                                    if form in ("id", "string")
-                                    and registries
-                                    and github_host
-                                    and casing in ("owner", "repo")
-                                    and skill == "*"
-                                    else ()
-                                ),
                             )
                         )
     for github_host in (_GHES, None):
@@ -846,7 +807,6 @@ def test_skill_pin_casing_class_table_keeps_the_invariant(
     exactly one apm.yml entry, after the request and after a plain install; any other
     exit leaves apm.yml and the lock byte-equal. Each row prints its JSON summary
     (lock keys included) to compare the head engine with v1.0.0."""
-    _mark_git_reset_in_another_casing(request, tmp_path)
     world = _casing_world(
         tmp_path, apm_binary_path, registries=registries, sections={section: {"apm": [declared]}}
     )
@@ -854,7 +814,14 @@ def test_skill_pin_casing_class_table_keeps_the_invariant(
     steps = _drive(world, request_, registries=registries, github_host=github_host)
 
     summary = _summary(request.node.callspec.id, steps)
-    (_, declared_state), (result, after), (plain, final) = steps
+    (setup, declared_state), (result, after), (plain, final) = steps
+    if "*" in request_ and registries and github_host:
+        assert setup.returncode == 0, summary
+        assert plain.returncode == 0, summary
+        assert result.returncode == 0 or after["deployed"] == declared_state["deployed"], summary
+        assert result.returncode == 0 or after["module_bytes"] == declared_state["module_bytes"], (
+            summary
+        )
     wanted = _ALL if "*" in request_ else frozenset({"beta"})
     # rc 0 => on disk, in the lock, one entry; any other rc => byte-equal.
     unchanged = (after["apm_yml"], after["lock_bytes"]) == (
