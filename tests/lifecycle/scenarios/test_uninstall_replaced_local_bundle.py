@@ -734,9 +734,7 @@ def test_a_kept_source_that_cannot_be_dropped_stops_the_uninstall_and_the_retry_
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])
-def test_the_last_kept_source_under_edited_ignore_rules_stops_the_uninstall(
-    lifecycle_world, scope
-):
+def test_the_last_kept_source_under_edited_ignore_rules_stops_the_uninstall(lifecycle_world, scope):
     """The one keyless bundle's uninstall would empty the kept-source record while its
     folder's ignore file holds rules APM did not write. It refuses as with two bundles:
     exit 1, nothing changed, and once the rules are APM's again the same command
@@ -1052,6 +1050,59 @@ def test_a_failed_hook_removal_keeps_the_source_so_the_path_retry_finishes(lifec
     retried, retried_said = _run(world, "uninstall", typed_a)
     assert retried.returncode == 0 and _REMOVED in retried_said, retried_said
     assert not _slot_files(world.project, _SLOT), retried_said
+    _assert_lock_matches_disk(world)
+
+
+# The lockfile commit at the end of the command fails; every other file can be written.
+_LOCK_COMMIT_FAULT = _SOURCES_WRITE_FAULT.replace(
+    "return str(name).endswith('local-bundle-sources.json')",
+    "return str(name).endswith('apm.lock.yaml')",
+)
+assert _LOCK_COMMIT_FAULT != _SOURCES_WRITE_FAULT
+
+
+def _entries(world, slug: str) -> tuple[str, str | None]:
+    """*slug*'s kept-source entry and pending-record entry, as canonical JSON."""
+    record = world.project / _RECORD
+    bundles = json.loads(record.read_text(encoding="utf-8"))["bundles"] if record.is_file() else {}
+    entry = bundles.get(slug)
+    return json.dumps(_kept(world.project)[slug], sort_keys=True), (
+        None if entry is None else json.dumps(entry, sort_keys=True)
+    )
+
+
+def test_a_failed_lockfile_commit_keeps_every_kept_source_and_the_retry_finishes(
+    lifecycle_world,
+):
+    """Two keyless bundles uninstall by path in one command and a third stays. The hooks
+    go, then the lockfile commit fails: exit 1, no traceback, no removal claimed, both
+    sources kept and the third bundle's entries unchanged. The same command by path then
+    finishes and the lock matches disk (#7277 review)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    other = _twin(world, "o", inline=True, name="nb-other")
+    third = _twin(world, "t", inline=True, name="nb-third")
+    _consumer(world, "keyless", a, other, third)
+    typed = (_typed(world, a), _typed(world, other))
+    for path in (*typed, _typed(world, third)):
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    assert set(_kept(world.project)) == {_SLOT, "nb-other", "nb-third"}
+    third_before = (_entries(world, "nb-third"), _slot_files(world.project, "nb-third"))
+
+    failed, said = _run(world, "uninstall", *typed, preload=_LOCK_COMMIT_FAULT, fault=True)
+
+    assert failed.returncode == 1, said
+    assert "Could not generate apm.lock.yaml" in said and "Traceback" not in said, said
+    assert "Removed hooks from local bundle" not in said, said
+    assert set(_kept(world.project)) == {_SLOT, "nb-other", "nb-third"}, said
+    assert (_entries(world, "nb-third"), _slot_files(world.project, "nb-third")) == third_before
+    retried, retried_said = _run(world, "uninstall", *typed)
+    assert retried.returncode == 0, retried_said
+    assert _REMOVED in retried_said, retried_said
+    assert "Removed hooks from local bundle 'nb-other'" in retried_said, retried_said
+    assert set(_kept(world.project)) == {"nb-third"}, retried_said
+    assert (_entries(world, "nb-third"), _slot_files(world.project, "nb-third")) == third_before
     _assert_lock_matches_disk(world)
 
 
