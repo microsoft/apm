@@ -92,7 +92,7 @@ def test_deps_clean_prints_a_remedy_that_removes_only_the_link(
     # The remedy goes to stderr with its refusal (#7899).
     assert refused.stdout == "", _output(refused)
     refusal, hint = refused.stderr.splitlines()
-    assert refusal == f"[x] apm_modules is a symlink to {pointer!a}."
+    assert refusal == f"[x] apm_modules is a link to {pointer!a}."
     match = re.fullmatch(r"\[i\] Run '([^']+)' to remove only the link\.", hint)
     assert match, hint
     command = match[1]

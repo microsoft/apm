@@ -6342,6 +6342,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-url-path-security",
         rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/commands/deps/cli.py",
+        old="    if is_link(str(apm_modules_path)):\n",
+        new="    if apm_modules_path.is_symlink():\n",
+        intent="apm deps clean judges a linked apm_modules with is_symlink, missing a junction (#7889).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/file_ops.py",
+        old="        return is_link_stat(os.lstat(path))\n",
+        new="        return os.path.islink(path)\n",
+        intent="file_ops.is_link classifies a link itself, not through path_security.is_link_stat (#7889).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
         path="src/apm_cli/install/local_bundle_hook_trust.py",
         old="            ) or runs_through_cwd(document, project_root, scripts):\n",
         new=(
