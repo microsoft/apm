@@ -84,6 +84,64 @@ def test_an_event_for_a_path_already_gone_never_rebuilds(tmp_path: Path) -> None
     handler.on_moved(_event(tmp_path / "x.tmp", tmp_path / "apm.yml"))
 
     assert rebuilt == []
+
+
+@pytest.mark.parametrize("filename", ["tabs.instructions.md", "SKILL.md"])
+def test_an_emptied_primitive_is_mid_save_and_completing_write_rebuilds(
+    tmp_path: Path, filename: str
+) -> None:
+    target = tmp_path / filename
+    target.write_text("", encoding="ascii")
+    handler, rebuilt = _handler()
+    handler.debounce_delay = 0.05
+
+    handler.on_modified(_event(target))
+    assert rebuilt == [] and handler.last_compile == 0.0
+
+    target.write_text("Prefer tabs.\n", encoding="ascii")
+    handler.on_modified(_event(target))
+    assert handler.empty_recheck is not None
+    handler.empty_recheck.join(timeout=5)
+
+    assert rebuilt == [str(target)]
+    assert target.read_text(encoding="ascii") == "Prefer tabs.\n"
+
+
+def test_a_primitive_still_empty_when_window_ends_rebuilds_once(tmp_path: Path) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("", encoding="ascii")
+    handler, rebuilt = _handler()
+    handler.debounce_delay = 0.05
+
+    handler.on_modified(_event(target))
+    handler.on_modified(_event(target))
+    assert handler.empty_recheck is not None
+    handler.empty_recheck.join(timeout=5)
+
+    assert rebuilt == [str(target)]
+    assert target.read_bytes() == b""
+
+
+def test_emptied_primitive_still_rebuilds_when_another_file_consumes_debounce(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "first.instructions.md"
+    second = tmp_path / "second.instructions.md"
+    first.write_text("", encoding="ascii")
+    second.write_text("B\n", encoding="ascii")
+    handler, rebuilt = _handler()
+    handler.debounce_delay = 0.1
+
+    handler.on_modified(_event(first))  # truncated, arms timer without taking debounce
+    handler.on_modified(_event(second))  # consumes debounce slot while first is empty
+    first.write_text("A final\n", encoding="ascii")
+    handler.on_modified(_event(first))  # dropped by debounce
+    assert handler.empty_recheck is not None
+    handler.empty_recheck.join(timeout=5)
+
+    assert rebuilt == [str(second), str(first)]
+    assert first.read_text(encoding="ascii") == "A final\n"
+    assert second.read_text(encoding="ascii") == "B\n"
     assert not (tmp_path / "apm.yml").exists()
 
 

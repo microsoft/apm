@@ -183,6 +183,9 @@ class APMFileHandler:
         self.debounce_delay = 1.0  # 1 second debounce
         self.reported_failure: tuple[int, int, int] | None = None
         self.empty_recheck: threading.Timer | None = None
+        self._empty_rechecks: dict[str, threading.Timer] = {}
+        self._pending_empty: set[str] = set()
+        self._pending_lock = threading.Lock()
         self.rebuilding = threading.Lock()
         self._missing_manifest_warned = False
         self.root = Path(root).resolve() if root is not None else None
@@ -258,33 +261,42 @@ class APMFileHandler:
             if src_path:
                 self.logger.verbose_detail(f"Skipping non-primitive change: {basename}")
             return
-        saved = _save_signature(src_path) if is_manifest else None
+        saved = _save_signature(src_path)
         if saved is not None and saved[2] == 0:
-            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520);
+            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520, #7978);
             # still empty when the debounce window ends, it is judged as main judges it.
             self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
-            self._recheck_when_settled(src_path, saved)
+            with self._pending_lock:
+                self._pending_empty.add(src_path)
+                self._recheck_when_settled(src_path, saved)
             return
-        current_time = time.time()
-        if current_time - self.last_compile < self.debounce_delay:
-            return
-        self.last_compile = current_time
+        with self._pending_lock:
+            current_time = time.time()
+            if current_time - self.last_compile < self.debounce_delay:
+                return
+            self._pending_empty.discard(src_path)
+            self.last_compile = current_time
         self._recompile(src_path)
 
     def _recheck_when_settled(self, src_path: str, saved: tuple[int, int, int]) -> None:
-        """One deferred re-check at the end of the debounce window, re-armed by each event."""
-        if self.empty_recheck is not None:
-            self.empty_recheck.cancel()
-        self.empty_recheck = threading.Timer(
-            self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved)
-        )
-        self.empty_recheck.daemon = True
-        self.empty_recheck.start()
+        """One deferred re-check per path at the end of the debounce window."""
+        previous = self._empty_rechecks.pop(src_path, None)
+        if previous is not None:
+            previous.cancel()
+        timer = threading.Timer(self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved))
+        timer.daemon = True
+        self._empty_rechecks[src_path] = timer
+        self.empty_recheck = timer
+        timer.start()
 
     def _rebuild_if_unchanged(self, src_path: str, saved: tuple[int, int, int]) -> None:
-        if _save_signature(src_path) != saved:
-            return  # a later write completed the save, and its own event rebuilt it
-        self.last_compile = time.time()
+        with self._pending_lock:
+            self._empty_rechecks.pop(src_path, None)
+            still_pending = src_path in self._pending_empty
+            self._pending_empty.discard(src_path)
+            if _save_signature(src_path) != saved and not still_pending:
+                return  # a later write completed the save, and its own event rebuilt it
+            self.last_compile = time.time()
         self._recompile(src_path)
 
     def _recompile(self, changed_file: str) -> None:

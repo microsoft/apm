@@ -1,0 +1,19 @@
+{
+  "issue": 7978,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile --watch kept stale compiled output when a primitive file was saved by truncate-then-write: APMFileHandler._changed only ran the empty-save _save_signature/_recheck_when_settled check when is_manifest was True, so an empty primitive write consumed the debounce slot and the completing write 50-300 ms later was dropped. Checking _save_signature(src_path) for every watched primitive skips the mid-save empty event and rebuilds once from the completed file.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_an_emptied_primitive_is_mid_save_and_completing_write_rebuilds",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_a_primitive_still_empty_when_window_ends_rebuilds_once",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_emptied_primitive_still_rebuilds_when_another_file_consumes_debounce",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_a_truncate_then_write_save_of_a_primitive_ends_fresh"
+  ],
+  "why_missed": "The #7520 truncate-then-write guard and regression tests only checked apm.yml, while the #7557 primitive save tests only covered atomic rename-over and in-place append saves.",
+  "negative_control": "With main's watcher.py (saved = _save_signature(src_path) if is_manifest else None), the empty primitive truncate triggers an immediate rebuild and consumes last_compile, so both the component tests (test_an_emptied_primitive_is_mid_save_and_completing_write_rebuilds) and the 50 ms / 300 ms lifecycle cells (test_a_truncate_then_write_save_of_a_primitive_ends_fresh) fail with stale output, while in-place and rename-over primitive saves pass as controls."
+}

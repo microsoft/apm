@@ -209,3 +209,23 @@ def test_moving_apm_yml_back_rebuilds(tmp_path: Path, apm_binary_path: Path) -> 
     assert after.count("Recompiled to") == 1, after
     assert "Traceback" not in after and "[x]" not in after, after
     assert (project / "apm.yml").is_file()
+
+
+@pytest.mark.parametrize("gap_seconds", [0.05, 0.3])
+def test_a_truncate_then_write_save_of_a_primitive_ends_fresh(
+    tmp_path: Path, apm_binary_path: Path, gap_seconds: float
+) -> None:
+    def save(project: Path) -> None:
+        rule = project / ".apm/instructions/style.instructions.md"
+        with rule.open("w", encoding="ascii") as handle:
+            handle.truncate(0)
+        time.sleep(gap_seconds)
+        with rule.open("w", encoding="ascii") as handle:
+            handle.write(_NEW_RULE)
+
+    after, alive, project = _watch(tmp_path, apm_binary_path, save)
+
+    assert alive, after
+    assert after.count("Recompiled to") == 1, after
+    assert "Traceback" not in after and "[x]" not in after, after
+    assert "Prefer tabs." in (project / "AGENTS.md").read_text(encoding="utf-8"), after
