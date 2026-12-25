@@ -644,7 +644,7 @@ def set_aside_edited_scripts(
     from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
     from apm_cli.install.local_bundle_hook_trust import _script_path
     from apm_cli.utils.content_hash import compute_file_hash
-    from apm_cli.utils.path_security import PathTraversalError
+    from apm_cli.utils.path_security import PathTraversalError, SymlinkedDeployError
 
     slug, reason, diagnostics, logger, user_scope = report
     failed: set[str] = set()
@@ -662,15 +662,12 @@ def set_aside_edited_scripts(
                 continue  # unhashed at the deploy root itself: the byte check retires it
             if digest is not None and digest == compute_file_hash(found[0]):
                 continue
-        except OSError as exc:
-            failed.add(value)
-            _report(diagnostics, logger, slug, f"Cannot move hook script {value} aside: {exc}")
-            continue
-        refuse_linked_aside(project_root, scripts, targets, lock_dir, report)
-        try:
+            refuse_linked_aside(project_root, scripts, targets, lock_dir, report)
             aside = move_aside(
                 project_root, found[0], value, lock_dir=lock_dir, user_scope=user_scope
             )
+        except SymlinkedDeployError:
+            raise
         except (OSError, PathTraversalError) as exc:
             failed.add(value)
             _report(diagnostics, logger, slug, f"Cannot move hook script {value} aside: {exc}")

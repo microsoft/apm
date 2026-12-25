@@ -1,0 +1,21 @@
+{
+  "issue": 7886,
+  "pr": 7976,
+  "fixed_in": "Unreleased",
+  "summary": "When retiring edited local-bundle hook configs or scripts into disabled-hooks, move_aside stripped Windows drive anchors using platform-dependent Path.anchor (leaving C:/ intact on POSIX) and its callers only caught SymlinkedDeployError or OSError instead of PathTraversalError, turning a traversing set-aside path into an unhandled exception instead of naming and skipping the row. move_aside now strips drives with PureWindowsPath.anchor, and settle_edited_configs and set_aside_edited_scripts catch PathTraversalError per row while preserving SymlinkedDeployError propagation in set_aside_edited_scripts.",
+  "failure_modes": [
+    "ownership",
+    "portability"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_move_aside_strips_windows_drive_for_pure_windows_path_on_any_os[forward-slash-drive]",
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_move_aside_strips_windows_drive_for_pure_windows_path_on_any_os[backslash-drive]",
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_move_aside_keeps_same_path_from_two_windows_drives_distinct",
+    "tests/integration/test_local_bundle_hook_traversal_aside_lifecycle.py::test_traversal_lockfile_hook_row_is_named_and_leaves_no_escape_on_revocation"
+  ],
+  "why_missed": "No Linux/macOS test passed a Windows drive-prefixed row to move_aside to verify drive stripping across platforms, no test exercised same-stamp moves from two different Windows drives, and no lifecycle test hand-edited a lockfile hook row to contain '..' before revocation.",
+  "negative_control": "On main cb4c64bc9 on POSIX, test_move_aside_strips_windows_drive_for_pure_windows_path_on_any_os fails because Path('C:/...').anchor is empty on POSIX so PureWindowsPath(rel).anchor remains non-empty ('C:\\\\')."
+}
