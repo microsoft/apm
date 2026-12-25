@@ -781,6 +781,26 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
     "apm uninstall <installed-name>",
     "remove one installed local bundle's hooks",
 )
+# A bundle path whose slot another bundle now holds (#7243, #7261): uninstall it by name.
+LOCAL_BUNDLE_UNINSTALL_SLOT = _entry(
+    "local-bundle-uninstall-slot",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' instead",
+)
+# The name step when a bundle-shaped ./<name> would be selected as a path first (#7277).
+LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE = _entry(
+    "local-bundle-uninstall-slot-move",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' instead",
+    before="rename or move ./{name}",
+)
+# The same step when the slot's source is known but no longer on disk: it names the
+# bundle the step removes.
+LOCAL_BUNDLE_UNINSTALL_SLOT_FROM = _entry(
+    "local-bundle-uninstall-slot-from",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' (from {source}) instead",
+)
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
 )

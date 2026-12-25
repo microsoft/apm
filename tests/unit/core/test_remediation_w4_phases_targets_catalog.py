@@ -107,8 +107,15 @@ COMPONENT_ONLY: dict[str, str] = {
     "tests/integration/test_local_bundle_hooks_lifecycle.py (#3700)",
     "local-bundle-uninstall-by-name": "printed command run by the alias uninstall in "
     "tests/integration/test_local_bundle_hooks_lifecycle.py (#3700)",
-    "local-bundle-without-flags": "executed as printed by journey J11 step 11 and "
+    "local-bundle-without-flags": "executed as printed by journey J11 step 26 and "
     "tests/integration/test_local_bundle_flag_refusal_lifecycle.py (#7538)",
+    "local-bundle-uninstall-slot": "printed command run as printed by "
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py and journey J11:19 "
+    "(#7261)",
+    "local-bundle-uninstall-slot-from": "printed command run as printed by "
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py (#7261)",
+    "local-bundle-uninstall-slot-move": "printed steps followed as printed by "
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py (#7277)",
 }
 
 

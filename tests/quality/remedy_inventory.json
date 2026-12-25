@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 867,
+  "unmapped_ceiling": 865,
   "ceiling_history": [
     {
       "from": 848,
@@ -2319,14 +2319,30 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_finish_records | apm uninstall",
-      "command": "apm uninstall",
-      "placeholders": []
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_replaced_slot | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-slot",
+        "local-bundle-uninstall-slot-from",
+        "local-bundle-uninstall-slot-move"
+      ],
+      "step": "J11:19",
+      "outcome": "over a record with no source, the printed apm uninstall nb-inst removes the installed bundle's hooks: .github/hooks/nb-inst-hooks.json is gone"
     },
     {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_finish_records | apm uninstall -g",
-      "command": "apm uninstall -g",
-      "placeholders": []
+      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_two_readings | apm uninstall {name}",
+      "command": "apm uninstall {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-slot-move"
+      ],
+      "step": "J11:24",
+      "outcome": "once ./nb-inst is moved aside, the printed apm uninstall nb-inst removes slot nb-inst's hooks: .github/hooks/nb-inst-hooks.json is gone and the bundle installed as 'other' keeps its hooks"
     },
     {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::_refuse_unproven_bundle_hooks | apm uninstall {packages}",
@@ -3923,7 +3939,7 @@
       "catalog": [
         "local-bundle-without-flags"
       ],
-      "step": "J11:11",
+      "step": "J11:26",
       "outcome": "the printed local bundle install without the rejected --skill, run as printed, deploys the bundle's skills to .claude/skills"
     },
     {
