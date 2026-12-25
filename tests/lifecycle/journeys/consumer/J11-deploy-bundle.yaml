@@ -182,6 +182,38 @@ steps:
     exit: 0
     files: ["*"]
     key_lines: ["Removed hooks from local bundle 'nb-inst'"]
+  - n: 20
+    run: ["python -c \"import shutil; shutil.copytree('../twin-a/build/nb-inst-1.0.0', 'nb-inst')\""]
+    exit: 0
+    files: ["*"]
+    note: the folder ./nb-inst holds a copy of twin-a
+  - n: 21
+    run: [apm install ../twin-b/build/nb-inst-1.0.0, apm install ./nb-inst --as other]
+    exit: 0
+    files: ["*"]
+    note: slot nb-inst holds twin-b; the folder ./nb-inst is installed as 'other'
+  - n: 22
+    run: [apm uninstall nb-inst]
+    exit: 1
+    files: []
+    key_lines:
+      - "'nb-inst' names both the bundle at ./nb-inst, installed as 'other', and the local bundle installed as 'nb-inst'; no changes were made."
+  - n: 23
+    run: ["python -c \"import shutil; shutil.move('nb-inst', '../moved-nb-inst')\""]
+    exit: 0
+    files: ["*"]
+    note: the step that step 22 printed starts with moving ./nb-inst aside
+  - n: 24
+    hint:
+      from: 22
+      advice: apm uninstall nb-inst
+      outcome:
+        absent: [.github/hooks/nb-inst-hooks.json]
+    run: [apm uninstall nb-inst]
+    exit: 0
+    files: ["*"]
+    key_lines: ["Removed hooks from local bundle 'nb-inst'"]
+    forbidden_lines: ["Removed hooks from local bundle 'other'"]
 known_cells:
   - id: local-bundle-sidecar-unannounced
     law: O6
@@ -202,4 +234,14 @@ known_cells:
     law: O6
     tracking: "#7822"
     step: 19
+    match: 'changed but no output line announces it'
+  - id: local-bundle-two-readings-install-unannounced
+    law: O6
+    tracking: "#7822"
+    step: 21
+    match: 'changed but no output line announces it'
+  - id: local-bundle-two-readings-uninstall-unannounced
+    law: O6
+    tracking: "#7822"
+    step: 24
     match: 'changed but no output line announces it'

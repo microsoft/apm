@@ -25,6 +25,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -36,7 +37,9 @@ import yaml
 from apm_cli.bundle.local_bundle import detect_local_bundle
 from apm_cli.security.executables import local_bundle_approval_key
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.scopes import apm_home_outside_home
 
 pytestmark = [
     pytest.mark.integration,
@@ -54,6 +57,13 @@ _NO_HOOKS = (
     "local bundle's deployed hooks only; no changes were made."
 )
 _REMOVED = f"Removed hooks from local bundle '{_SLOT}'"
+
+
+def _kept(root: Path) -> dict:
+    """The one metadata workspace's kept sources under *root* (#7277: namespaced)."""
+    spaces = json.loads((root / _SOURCES).read_text(encoding="utf-8"))["workspaces"]
+    assert len(spaces) == 1, spaces
+    return next(iter(spaces.values()))
 
 
 def _name_step(source: str, scope: str = "project") -> str:
@@ -369,7 +379,7 @@ def test_a_keyless_install_records_its_source_and_leaves_the_approve_listing_alo
 
     assert not (world.project / "apm_modules").exists()
     assert (world.project / ".apm-local" / ".gitignore").read_bytes() == b"*\n"
-    entry = json.loads((world.project / _SOURCES).read_text(encoding="utf-8"))["bundles"][_SLOT]
+    entry = _kept(world.project)[_SLOT]
     assert entry == {"source": os.path.realpath(a), "source_typed": typed_a}, entry
     listed, listed_said = _run(world, "approve", "--list")
     assert listed.returncode == 0, listed_said
@@ -391,7 +401,7 @@ def test_uninstall_drops_the_keyless_source_and_the_empty_file(lifecycle_world, 
     installed, said = _run(world, "install", typed_a, scope=scope)
     assert installed.returncode == 0, said
     assert (root / _SOURCES).is_file(), said + " LISTING " + " ".join(sorted(_listing(root)))
-    entry = json.loads((root / _SOURCES).read_text(encoding="utf-8"))["bundles"][_SLOT]
+    entry = _kept(root)[_SLOT]
     assert entry == {"source": os.path.realpath(a), "source_typed": typed_a}, entry
     if scope == "user":
         assert not (world.project / _SOURCES).exists()
@@ -717,7 +727,7 @@ def test_a_kept_source_that_cannot_be_dropped_stops_the_uninstall_and_the_retry_
     retried, retried_said = _run(world, "uninstall", typed_a, scope=scope)
     assert retried.returncode == 0 and _REMOVED in retried_said, retried_said
     assert not _slot_files(root, _SLOT), retried_said
-    kept = json.loads((root / _SOURCES).read_text(encoding="utf-8"))["bundles"]
+    kept = _kept(root)
     assert set(kept) == {"nb-other"}, kept
     if scope == "project":
         _assert_lock_matches_disk(world)
@@ -733,7 +743,7 @@ def test_a_keyless_bundle_with_no_hooks_keeps_its_source_and_is_refused(lifecycl
     typed_m = _typed(world, m)
     installed, said = _run(world, "install", typed_m)
     assert installed.returncode == 0, said
-    assert _SLOT in json.loads((world.project / _SOURCES).read_text(encoding="utf-8"))["bundles"]
+    assert _SLOT in _kept(world.project)
     before = _state(world)
 
     by_name, name_said = _run(world, "uninstall", _SLOT)
@@ -919,10 +929,11 @@ def test_a_user_settings_file_keeps_its_own_keys_when_a_hook_only_bundle_uninsta
 
 
 def _follow(world, said: str):
-    """Do what the refusal says, as printed: move a folder it names aside first, then
-    run its one 'apm uninstall ...' step."""
-    if "Rename or move ./" in said:
-        folder = said.split("Rename or move ./", 1)[1].split(",", 1)[0]
+    """Do what the output says, as printed: move each folder it names aside first,
+    then run its one 'apm uninstall ...' step."""
+    moves = re.search(r"[Rr]ename or move (\./[^ ,]+(?:, \./[^ ,]+)*), then", said)
+    for spelled in moves.group(1).split(", ") if moves else ():
+        folder = spelled[2:]
         if os.path.lexists(world.project / folder):
             shutil.move(str(world.project / folder), str(world.root / f"moved-{folder}"))
     return _run(world, *shlex.split(_printed_step(said))[1:])
@@ -1002,7 +1013,7 @@ def test_a_failed_hook_removal_keeps_the_source_so_the_path_retry_finishes(lifec
     failed, said = _run(world, "uninstall", typed_a, preload=_HOOK_REMOVAL_FAULT, fault=True)
 
     assert failed.returncode == 1, said
-    sources = json.loads((world.project / _SOURCES).read_text(encoding="utf-8"))["bundles"]
+    sources = _kept(world.project)
     assert _SLOT in sources, said
     retried, retried_said = _run(world, "uninstall", typed_a)
     assert retried.returncode == 0 and _REMOVED in retried_said, retried_said
@@ -1133,3 +1144,372 @@ def test_a_slot_installed_from_a_lock_key_spelling_never_removes_that_dependency
     } == files, done_said
     assert done.returncode == 0 and _REMOVED in done_said, done_said
     assert not _slot_files(world.project, _SLOT), done_said
+
+
+def _two_workspaces(world, shape: str):
+    """Two metadata workspaces sharing one HOME (#7277): a project rooted at HOME and
+    -g, or two APM_HOME stores. Returns ((world, scope), (world, scope))."""
+    if shape == "home-project":
+        # APM_HOME outside HOME: the project's .apm/ at HOME is then its own folder.
+        at_home = dataclasses.replace(apm_home_outside_home(world), project=world.home)
+        return (at_home, "project"), (at_home, "user")
+    other = world.home / ".apm-b"
+    other.mkdir()
+    store_b = dataclasses.replace(world, apm_home=other, env={**world.env, "APM_HOME": str(other)})
+    return (world, "user"), (store_b, "user")
+
+
+def _workspace_sources(world) -> list[dict]:
+    """Every namespace's kept sources in HOME's local state, sorted by source."""
+    spaces = json.loads((world.home / _SOURCES).read_text(encoding="utf-8"))["workspaces"]
+    return sorted(spaces.values(), key=lambda entries: json.dumps(entries, sort_keys=True))
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """*root*'s files, less the config-file receipts: APM_HOME keeps those for every
+    scope, so the first workspace's own receipt goes with its hooks."""
+    return {
+        rel: p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+        and not p.is_symlink()
+        and not (rel := p.relative_to(root).as_posix()).startswith("deployment-receipts/")
+    }
+
+
+@pytest.mark.parametrize("shape", ["home-project", "two-apm-homes"])
+def test_a_path_uninstall_selects_only_its_own_workspace_on_a_shared_home(lifecycle_world, shape):
+    """Two workspaces on one HOME each install a keyless bundle named nb-inst from
+    their own source (the second ships an MCP server, no hooks). Each keeps its
+    source in its own namespace, so uninstalling the first by its path removes its
+    hooks and leaves the second's record and metadata byte for byte; the second's
+    path still selects the second bundle."""
+    first, second = _two_workspaces(lifecycle_world, shape)
+    a = _twin(first[0], "a")
+    b = _twin(second[0], "b", target="claude", mcp=True)
+    _consumer(*first[:1], "keyless", a, scope=first[1])
+    _consumer(*second[:1], "keyless", b, scope=second[1], target="claude")
+    typed_a, typed_b = _typed(*first[:1], a, first[1]), _typed(*second[:1], b, second[1])
+    for (world, scope), typed in ((first, typed_a), (second, typed_b)):
+        installed, said = _run(world, "install", typed, scope=scope)
+        assert installed.returncode == 0, said
+    home = first[0].home
+    assert _slot_files(home, _SLOT), " ".join(sorted(_listing(home)))
+    store_b = second[0].apm_home
+    kept_b = _tree(store_b)
+
+    removed, said = _run(first[0], "uninstall", typed_a, scope=first[1])
+
+    assert removed.returncode == 0 and _REMOVED in said, said
+    assert not _slot_files(home, _SLOT), said
+    entry_b = {"source": os.path.realpath(b), "source_typed": typed_b}
+    assert _workspace_sources(first[0]) == [{_SLOT: entry_b}], said
+    assert _tree(store_b) == kept_b, said
+    selected, said = _run(second[0], "uninstall", typed_b, scope=second[1])
+    assert selected.returncode == 1 and _NO_HOOKS in said, said
+    assert _workspace_sources(first[0]) == [{_SLOT: entry_b}], said
+
+
+_SHARED_ROOT_HOOKS = KnownFailure(
+    tracking="#7932",
+    reason="uninstall by name also removes the same-named bundle hooks of another "
+    "workspace that deploys to the same folder",
+    match="the other workspace's hooks changed",
+)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param("home-project", marks=_SHARED_ROOT_HOOKS.mark()),
+        pytest.param("two-apm-homes", marks=_SHARED_ROOT_HOOKS.mark()),
+    ],
+)
+def test_uninstall_by_name_keeps_another_workspaces_same_named_hooks(lifecycle_world, shape):
+    """Two workspaces deploying to one HOME each install a bundle named nb-inst with
+    hooks. Uninstalling it by name in the first workspace removes only that
+    workspace's hooks; the other workspace's hook config stays byte for byte."""
+    first, second = _two_workspaces(lifecycle_world, shape)
+    a = _twin(first[0], "a")
+    b = _twin(second[0], "b", target="claude", inline=True)
+    _consumer(*first[:1], "keyless", a, scope=first[1])
+    _consumer(*second[:1], "keyless", b, scope=second[1], target="claude")
+    for (world, scope), bundle in ((first, a), (second, b)):
+        installed, said = _run(world, "install", _typed(world, bundle, scope), scope=scope)
+        assert installed.returncode == 0, said
+    settings = first[0].home / ".claude" / "settings.json"
+    before = settings.read_bytes()
+    assert b"echo b" in before
+
+    removed, said = _run(first[0], "uninstall", _SLOT, scope=first[1])
+
+    assert removed.returncode == 0 and _REMOVED in said, said
+    assert not _slot_files(first[0].home, _SLOT), said
+    after = settings.read_bytes() if settings.exists() else None
+    assert after == before, f"the other workspace's hooks changed: {said}"
+
+
+# Project scope only, for the deployment-root lock reason above.
+def test_the_unkept_source_step_moves_a_same_named_bundle_folder_aside_first(lifecycle_world):
+    """A keyless bundle installed from ./nb-inst cannot keep its source (a plain file
+    holds the local state's place). A bare 'apm uninstall nb-inst' would select that
+    folder as a path, so the install says to move it first; doing what it says
+    removes this slot's hooks and keeps another bundle's."""
+    world = lifecycle_world
+    state = world.project / ".apm-local"
+    state.write_text("user notes\n", encoding="utf-8")
+    c = _twin(world, "c", target="claude", inline=True)
+    _consumer(world, "keyless", c, target="claude")
+    installed, said = _run(world, "install", _typed(world, c), "--as", "cc")
+    assert installed.returncode == 0, said
+    settings = world.project / ".claude" / "settings.json"
+    shutil.copytree(_twin(world, "a", target="claude", inline=True), world.project / _SLOT)
+
+    installed, said = _run(world, "install", f"./{_SLOT}")
+
+    assert installed.returncode == 0, said
+    assert "echo a" in settings.read_text(encoding="utf-8"), said
+    assert f"Rename or move ./{_SLOT}, then run 'apm uninstall {_SLOT}'" in said, said
+    done, done_said = _follow(world, said)
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    hooks = settings.read_text(encoding="utf-8")
+    assert "echo a" not in hooks and "echo c" in hooks, done_said
+    assert state.read_text(encoding="utf-8") == "user notes\n", done_said
+
+
+def test_a_keyless_replace_that_cannot_update_the_kept_source_installs_nothing(lifecycle_world):
+    """A keyless install kept A's source; the local state then holds another rule, so
+    the record cannot be updated. Replacing the slot with B would leave A's source
+    naming B's hooks, so the install refuses before writing anything; A's path
+    uninstall then still selects A."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    _consumer(world, "keyless", a, b)
+    typed_a, typed_b = _typed(world, a), _typed(world, b)
+    installed, said = _run(world, "install", typed_a)
+    assert installed.returncode == 0, said
+    ignore = world.project / ".apm-local" / ".gitignore"
+    ignore.write_text("*\n!notes.md\n", encoding="utf-8")
+    hooks_a = _slot_files(world.project, _SLOT)
+    before = _state(world)
+
+    refused, said = _run(world, "install", typed_b)
+
+    assert refused.returncode == 1, said
+    assert ".apm-local/local-bundle-sources.json cannot be updated" in said, said
+    assert "no changes were made" in said, said
+    assert _state(world) == before, said
+    ignore.write_text("*\n", encoding="utf-8")
+    removed, said = _run(world, "uninstall", typed_a)
+    assert removed.returncode == 0 and _REMOVED in said, said
+    assert hooks_a and not _slot_files(world.project, _SLOT), said
+
+
+def _record(world) -> dict:
+    """The pending record's bundles (keyed installs)."""
+    return json.loads((world.project / _RECORD).read_text(encoding="utf-8"))["bundles"]
+
+
+def _shadowed_slot(world, gate: str = "keyed") -> str:
+    """Slot nb-inst installed from A's path; a folder ./nb-inst holds bundle C, installed
+    as 'cc'. Returns A as typed."""
+    a, c = _twin(world, "a"), _twin(world, "c")
+    _consumer(world, gate, a, c)
+    typed_a = _typed(world, a)
+    installed, said = _run(world, "install", typed_a)
+    assert installed.returncode == 0, said
+    shutil.copytree(c, world.project / _SLOT)
+    installed, said = _run(world, "install", f"./{_SLOT}", "--as", "cc")
+    assert installed.returncode == 0, said
+    assert _slot_files(world.project, _SLOT) and _slot_files(world.project, "cc"), said
+    return typed_a
+
+
+# The second write of the pending record (the one after the hooks are gone) fails.
+_RECORD_DROP_FAULT = (
+    "import errno, os\n"
+    "_replace, _seen = os.replace, [0]\n"
+    "def replace(src, dst, *args, **kwargs):\n"
+    "    if str(dst).endswith('.local-bundle-pending.json'):\n"
+    "        _seen[0] += 1\n"
+    "        if _seen[0] == 2:\n"
+    "            raise PermissionError(errno.EACCES, 'Permission denied', str(dst))\n"
+    "    return _replace(src, dst, *args, **kwargs)\n"
+    "os.replace = replace\n"
+)
+
+
+def test_a_record_finish_step_never_selects_a_same_named_folder(lifecycle_world):
+    """The hooks of slot nb-inst are gone but its record cannot be updated, and a folder
+    ./nb-inst holds another installed bundle. Doing what the output says finishes the
+    record of nb-inst only; cc keeps its hooks and its record."""
+    world = lifecycle_world
+    typed_a = _shadowed_slot(world)
+    kept = _slot_files(world.project, "cc")
+
+    failed, said = _run(world, "uninstall", typed_a, preload=_RECORD_DROP_FAULT, fault=True)
+
+    assert failed.returncode == 1, said
+    assert not _slot_files(world.project, _SLOT), said
+    assert f"rename or move ./{_SLOT}, then run 'apm uninstall {_SLOT}' again." in said, said
+    entry_c = _record(world)["cc"]
+    done, done_said = _follow(world, said)
+    assert done.returncode == 0, done_said
+    assert _SLOT not in _record(world), done_said
+    assert _record(world)["cc"] == entry_c, done_said
+    assert _slot_files(world.project, "cc") == kept, done_said
+
+
+def test_an_unproven_hook_step_never_selects_a_same_named_folder(lifecycle_world):
+    """Slot nb-inst's hook file was edited, so uninstall refuses and changes nothing;
+    a folder ./nb-inst holds another installed bundle, so the bare name is no step.
+    Restoring the file and running the same command again removes nb-inst's hooks
+    only."""
+    world = lifecycle_world
+    typed_a = _shadowed_slot(world)
+    kept = _slot_files(world.project, "cc")
+    (rel, original), *_ = sorted(_slot_files(world.project, _SLOT).items())
+    (world.project / rel).write_bytes(original + b"\n")
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a)
+
+    assert refused.returncode == 1, said
+    assert _state(world) == before, said
+    assert "named above, then run the same command again." in said, said
+    assert f"apm uninstall {_SLOT}'" not in said, said
+    (world.project / rel).write_bytes(original)
+    done, done_said = _run(world, "uninstall", typed_a)
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    assert not _slot_files(world.project, _SLOT), done_said
+    assert _slot_files(world.project, "cc") == kept, done_said
+
+
+# The record write that notes nb-two as retiring fails; any other write goes through.
+_SECOND_MARK_FAULT = (
+    "import errno, json, os\n"
+    "_replace = os.replace\n"
+    "def replace(src, dst, *args, **kwargs):\n"
+    "    if str(dst).endswith('.local-bundle-pending.json'):\n"
+    "        with open(src, encoding='utf-8') as handle:\n"
+    "            entry = json.load(handle)['bundles'].get('nb-two', {})\n"
+    "        if 'retiring' in entry:\n"
+    "            raise PermissionError(errno.EACCES, 'Permission denied', str(dst))\n"
+    "    return _replace(src, dst, *args, **kwargs)\n"
+    "os.replace = replace\n"
+)
+
+
+def test_a_failed_retiring_note_leaves_the_record_byte_for_byte(lifecycle_world):
+    """Two keyed bundles uninstall together; the record cannot take the second one's
+    retiring note. The uninstall exits 1 before removing anything, and the record,
+    with every other file, stays byte for byte."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "two", name="nb-two")
+    _consumer(world, "keyed", a, b)
+    for bundle in (a, b):
+        installed, said = _run(world, "install", _typed(world, bundle))
+        assert installed.returncode == 0, said
+    record = (world.project / _RECORD).read_bytes()
+    before = _state(world)
+
+    failed, said = _run(world, "uninstall", _SLOT, "nb-two", preload=_SECOND_MARK_FAULT, fault=True)
+
+    assert failed.returncode == 1 and "no hooks were removed" in said, said
+    assert (world.project / _RECORD).read_bytes() == record, said
+    assert _state(world) == before, said
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_pending_record_that_is_not_a_file_refuses_without_waiting(lifecycle_world):
+    """The pending record is a FIFO nothing writes to. Uninstall never waits on it: it
+    exits 1 promptly, names the record and changes nothing."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    _consumer(world, "keyed", a)
+    installed, said = _run(world, "install", _typed(world, a))
+    assert installed.returncode == 0, said
+    record = world.project / _RECORD
+    record.unlink()
+    os.mkfifo(record)
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", _SLOT)
+
+    assert refused.returncode == 1, said
+    assert f"{_RECORD.as_posix()} (not a regular file)" in said, said
+    assert "no changes were made" in said, said
+    assert _state(world) == before, said
+
+
+# The first sources write (forgetting) goes through; the second (restoring) and every
+# pending record write fail.
+_RESTORE_FAULT = (
+    "import errno, os\n"
+    "_replace, _seen = os.replace, [0]\n"
+    "def replace(src, dst, *args, **kwargs):\n"
+    "    name = str(dst)\n"
+    "    if name.endswith('local-bundle-sources.json'):\n"
+    "        _seen[0] += 1\n"
+    "        if _seen[0] > 1:\n"
+    "            raise PermissionError(errno.EACCES, 'Permission denied', name)\n"
+    "    if name.endswith('.local-bundle-pending.json'):\n"
+    "        raise PermissionError(errno.EACCES, 'Permission denied', name)\n"
+    "    return _replace(src, dst, *args, **kwargs)\n"
+    "os.replace = replace\n"
+)
+
+
+def test_a_failed_restore_prints_a_name_step_that_selects_only_those_bundles(lifecycle_world):
+    """A keyed bundle (nb-p, by name) and a keyless one (nb-inst, by path) uninstall
+    together: the keyless source is forgotten, the record cannot be updated, and restoring the source
+    fails too, so the same path no longer selects nb-inst. A folder ./nb-inst holds a
+    third bundle. Doing what the output says removes nb-p and nb-inst only."""
+    world = lifecycle_world
+    p = _twin(world, "p", name="nb-p")
+    _consumer(world, "keyed", p)
+    typed_p = _typed(world, p)
+    installed, said = _run(world, "install", typed_p)
+    assert installed.returncode == 0, said
+    k, c = _twin(world, "k"), _twin(world, "c")
+    manifest = world.project / "apm.yml"
+    keyed = manifest.read_bytes()
+    _consumer(world, "keyless", k, c)
+    typed_k = _typed(world, k)
+    for args in ((typed_k,), (str(c), "--as", "cc")):
+        installed, said = _run(world, "install", *args)
+        assert installed.returncode == 0, said
+    shutil.copytree(c, world.project / _SLOT)
+    manifest.write_bytes(keyed)
+    kept = _slot_files(world.project, "cc")
+    assert kept and _slot_files(world.project, "nb-p") and _slot_files(world.project, _SLOT)
+
+    failed, said = _run(world, "uninstall", "nb-p", typed_k, preload=_RESTORE_FAULT, fault=True)
+
+    assert failed.returncode == 1 and "no hooks were removed" in said, said
+    assert f"rename or move ./{_SLOT}, then run 'apm uninstall nb-p {_SLOT}' again." in said
+    done, done_said = _follow(world, said)
+    assert done.returncode == 0, done_said
+    assert not _slot_files(world.project, "nb-p") and not _slot_files(world.project, _SLOT)
+    assert _slot_files(world.project, "cc") == kept, done_said
+
+
+@pytest.mark.parametrize("gate", ["keyed", "keyless"])
+def test_a_name_that_is_also_a_bundle_folder_of_another_slot_is_refused(lifecycle_world, gate):
+    """Slot nb-inst is installed, and ./nb-inst holds another bundle installed as 'cc':
+    'apm uninstall nb-inst' could mean either, so it exits 1 naming both and changes
+    nothing. Doing what it says removes slot nb-inst only."""
+    world = lifecycle_world
+    _shadowed_slot(world, gate)
+    kept = _slot_files(world.project, "cc")
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", _SLOT)
+
+    assert refused.returncode == 1, said
+    assert f"'{_SLOT}' names both the bundle at ./{_SLOT}, installed as 'cc'" in said, said
+    assert _state(world) == before, said
+    done, done_said = _follow(world, said)
+    assert done.returncode == 0 and _REMOVED in done_said, done_said
+    assert not _slot_files(world.project, _SLOT), done_said
+    assert _slot_files(world.project, "cc") == kept, done_said

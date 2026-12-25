@@ -8,11 +8,10 @@ bundle path prints a name step only where this same rule selects the slot.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
-from apm_cli.commands.uninstall.local_bundle import _BundleScope, _name_selects
+from apm_cli.install.local_bundle_selection import name_selects
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I7")]
 
@@ -37,8 +36,5 @@ def test_the_one_bare_name_rule(tmp_path, monkeypatch, name, here, installed, ex
         (tmp_path / name / "plugin.json").write_text(json.dumps({"id": name, "version": "1"}))
     elif here == "file":
         (tmp_path / name).write_text("not a bundle\n")
-    scope = _BundleScope(
-        root=Path(tmp_path), targets=None, lock_dir=tmp_path / "apm_modules", apm_package=None
-    )
 
-    assert _name_selects(name, scope, installed) is expected
+    assert name_selects(name, installed) is expected

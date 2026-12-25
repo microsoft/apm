@@ -226,6 +226,8 @@ def install_local_bundle(  # noqa: PLR0913
             policy_subjects=policy_subjects,
             source=bundle_arg,
             state_root=project_root,
+            logger=logger,
+            user_scope=global_,
         )
         bundle_mcp_deps, bundle_lsp_deps, approval_notices = filter_bundle_services(
             bundle_mcp_deps,
@@ -702,20 +704,25 @@ def _stage_bundle_executables(
     policy_subjects: LocalBundleSubjects,
     source: str,
     state_root: Path,
+    logger,
+    user_scope: bool,
 ) -> BundleRecordStage | None:
     """Stage this install's exact-content key and executable types; not on dry runs.
 
     ``apm approve --pending`` lists the types trust still parks (#4221);
     ``apm approve <key>`` grants only a key an install recorded (#4437).
-    The record is written only when the install commits (#4492).
+    The record is written only when the install commits (#4492); an install that
+    could not update the kept source of the bundle it replaces stops here, before
+    anything is written (#7277).
     """
+    from .errors import InstallFailureAlreadyRendered
     from .local_bundle_paths import declared_bundle_exec_types
     from .local_bundle_pending import BundleRecordStage, BundleSource
 
     if scope_dir is None:
         return None
     declared = declared_bundle_exec_types(bundle_info, *service_deps, create_config=create_config)
-    return BundleRecordStage(
+    stage = BundleRecordStage(
         scope_dir,
         slug,
         approval_key,
@@ -724,6 +731,10 @@ def _stage_bundle_executables(
         BundleSource.of(source) if declared else None,
         state_root,
     )
+    if why := stage.replaced_source_blocker(user_scope=user_scope):
+        logger.error(why)
+        raise InstallFailureAlreadyRendered("local bundle source record not updatable")
+    return stage
 
 
 def bundle_source(bundle_arg: str) -> str:

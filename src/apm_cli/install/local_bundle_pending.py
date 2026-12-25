@@ -16,8 +16,8 @@ root's local state instead (``.apm-local/``, never committed).
 
 from __future__ import annotations
 
-import contextlib
 import json
+import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,13 +113,24 @@ def pending_record_blocker(scope_dir: Path) -> str | None:
     path = _record_path(scope_dir)
     if has_symlink_component(Path(scope_dir), path):
         return f"{_RECORD.as_posix()} (linked path)"
+    if path.exists() and not path.is_file():
+        return f"{_RECORD.as_posix()} (not a regular file)"
     return None
+
+
+def _read_record(path: Path) -> Any:
+    """The record's parsed JSON; a file that is not regular (a FIFO) raises ``OSError``,
+    never waited on."""
+    from ..utils.path_security import read_regular_file
+
+    raw = read_regular_file(path)  # sealed-source-exempt: APM state
+    return json.loads(raw.decode("utf-8"))
 
 
 def _read(scope_dir: Path) -> dict[str, dict]:
     path = _record_path(scope_dir)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _read_record(path)
     except (OSError, ValueError):
         return {}
     bundles = data.get("bundles") if isinstance(data, dict) else None
@@ -152,7 +163,9 @@ def record_bundle_executables(
             entry["policy_subjects"] = _serialize_policy_subjects(policy_subjects)
         if source is not None:
             entry.update(source=source.resolved, source_typed=source.typed)
-    kept = state_root is None or keep_bundle_source(state_root, slug, None if entry else source)
+    kept = state_root is None or keep_bundle_source(
+        state_root, scope_dir, slug, None if entry else source
+    )
     if entry:
         bundles[slug] = entry
     elif slug in bundles:
@@ -169,11 +182,22 @@ def _sources_path(state_root: Path) -> Path:
     return Path(state_root) / LOCAL_STATE_DIR / _SOURCES_NAME
 
 
-def _read_sources(state_root: Path) -> dict[str, dict]:
-    """The keyless sources under *state_root*; empty when missing, unreadable or not
-    in a plain folder of this root, so a path uninstall refuses rather than guesses
-    (fails closed) and another root's state never selects a slot here. A file that
-    is not regular (a FIFO) reads as empty, never waited on."""
+def _workspace_key(state_root: Path, workspace: Path) -> str:
+    """The namespace of *workspace* (a scope's metadata folder, where its lock lives)
+    in *state_root*'s kept sources: a project at HOME and ``-g``, or two APM_HOME
+    stores, share one root but never one namespace (#7277)."""
+    real = os.path.realpath(workspace)
+    try:
+        return Path(os.path.relpath(real, os.path.realpath(state_root))).as_posix()
+    except ValueError:  # another drive
+        return Path(real).as_posix()
+
+
+def _read_all_sources(state_root: Path) -> dict[str, dict]:
+    """Every workspace's keyless sources under *state_root*; empty when missing,
+    unreadable or not in a plain folder of this root, so a path uninstall refuses
+    rather than guesses (fails closed). A file that is not regular (a FIFO) reads as
+    empty, never waited on."""
     from ..utils.path_security import has_symlink_component, read_regular_file
 
     path = _sources_path(state_root)
@@ -184,13 +208,21 @@ def _read_sources(state_root: Path) -> dict[str, dict]:
         data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return {}
-    bundles = data.get("bundles") if isinstance(data, dict) else None
-    return bundles if isinstance(bundles, dict) else {}
+    spaces = data.get("workspaces") if isinstance(data, dict) else None
+    if not isinstance(spaces, dict):
+        return {}
+    return {key: value for key, value in spaces.items() if isinstance(value, dict)}
+
+
+def _read_sources(state_root: Path, workspace: Path) -> dict[str, dict]:
+    """*workspace*'s keyless sources under *state_root*: another scope's or another
+    root's state never selects a slot here."""
+    return dict(_read_all_sources(state_root).get(_workspace_key(state_root, workspace), {}))
 
 
 def recorded_sources(scope_dir: Path, state_root: Path) -> dict[str, str]:
     """Each slot's recorded source (the resolved path), keyed or keyless."""
-    entries = {**_read_sources(state_root), **_read(scope_dir)}
+    entries = {**_read_sources(state_root, scope_dir), **_read(scope_dir)}
     return {
         slug: entry["source"]
         for slug, entry in entries.items()
@@ -198,9 +230,11 @@ def recorded_sources(scope_dir: Path, state_root: Path) -> dict[str, str]:
     }
 
 
-def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None) -> bool:
-    """Keep *slug*'s keyless *source* in *state_root*'s local state, or forget it,
-    for an install.
+def keep_bundle_source(
+    state_root: Path, workspace: Path, slug: str, source: BundleSource | None
+) -> bool:
+    """Keep *slug*'s keyless *source* in *state_root*'s local state, under
+    *workspace*'s namespace, or forget it, for an install.
 
     The folder and its ignore-everything rules belong to the deployment ledger,
     which creates them when an install keeps a source. This is best-effort: when
@@ -209,7 +243,7 @@ def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None)
     harmless: the keyed entry's source wins). Returns False only when a *source*
     to keep was not kept, so the install names the by-name step.
     """
-    bundles = _read_sources(state_root)
+    bundles = _read_sources(state_root, workspace)
     if source is None and slug not in bundles:
         return True
     if source is None:
@@ -217,7 +251,7 @@ def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None)
     else:
         bundles[slug] = {"source": source.resolved, "source_typed": source.typed}
     try:
-        written = _write_sources(state_root, bundles)
+        written = _write_sources(state_root, workspace, bundles)
     except (OSError, ValueError):
         written = False
     return written or source is None
@@ -225,50 +259,69 @@ def keep_bundle_source(state_root: Path, slug: str, source: BundleSource | None)
 
 def unkept_source_warning(slug: str, *, user_scope: bool) -> str:
     """The install's line when *slug*'s source could not be kept: a path uninstall
-    cannot select this install (the source is recorded only at install), so name
-    the by-name step."""
+    cannot select this install (the source is recorded only at install). It prints
+    the name step only where uninstall's one bare-name rule selects *slug*, just
+    installed; with a bundle-shaped ./<slug> here, it says to move that first."""
     from ..core.deployment_ledger import LOCAL_STATE_DIR
     from ..core.remediation import LOCAL_BUNDLE_UNINSTALL_BY_NAME as by_name
+    from ..core.remediation import LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE as move
+    from .local_bundle_selection import name_selects, selects_once_moved
 
     shown = f"~/{LOCAL_STATE_DIR}" if user_scope else LOCAL_STATE_DIR
-    step = by_name.with_command(by_name.command.replace("<installed-name>", slug))
-    return (
-        f"Could not record where local bundle '{slug}' came from in {shown}, so "
-        f"uninstalling it by its path will not work; uninstall it by name. "
-        f"{step.for_scope(user_scope=user_scope).sentence()}"
-    )
+    said = f"Could not record where local bundle '{slug}' came from in {shown}, so "
+    if name_selects(slug, {slug}):
+        step = by_name.with_command(by_name.command.replace("<installed-name>", slug))
+        return (
+            f"{said}uninstalling it by its path will not work; uninstall it by name. "
+            f"{step.for_scope(user_scope=user_scope).sentence()}"
+        )
+    if selects_once_moved(slug, {slug}):  # a bundle-shaped ./<slug> is here
+        step = move.for_scope(user_scope=user_scope).bind(name=slug)
+        return f"{said}uninstalling it by its path will not work. {step.sentence()}"
+    return f"{said}uninstalling it by its path or by its name will not work."
 
 
-def forget_bundle_source(state_root: Path, slug: str) -> dict | None:
-    """Forget *slug*'s kept source for an uninstall and return it; raises when it cannot,
-    the folder's ignore rules included, so the uninstall stops before removing anything."""
-    bundles = _read_sources(state_root)
+def forget_bundle_source(state_root: Path, workspace: Path, slug: str) -> dict | None:
+    """Forget *slug*'s kept source in *workspace*'s namespace for an uninstall and return
+    it; raises when it cannot, the folder's ignore rules included, so the uninstall
+    stops before removing anything."""
+    bundles = _read_sources(state_root, workspace)
     entry = bundles.pop(slug, None)
-    if entry is not None and not _write_sources(state_root, bundles):
+    if entry is not None and not _write_sources(state_root, workspace, bundles):
         raise ValueError(f"{_sources_path(state_root).parent.name}/.gitignore holds other rules")
     return entry
 
 
-def restore_bundle_sources(state_root: Path, entries: dict[str, dict]) -> None:
-    """Keep again the sources an uninstall forgot before a later step failed (#7277), so
-    the same command by path still finds those bundles. Never raises: the name step works."""
+def restore_bundle_sources(state_root: Path, workspace: Path, entries: dict[str, dict]) -> bool:
+    """Keep again, in *workspace*'s namespace, the sources an uninstall forgot before a
+    later step failed (#7277), so the same command by path still finds those bundles.
+    Never raises; False when they could not be kept, so the caller prints a name step."""
     if not entries:
-        return
-    bundles = _read_sources(state_root)
-    with contextlib.suppress(OSError, ValueError):
-        _write_sources(state_root, {**bundles, **entries})
+        return True
+    bundles = _read_sources(state_root, workspace)
+    try:
+        return _write_sources(state_root, workspace, {**bundles, **entries})
+    except (OSError, ValueError):
+        return False
 
 
-def _write_sources(state_root: Path, bundles: dict[str, dict]) -> bool:
-    """Write *bundles* as *state_root*'s kept sources (the file goes once empty);
-    False when the folder holds other rules, so nothing is written."""
+def _write_sources(state_root: Path, workspace: Path, bundles: dict[str, dict]) -> bool:
+    """Write *bundles* as *workspace*'s kept sources under *state_root*, every other
+    namespace as it was (the file goes once all are empty); False when the folder
+    holds other rules, so nothing is written."""
     from ..integration import write_seam
     from ..utils.path_security import PathTraversalError, has_symlink_component
 
     path = _sources_path(state_root)
     if has_symlink_component(Path(state_root), path):
         raise PathTraversalError(f"Refusing to write {_SOURCES_NAME} through a linked path")
-    if not bundles:
+    spaces = _read_all_sources(state_root)
+    key = _workspace_key(state_root, workspace)
+    if bundles:
+        spaces[key] = bundles
+    else:
+        spaces.pop(key, None)
+    if not spaces:
         write_seam.unlink(path, missing_ok=True)
         return True
     ignore = path.parent / ".gitignore"
@@ -279,9 +332,31 @@ def _write_sources(state_root: Path, bundles: dict[str, dict]) -> bool:
     kept = ignore.read_bytes() if ignore.is_file() else b""  # sealed-source-exempt: APM state
     if kept != b"*\n":
         return False
-    text = json.dumps({"bundles": bundles}, indent=2, sort_keys=True) + "\n"
+    text = json.dumps({"workspaces": spaces}, indent=2, sort_keys=True) + "\n"
     write_seam.atomic_write_text(path, text, new_file_mode=0o600)
     return True
+
+
+def _sources_blocker(state_root: Path) -> str | None:
+    """Why *state_root*'s kept sources cannot be updated, else ``None``; reads only."""
+    from ..utils.path_security import has_symlink_component
+
+    path = _sources_path(state_root)
+    if has_symlink_component(Path(state_root), path):
+        return "linked path"
+    folder = path.parent
+    if folder.exists() and not folder.is_dir():
+        return "not a folder"
+    ignore = folder / ".gitignore"
+    if ignore.exists():
+        rules = ignore.read_bytes() if ignore.is_file() else b""  # sealed-source-exempt: APM state
+        if rules != b"*\n":
+            return f"{folder.name}/.gitignore holds other rules"
+    if path.exists() and not path.is_file():
+        return "not a regular file"
+    if not os.access(folder if folder.is_dir() else Path(state_root), os.W_OK):
+        return "not writable"
+    return None
 
 
 def _serialize_policy_subjects(subjects: LocalBundleSubjects) -> dict[str, list[dict[str, Any]]]:
@@ -435,6 +510,31 @@ class BundleRecordStage:
     committed: bool = False
     source_kept: bool = True
 
+    def replaced_source_blocker(self, *, user_scope: bool) -> str | None:
+        """Why this install must not start: keeping no keyed source, it would leave the
+        kept source of the bundle it replaces in this slot, and that record cannot be
+        updated, so a path uninstall of the old bundle would select this one (#7277).
+        Checked before anything is written; ``None`` when the install may go on."""
+        if self.state_root is None or (self.exec_types and self.approval_key):
+            return None  # nothing kept, or the keyed entry's source wins
+        kept = _read_sources(self.state_root, self.scope_dir).get(self.slug)
+        if not isinstance(kept, dict) or (
+            self.source is not None and kept.get("source") == self.source.resolved
+        ):
+            return None
+        why = _sources_blocker(self.state_root)
+        if why is None:
+            return None
+        from ..core.deployment_ledger import LOCAL_STATE_DIR
+
+        shown = f"{LOCAL_STATE_DIR}/{_SOURCES_NAME}"
+        return (
+            f"Local bundle '{self.slug}' was not installed: "
+            f"{'~/' + shown if user_scope else shown} cannot be updated ({why}), and it "
+            "still records where the bundle this install replaces came from; no changes "
+            "were made. Fix that file, then run the same command again."
+        )
+
     def commit(self) -> None:
         """Persist the staged entry once; later calls are no-ops."""
         if self.committed:
@@ -493,7 +593,7 @@ def slot_record(scope_dir: Path, slug: str, state_root: Path | None = None) -> S
     keeps only its source, in *state_root*'s local state."""
     entry = _read(scope_dir).get(slug)
     if not isinstance(entry, dict):
-        entry = _read_sources(state_root).get(slug) if state_root is not None else None
+        entry = _read_sources(state_root, scope_dir).get(slug) if state_root is not None else None
         if not isinstance(entry, dict):
             return None
     key = entry.get("approval_key")
@@ -519,7 +619,7 @@ def _read_strict(scope_dir: Path) -> dict[str, dict]:
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _read_record(path)
     except (OSError, ValueError) as exc:
         raise ValueError(f"{_RECORD.as_posix()} cannot be read: {exc}") from exc
     bundles = data.get("bundles") if isinstance(data, dict) else None
@@ -534,21 +634,31 @@ def _retiring(entry: Any) -> list[str]:
 
 
 def mark_bundle_retiring(scope_dir: Path, slug: str, exec_type: str) -> None:
-    """Note, before uninstall removes anything, that it is retiring *exec_type* (#4987).
+    """:func:`mark_bundles_retiring` for one bundle."""
+    mark_bundles_retiring(scope_dir, [slug], exec_type)
+
+
+def mark_bundles_retiring(scope_dir: Path, slugs: Iterable[str], exec_type: str) -> None:
+    """Note, before uninstall removes anything, that it is retiring *exec_type* of each
+    of *slugs* (#4987), in one atomic write: a failure notes none of them.
 
     A retry after a failed :func:`drop_bundle_exec_type` finds the note and
     finishes; a bundle whose *exec_type* is only parked carries none. Raises
     ``ValueError`` when the record exists but cannot be read.
     """
     bundles = _read_strict(scope_dir)
-    entry = bundles.get(slug)
-    types = entry.get("exec_types") if isinstance(entry, dict) else None
-    if not isinstance(types, list) or exec_type not in types:
-        return
-    if exec_type in _retiring(entry):
-        return
-    bundles[slug] = {**entry, "retiring": sorted({*_retiring(entry), exec_type})}
-    _write(scope_dir, bundles)
+    changed = False
+    for slug in slugs:
+        entry = bundles.get(slug)
+        types = entry.get("exec_types") if isinstance(entry, dict) else None
+        if not isinstance(types, list) or exec_type not in types:
+            continue
+        if exec_type in _retiring(entry):
+            continue
+        bundles[slug] = {**entry, "retiring": sorted({*_retiring(entry), exec_type})}
+        changed = True
+    if changed:
+        _write(scope_dir, bundles)
 
 
 def retiring_bundle_slugs(scope_dir: Path, exec_type: str) -> set[str]:
