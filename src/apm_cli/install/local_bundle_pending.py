@@ -229,8 +229,12 @@ def _sources_unreadable(state_root: Path) -> str | None:
     from ..utils.path_security import read_regular_file
 
     path = _sources_path(state_root)
-    if not os.path.lexists(path):
+    try:
+        os.lstat(path)  # a folder that cannot be searched is not an absent file
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as exc:
+        return exc.strerror or str(exc)
     try:
         read_regular_file(path)  # sealed-source-exempt: APM state
     except OSError as exc:

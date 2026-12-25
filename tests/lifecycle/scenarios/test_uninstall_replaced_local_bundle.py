@@ -2098,10 +2098,25 @@ _SOURCES_UNREADABLE_AT_FORGET_FAULT = (
 )
 
 
+# The folder holding the kept-source file cannot be searched: even its status fails.
+_SOURCES_FOLDER_UNREADABLE_FAULT = _SOURCES_UNREADABLE_FAULT + (
+    "_lstat = os.lstat\n"
+    "def lstat(path, *args, **kwargs):\n"
+    "    if _hit(path):\n"
+    "        raise PermissionError(errno.EACCES, 'Permission denied', str(path))\n"
+    "    return _lstat(path, *args, **kwargs)\n"
+    "os.lstat = lstat\n"
+)
+
+
 @pytest.mark.parametrize(
     "fault",
-    [_SOURCES_UNREADABLE_FAULT, _SOURCES_UNREADABLE_AT_FORGET_FAULT],
-    ids=["at-preflight", "at-forget"],
+    [
+        _SOURCES_UNREADABLE_FAULT,
+        _SOURCES_UNREADABLE_AT_FORGET_FAULT,
+        _SOURCES_FOLDER_UNREADABLE_FAULT,
+    ],
+    ids=["at-preflight", "at-forget", "folder"],
 )
 def test_a_keyless_replace_over_an_unreadable_source_record_never_lets_the_old_path_select_it(
     lifecycle_world, fault
@@ -2133,3 +2148,111 @@ def test_a_keyless_replace_over_an_unreadable_source_record_never_lets_the_old_p
     assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
     assert not _slot_files(world.project, _SLOT), removed_said
     assert not any(world.project.rglob("x.sh")), removed_said
+
+
+# A retirement fails, then the lockfile the command staged cannot be written.
+_RETIREMENT_THEN_COMMIT_FAULT = _SECOND_RETIREMENT_FAULT + _LOCK_COMMIT_FAULT
+
+
+def test_a_failed_retirement_then_a_failed_lockfile_commit_keeps_the_removed_bundles_source(
+    lifecycle_world,
+):
+    """Two keyless bundles uninstall by path; the first one's hooks go, the second one's
+    retirement fails, and then apm.lock.yaml cannot be written. Exit 1, no traceback:
+    the first one keeps its kept source, since its lockfile rows never left; once the lockfile can be written, the same command finishes both and
+    the lock matches disk (#7277)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    other = _twin(world, "o", name="nb-other")
+    _consumer(world, "keyless", a, other)
+    typed = (_typed(world, a), _typed(world, other))
+    for path in typed:
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    kept = _kept(world.project)
+    assert set(kept) == {_SLOT, "nb-other"}, kept
+
+    failed, said = _run(
+        world, "uninstall", *typed, preload=_RETIREMENT_THEN_COMMIT_FAULT, fault=True
+    )
+
+    assert failed.returncode == 1 and "Traceback" not in said, said
+    assert "Removed hooks from local bundle" not in said, said
+    assert not _slot_files(world.project, _SLOT), said
+    assert _kept(world.project) == kept, said
+    step = _printed_step(said)
+    assert step == f"apm uninstall {_SLOT} nb-other", said
+    done, done_said = _run(world, *shlex.split(step)[1:])
+    assert done.returncode == 0 and "Traceback" not in done_said, done_said
+    assert not _slot_files(world.project, _SLOT) and not _slot_files(world.project, "nb-other")
+    assert not (world.project / _SOURCES).exists(), done_said
+    _assert_lock_matches_disk(world)
+    again, again_said = _run(world, "install", "--frozen")
+    assert again.returncode == 0, again_said
+
+
+def test_a_failed_retirement_never_prints_a_retry_that_selects_the_removed_bundle_again(
+    lifecycle_world,
+):
+    """Two keyless bundles uninstall by path; nb-inst's hooks go, then nb-other's
+    retirement fails, and the folder ./nb-other holds another installed bundle, so the
+    name 'nb-other' does not select it. The same command would now refuse nb-inst's
+    path, so it is not the step: the printed one, run as printed, removes nb-other
+    alone and the lock matches disk (#7277 review)."""
+    world = lifecycle_world
+    a = _twin(world, "a")
+    other = _twin(world, "o", name="nb-other")
+    c = _twin(world, "c", name="nb-other")
+    _consumer(world, "keyless", a, other)
+    typed = (_typed(world, a), _typed(world, other))
+    for path in typed:
+        installed, said = _run(world, "install", path)
+        assert installed.returncode == 0, said
+    shutil.copytree(c, world.project / "nb-other")
+    installed, said = _run(world, "install", "./nb-other", "--as", "cc")
+    assert installed.returncode == 0, said
+    hooks_cc = _slot_files(world.project, "cc")
+
+    failed, said = _run(world, "uninstall", *typed, preload=_SECOND_RETIREMENT_FAULT, fault=True)
+
+    assert failed.returncode == 1 and "Traceback" not in said, said
+    assert not _slot_files(world.project, _SLOT), said
+    assert "the same command again" not in said, said
+    assert "rename or move ./nb-other, then run 'apm uninstall nb-other' again" in said, said
+    shutil.move(world.project / "nb-other", world.project / "moved")
+    done, done_said = _run(world, *shlex.split(_printed_step(said))[1:])
+    assert done.returncode == 0, done_said
+    assert "Removed hooks from local bundle 'nb-other'" in done_said, done_said
+    assert not _slot_files(world.project, "nb-other"), done_said
+    assert _slot_files(world.project, "cc") == hooks_cc, done_said
+    _assert_lock_matches_disk(world)
+
+
+def test_a_path_whose_content_now_names_another_slot_than_its_source_is_refused(
+    lifecycle_world,
+):
+    """A was installed as 'al' and B as nb-inst; A is then repacked in place with B's
+    exact content. Its content names nb-inst, its recorded source names 'al': the path
+    uninstall refuses, naming both, with nothing changed; the name step, run for 'al',
+    removes al alone (#7277 review)."""
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    _consumer(world, "keyed", a, b)
+    typed_a = _typed(world, a)
+    for args in (("install", typed_a, "--as", "al"), ("install", _typed(world, b))):
+        installed, said = _run(world, *args)
+        assert installed.returncode == 0, said
+    hooks_b = _slot_files(world.project, _SLOT)
+    assert _twin(world, "b", at="a") == a and _key(a) == _key(b)
+    before = _state(world)
+
+    refused, said = _run(world, "uninstall", typed_a)
+
+    assert refused.returncode == 1 and "Traceback" not in said, said
+    assert f"matches 2 installed local bundles (al, {_SLOT}); no changes were made" in said
+    assert _state(world) == before, said
+    done, done_said = _run(world, "uninstall", "al")
+    assert done.returncode == 0 and "Removed hooks from local bundle 'al'" in done_said
+    assert not _slot_files(world.project, "al"), done_said
+    assert _slot_files(world.project, _SLOT) == hooks_b, done_said
+    _assert_lock_matches_disk(world)
