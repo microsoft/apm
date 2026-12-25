@@ -362,6 +362,37 @@ def project_merged_hook_configs() -> frozenset[str]:
     )
 
 
+def _home_wipe(target, json_path: Path, project_root: Path, targets):
+    """:func:`wipe_owner`, which at user scope also keeps another APM_HOME's entries in
+    a hook file both homes may write (#7606)."""
+    shared = wipe_owner(target, json_path, project_root, targets)
+    if not target_user_scope(target) or not json_path.exists():
+        return shared
+    from apm_cli.integration.hook_unrecorded_retire import home_wipe_owner
+
+    return home_wipe_owner(shared, json_path, json_path.parent / _APM_HOOKS_SIDECAR)
+
+
+def _user_scope_own_marker(
+    hooks, markers: frozenset[str], user_scope: bool
+) -> frozenset[str] | None:
+    """The package's hook marker (*markers*), when this user-scope write leaves its
+    entries in the merged config (#7606): recorded in this installation's receipt row
+    by the write itself, so another APM_HOME's entries are never taken for this one's
+    (a bare-leaf alias an earlier release wrote is matched on read). Empty when none
+    stay; a project has one installation (``None``). Read in memory, before the
+    sidecar write takes the entries' ``_apm_source`` out."""
+    if not user_scope:
+        return None
+    held = {
+        entry.get("_apm_source")
+        for entries in (hooks.values() if isinstance(hooks, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+        if isinstance(entry, dict)
+    }
+    return frozenset(markers) if held & markers else frozenset()
+
+
 class HookIntegrator(BaseIntegrator):
     """Handles integration of APM package hooks into target locations.
 
@@ -1516,6 +1547,10 @@ class HookIntegrator(BaseIntegrator):
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
+        # This home's own entries in a user-scope file other APM_HOMEs may share (#7606),
+        # read before the sidecar write takes their markers out of the entries.
+        own = _user_scope_own_marker(json_config[container], frozenset({source_marker}), user_scope)
+
         # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
         sidecar_changed = config.schema_strict and edits.write_sidecar(
             json_config[container], sidecar_path, project_root, user_scope
@@ -1536,7 +1571,7 @@ class HookIntegrator(BaseIntegrator):
         # Atomic for Cursor's watcher; recorded even when unchanged (R135 adoption reads it).
         # A -g link is written through its path: the journal keys both (#5713).
         settled = settle_reserved_container(config.target_key, json_config, container, disk_config)
-        with provenance.recorded_install_write(json_path, project_root, user_scope):
+        with provenance.recorded_install_write(json_path, project_root, user_scope, own):
             rendered = user_config.render_user_json(json_config)
             changed = not settled and self.write_text_if_changed(
                 json_path, rendered, write_seam.atomic_write_text
@@ -1883,7 +1918,7 @@ class HookIntegrator(BaseIntegrator):
                     defaults=config.top_level_defaults,
                     root=hook_cleanup_root(t, project_root),
                     user_scope=target_user_scope(t),
-                    shared=wipe_owner(t, json_path, project_root, merge_source),
+                    shared=_home_wipe(t, json_path, project_root, merge_source),
                 )
         # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
         stats["errors"] += stats.get("kept_unverified", 0)

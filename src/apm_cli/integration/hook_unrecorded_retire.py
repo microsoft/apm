@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 _WITHHELD_MEMO = "hook_withheld_markers"
@@ -39,11 +40,15 @@ def note_withheld_markers(package_info, project_root: Path) -> None:
         return  # a package this pass cannot name stays closed, as before
 
 
-def retire_unrecorded(target, json_path: Path, sidecar_path: Path, own_markers, stats, root):
+def retire_unrecorded(
+    target, json_path: Path, sidecar_path: Path, own_markers, stats, root, left=None
+):
     """Remove this home's proven entries from an unreceipted dropped config; name the rest.
 
     Returns :data:`UNPROVEN` when the gate is open and no readable lockfile proves
-    which entries are this home's, so the caller names the file once.
+    which entries are this home's, so the caller names the file once. With *left* (a
+    set), a record that cannot attribute its entries judges the config on every run and
+    *left* gets the APM marker of every entry that stays (#7606).
     """
     from .hook_integrator import _MERGE_HOOK_TARGETS
 
@@ -51,7 +56,7 @@ def retire_unrecorded(target, json_path: Path, sidecar_path: Path, own_markers, 
     config = _MERGE_HOOK_TARGETS.get(name)
     if config is None or not json_path.exists():
         return None
-    opened, lock = _opened(name)
+    opened, lock = (True, None) if left is not None else _opened(name)
     if opened is None:
         return None  # no reason to touch the config this run
     if isinstance(lock, Exception) or (own_markers is None and lock is not None):
@@ -63,7 +68,9 @@ def retire_unrecorded(target, json_path: Path, sidecar_path: Path, own_markers, 
         stats["errors"] += 1
         stats.setdefault("failed_paths", []).append(json_path.as_posix())
         return None
-    _retire(target, config, json_path, sidecar_path, own_markers, opened, shared, stats, root)
+    _retire(
+        target, config, json_path, sidecar_path, own_markers, (opened, shared), stats, root, left
+    )
     return None
 
 
@@ -102,7 +109,8 @@ def _opens(marker: str, opened, known) -> bool:
     return owners <= opened if owners else marker in opened
 
 
-def _retire(target, config, json_path, sidecar_path, own_markers, opened, shared, stats, root):
+def _retire(target, config, json_path, sidecar_path, own_markers, gate, stats, root, left=None):
+    opened, shared = gate
     from apm_cli.utils.path_security import PathTraversalError
 
     from . import user_config_reader as user_config
@@ -128,6 +136,8 @@ def _retire(target, config, json_path, sidecar_path, own_markers, opened, shared
     if not isinstance(hooks, dict):
         return
     removals = _judge(target, json_path, hooks, sidecar, own_markers, opened, shared)
+    if left is not None:
+        left.update(_left_markers(hooks, sidecar, removals))
     if removals:
         _remove(path, json_path, sidecar_path, data, container, sidecar, removals, stats)
 
@@ -169,6 +179,24 @@ def _judge(target, json_path, hooks, sidecar, own_markers, opened, shared) -> di
             ):
                 _name(json_path, entry, event, marker, marked=inline)
     return removals
+
+
+def _left_markers(hooks, sidecar, removals) -> set[str]:
+    """The APM marker of every entry *removals* leaves in *hooks* (#7606)."""
+    from .hook_event_validation import reinject_apm_source_from_sidecar
+    from .hook_ownership import is_local_bundle_hook_source
+
+    judged = copy.deepcopy(hooks)
+    reinject_apm_source_from_sidecar(judged, sidecar)
+    return {
+        marker
+        for event, entries in judged.items()
+        for index, entry in enumerate(entries if isinstance(entries, list) else ())
+        if (event, index) not in removals
+        and isinstance(entry, dict)
+        and isinstance(marker := entry.get("_apm_source"), str)
+        and not is_local_bundle_hook_source(marker)
+    }
 
 
 def _remove(path, json_path, sidecar_path, data, container, sidecar, removals, stats) -> None:
@@ -249,3 +277,92 @@ def _name(json_path: Path, entry: dict, event, marker: str, *, marked: bool) -> 
     if printed is not None:
         printed[line] = True
     _rich_warning(line, symbol="warning")
+
+
+@dataclass(frozen=True)
+class HomeHookOwnership:
+    """Which hook markers in a user-scope hook config this APM_HOME owns (#7606).
+
+    The one ownership rule for a hook file other APM_HOMEs may share: this home owns a
+    marker only when its own config-file receipt records writing it (*recorded*). It may
+    remove that marker's entries only when its lockfile also records the package
+    (*lock*); without a receipt that attributes its entries (none, or one an earlier APM
+    began), nothing is proven, so only entries the hook owner proves are removed
+    (:func:`retire_unrecorded`) and every unrecorded marker is named, on every run.
+    """
+
+    recorded: frozenset[str] | None
+    lock: frozenset[str] | None
+    written: bool = True
+    drop_passed: bool = False
+
+    @property
+    def attributed(self) -> bool:
+        return self.recorded is not None and self.lock is not None
+
+    def removable(self) -> frozenset[str]:
+        """The markers whose entries this home may remove, with the bare-leaf alias an
+        earlier release wrote for each."""
+        if self.recorded is None or self.lock is None:
+            return frozenset()
+        return _with_leaves(self.recorded & self.lock)
+
+    def may_wipe(self, marker: object) -> bool:
+        """Whether a dependency wipe (uninstall, prune, sync) may remove *marker*'s
+        entries: never in a file this home has no record of writing; on an attributed
+        record only the markers it records; an earlier APM's record keeps main's rule."""
+        if not self.written:
+            return False
+        return self.recorded is None or marker in _with_leaves(self.recorded)
+
+    def named(self, kept) -> list[str]:
+        """The kept markers this home names: its own when attributed, else every one."""
+        kept = {m for m in kept if isinstance(m, str)}
+        if self.recorded is None:
+            return sorted(kept - (self.lock or frozenset()))
+        return sorted(kept & _with_leaves(self.recorded))
+
+
+def _with_leaves(markers: frozenset[str]) -> frozenset[str]:
+    """*markers* and the bare last segment an earlier release wrote for each."""
+    return frozenset(markers) | {m.rsplit("/", 1)[1] for m in markers if "/" in m}
+
+
+def home_hook_ownership(json_path: Path, lock_markers=None, sidecar_path=None) -> HomeHookOwnership:
+    """This home's :class:`HomeHookOwnership` of *json_path*: one receipt read (two
+    when only its *sidecar_path* is recorded)."""
+    from .config_file_provenance import config_file_origin, hook_record
+
+    written, recorded, drop_passed = hook_record(json_path)
+    if not written and sidecar_path is not None:
+        written = config_file_origin(sidecar_path) is not None
+    return HomeHookOwnership(recorded, lock_markers, written, drop_passed)
+
+
+def home_wipe_markers(json_path: Path, sidecar_path: Path, markers) -> frozenset[str]:
+    """The *markers* a removal (uninstall, prune) may retire from a user-scope hook
+    file other APM_HOMEs may share (:meth:`HomeHookOwnership.may_wipe`)."""
+    ownership = home_hook_ownership(json_path, None, sidecar_path)
+    return frozenset(m for m in markers if ownership.may_wipe(m))
+
+
+def home_wipe_owner(shared, json_path: Path, sidecar_path: Path):
+    """*shared* that also keeps every entry this home may not wipe from a user-scope
+    hook file of one of its own targets that other APM_HOMEs may share. An attributed
+    record wipes only its markers; without one (an earlier APM's record, or one a link
+    swapped in for the profile hides, since a record never follows a link) the wipe
+    keeps main's rule: this home targets the harness and wrote there."""
+    from dataclasses import replace
+
+    ownership = home_hook_ownership(json_path, None, sidecar_path)
+    if ownership.recorded is None:
+        return shared
+    other_keep = shared.root_keep
+
+    def keep(entry: object) -> bool:
+        if other_keep is not None and other_keep(entry):
+            return True
+        marker = entry.get("_apm_source") if isinstance(entry, dict) else None
+        return not ownership.may_wipe(marker)
+
+    return replace(shared, root_keep=keep)

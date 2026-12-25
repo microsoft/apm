@@ -1,0 +1,34 @@
+{
+  "issue": 7946,
+  "pr": 7940,
+  "fixed_in": "Unreleased",
+  "summary": "Two APM_HOMEs on one HOME. Home A targets Claude only and never wrote ~/.codex; home B deploys package P there. A installs P for Claude, then uninstalls it: A's uninstall deleted B's Codex entry for P, because the dropped-target retirement (R149) proved the entry by content alone. At user scope, the dropped-target retirement of uninstall and prune removes only what this home's own config-file receipt lets it wipe (hook_unrecorded_retire.HomeHookOwnership.may_wipe): nothing in a hook file it has no record of writing, only recorded markers (and their bare-leaf aliases) on an attributed record, main's rule on an earlier APM's record. The wipe of this home's own targets keeps main's rule without a record (a record never follows a link swapped in for the profile) and wipes only recorded markers on an attributed one. Every release in the upgrade lane (0.42.0, 1.0.0, 1.0.1, from their pinned wheels) records each merged hook file it writes, created or preexisting, so an upgraded uninstall still removes the home's own entries: test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[target-version], 15 cells.",
+  "failure_modes": [
+    "ownership",
+    "cleanup"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_uninstalling_a_package_another_home_also_installs_leaves_that_homes_entries",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_home_never_retires_an_entry_its_lockfile_records_but_it_never_wrote",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[claude-0.42.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[claude-1.0.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[claude-1.0.1]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[codex-0.42.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[codex-1.0.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[codex-1.0.1]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[cursor-0.42.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[cursor-1.0.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[cursor-1.0.1]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[gemini-0.42.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[gemini-1.0.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[gemini-1.0.1]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[claude-preexisting-0.42.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[claude-preexisting-1.0.0]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry[claude-preexisting-1.0.1]"
+  ],
+  "why_missed": "#7497's cells covered the dropped-target pass of install only; no cell ran uninstall in one home while another home's entry for the same package sat in a harness folder the uninstalling home never wrote.",
+  "negative_control": "On main cb4c64bc src: test_uninstalling_a_package_another_home_also_installs_leaves_that_homes_entries fails ('echo b-guard' gone from ~/.codex/hooks.json after A's uninstall). Mutation: HomeHookOwnership.may_wipe ignores whether this home recorded writing the file -> the same cell fails. Controls: test_an_upgraded_uninstall_still_removes_the_homes_own_hook_entry over claude, codex, cursor, gemini and claude-preexisting for the 0.42.0, 1.0.0 and 1.0.1 producers (each asserts its receipt row first) pass on main and here."
+}

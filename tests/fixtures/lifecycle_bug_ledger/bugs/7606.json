@@ -1,0 +1,32 @@
+{
+  "issue": 7606,
+  "pr": 7940,
+  "fixed_in": "Unreleased",
+  "summary": "Two APM_HOMEs on one HOME share one harness hooks file (~/.codex/hooks.json). A home whose lockfile stopped recording one of its own packages named, when it dropped that harness, every entry its lockfile lacked, the other home's too; once it had retired its recorded entries it forgot its config receipt, so its remaining stale entry was never named again. Each home now records in its own machine-local config-file receipt row the hook markers its install wrote into that file (hook_markers; no apm.yml or apm.lock.yaml field), recorded in the receipt load the write already does, string markers only. One ownership rule (hook_unrecorded_retire.HomeHookOwnership) decides every user-scope clean: a home removes a marker's entries only when its own row records the marker and its lockfile records the package, and names only its own unrecorded markers, on every run; after a clean pass the row keeps only the markers still in the file, and is forgotten once none is. A row an earlier APM wrote or began without markers is unattributed: its first dropped-target pass keeps main's rule (marked in the row, since the user-scope lock keeps manifest_targets after a narrowing), later passes remove only proven entries, every run names every unrecorded marker, and the row is kept while any APM entry stays. A failed save of that mark is named, and the next pass is a first pass again (main's lockfile rule, never wider). A bare-leaf marker an earlier release wrote counts as the recorded package's. A converged install no longer rewrites an equal hook sidecar (main rewrote it on every install). Residual: an upgraded home may name the other home's entries until its record is rebuilt; it never removes them. Deviations QL accepted: a legacy record's first drop pass keeps main's lockfile rule; the dropped-target retirement of an uninstall or prune skips a hook file this home has no record of writing (every release in the upgrade lane, 0.42.0, 1.0.0 and 1.0.1, records each merged hook file it writes); a wipe of this home's own targets without a record keeps main's rule, since a record never follows a link swapped in for the profile. A package installed in both homes counts as each home's own; markers stay package keys, never content hashes. Cost: no extra read per merged-config write; the drop pass reads the row once and saves only when markers shrink or its first pass is marked.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_home_names_only_its_own_stale_entries_in_a_shared_hooks_file",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_receipt_without_hook_markers_names_every_unrecorded_entry_as_before",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_home_without_its_lockfile_retires_no_hooks_and_says_so",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_home_never_retires_an_entry_its_lockfile_records_but_it_never_wrote",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_marker_whose_last_entry_is_gone_is_never_this_homes_again",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_receipt_with_non_string_hook_markers_never_fails_an_install",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_legacy_record_never_retires_an_entry_its_lockfile_later_records",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_a_home_upgraded_from_1_0_1_names_its_stale_hook_entry_on_every_run[first-run-narrows]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_a_home_upgraded_from_1_0_1_names_its_stale_hook_entry_on_every_run[installed-once]",
+    "tests/lifecycle/upgrade/test_shared_hooks_receipt_upgrade.py::test_a_home_upgraded_from_1_0_1_names_its_stale_hook_entry_on_every_run[stale-before-upgrade]",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_legacy_records_first_drop_pass_removes_its_own_entries_once_by_mains_rule",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_legacy_record_whose_drop_pass_mark_is_not_saved_repeats_its_first_pass",
+    "tests/integration/test_apm_home_shared_harness_hooks_lifecycle.py::test_a_converged_install_leaves_the_hook_sidecar_untouched_and_a_change_still_writes_it"
+  ],
+  "why_missed": "#7497's cells gave each home one package, so a home never held a stale entry of its own beside a retired one; its Kept-line cell asserted the other home's entry was named (the known limit #7497 recorded), and no cell repeated the install after a home retired its recorded entries.",
+  "negative_control": "On main cb4c64bc src (tests at the fix) 12 cells fail: two-home naming, persistence, the lockfile cell, removal authority, the pruned marker, non-string markers, the #7946 uninstall, the failed drop-pass mark, the converged sidecar and all three upgrade naming cells. On the PR's earlier head 66767c89 src, 10 fail. Mutations, each red: removal by the whole lockfile; naming every kept marker though attributed; markers never pruned; non-string markers kept; a partial row read as attributed; a legacy row never marked partial; a legacy record forgotten while APM entries stay (silent on run 3); a legacy record naming nothing; a wipe in a file this home has no record of (#7946 cell); the write recording no marker; an equal sidecar rewritten (persistence and sidecar cells, capture_stamps); a legacy record keeping the lockfile rule on every pass (two legacy cells); a failed drop-pass mark kept silent. Controls green on main and here: the fallback cell, the legacy later-pass cell, the legacy first-pass cell, the upgrade uninstall cells. Neighbours found two regressions now fixed and covered: test_user_scope_hook_twin_notice_lifecycle (bare-leaf markers) and test_claude_config_dir_hook_containment_lifecycle::test_uninstall_never_deletes_through_a_profile_swapped_for_a_symlink (a record behind a link)."
+}

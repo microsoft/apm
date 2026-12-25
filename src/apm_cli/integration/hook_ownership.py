@@ -1342,9 +1342,23 @@ def write_hook_sidecar(
         if project_root is not None
         else provenance.recorded_config_write(path)
     )
+    rendered = json.dumps(data, indent=2) + "\n"
     _forget_sidecar(path)
+    if _holds(path, rendered):
+        return  # a converged install writes no byte and touches no file (I2, #7606)
     with record:
-        write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+        write_seam.atomic_write_text(path, rendered)
+
+
+def _holds(path: Path, rendered: str) -> bool:
+    """Whether the regular file at *path* already holds exactly *rendered*."""
+    from apm_cli.integration.hook_merge_keeps import _sidecar_bytes
+
+    try:
+        held = None if path.is_symlink() else _sidecar_bytes(path)
+    except OSError:
+        return False
+    return held == rendered.encode("utf-8")
 
 
 def remove_hook_sidecar(path: Path) -> None:

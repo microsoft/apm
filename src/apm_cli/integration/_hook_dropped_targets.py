@@ -117,6 +117,18 @@ def reconcile_dropped_targets(
             _keep_shape(stats, json_path)
             continue
 
+        ownership = None
+        if guarded and json_path.exists():
+            from .hook_unrecorded_retire import home_hook_ownership
+
+            ownership = home_hook_ownership(json_path, own_markers)
+            # A record that cannot attribute its entries keeps main's rule on its first
+            # dropped-target pass; every later pass removes only proven entries.
+            if not ownership.attributed and ownership.drop_passed:
+                _retire_unattributed(
+                    scoped, json_path, sidecar_path, own_markers, stats, project_root
+                )
+                continue
         if not json_path.exists():
             if sidecar_path.exists():
                 old = _bytes_or_none(sidecar_path)
@@ -140,16 +152,23 @@ def reconcile_dropped_targets(
                 user_scope=target_user_scope(scoped),
                 shared=_only_own_entries(
                     other_scope_owner(scoped, json_path, user_scope=target_user_scope(scoped)),
-                    own_markers,
+                    own_markers
+                    if ownership is None or not ownership.attributed
+                    else ownership.removable(),
                     unrecorded,
                 ),
             )
-            if unrecorded:
-                _note_unrecorded(json_path, sorted(unrecorded), project_root, user_scope)
-                if stats["errors"] == errors_before and _retired_all_own(
-                    before[sidecar_path], own_markers
-                ):
-                    _forget_written(json_path, sidecar_path)
+            if ownership is not None:
+                _settle(
+                    json_path,
+                    sidecar_path,
+                    ownership,
+                    unrecorded,
+                    before,
+                    stats,
+                    errors_before,
+                    project_root,
+                )
         except PathTraversalError as exc:
             if not retired_hook_target(name):
                 raise
@@ -228,31 +247,6 @@ def _note_unproven(path: Path, project_root: Path, user_scope: bool) -> None:
     )
 
 
-def _retired_all_own(sidecar_bytes: bytes | None, own_markers: frozenset[str] | None) -> bool:
-    """Whether this pass retired every entry of this home's in the config (#7497).
-
-    True only when the sidecar held one this home's lockfile records (all of which a
-    clean pass retires) and no local-bundle record, which this pass never retires.
-    """
-    from .hook_ownership import is_local_bundle_hook_source
-
-    if not own_markers or sidecar_bytes is None:
-        return False
-    try:
-        sidecar = json.loads(sidecar_bytes)
-    except ValueError:
-        return False
-    markers = {
-        entry.get("_apm_source")
-        for entries in (sidecar.values() if isinstance(sidecar, dict) else ())
-        for entry in (entries if isinstance(entries, list) else ())
-        if isinstance(entry, dict)
-    }
-    if any(is_local_bundle_hook_source(marker) for marker in markers if marker):
-        return False
-    return bool(markers & own_markers)
-
-
 def _forget_written(json_path: Path, sidecar_path: Path) -> None:
     """This home holds nothing in the config any more: forget having written it, so the
     next install leaves the other home's entries there without naming them again."""
@@ -260,6 +254,70 @@ def _forget_written(json_path: Path, sidecar_path: Path) -> None:
 
     for path in (json_path, sidecar_path):
         forget_config_file(path)
+
+
+def _settle(json_path, sidecar_path, ownership, kept, before, stats, errors_before, project_root):
+    """Name the kept entries :class:`HomeHookOwnership` names; then, after a clean pass,
+    keep only the recorded markers still in the file, or forget the record once
+    nothing it names is left (#7606)."""
+    named = ownership.named(kept)
+    if named:
+        _note_unrecorded(json_path, named, project_root, True)
+    if stats["errors"] != errors_before:
+        return
+    if not named and not _holds_bundle_records(before[sidecar_path]):
+        _forget_written(json_path, sidecar_path)
+    elif ownership.attributed:
+        from .config_file_provenance import prune_hook_markers
+
+        prune_hook_markers(json_path, named)
+    else:
+        from .config_file_provenance import note_hook_drop_pass
+        from .hook_config_io import shown_config_path
+
+        try:
+            note_hook_drop_pass(json_path)
+        except OSError as exc:
+            shown = shown_config_path(json_path, project_root, user_scope=True)
+            _rich_warning(
+                f"Could not record this cleanup of {shown} ({exc.strerror or exc}); the next "
+                "install repeats it by this installation's apm.lock.yaml, as on this run."
+            )
+
+
+def _retire_unattributed(target, json_path, sidecar_path, own_markers, stats, project_root) -> None:
+    """A record that cannot attribute its entries (an earlier APM began it): remove only
+    the entries the hook owner proves are this home's, name every unrecorded marker on
+    every run, and keep the record while any APM entry stays (#7606)."""
+    from .hook_unrecorded_retire import retire_unrecorded
+
+    errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
+    left: set[str] = set()
+    retire_unrecorded(target, json_path, sidecar_path, own_markers, stats, project_root, left)
+    unrecorded = sorted(left - own_markers)
+    if unrecorded:
+        _note_unrecorded(json_path, unrecorded, project_root, True)
+    _name_kept_unreadable(stats, errors_before, refused_before, json_path)
+    if stats["errors"] == errors_before and not left and json_path.exists():
+        _forget_written(json_path, sidecar_path)
+    _keep_shape(stats, json_path)
+
+
+def _holds_bundle_records(sidecar_bytes: bytes | None) -> bool:
+    """Whether the sidecar held a local-bundle record, which no drop pass retires."""
+    from .hook_ownership import is_local_bundle_hook_source
+
+    try:
+        sidecar = json.loads(sidecar_bytes) if sidecar_bytes is not None else {}
+    except ValueError:
+        return True
+    return any(
+        isinstance(entry, dict)
+        and isinstance(entry.get("_apm_source"), str)
+        and is_local_bundle_hook_source(entry["_apm_source"])
+        for entries in (sidecar.values() if isinstance(sidecar, dict) else ())
+        for entry in (entries if isinstance(entries, list) else ())
+    )
 
 
 def _note_unrecorded(path: Path, markers: list[str], project_root: Path, user_scope: bool) -> None:
@@ -385,7 +443,9 @@ def retire_removed_on_dropped_targets(
         markers = removed_markers(get_apm_home() if user_scope else project_root, survivors)
     markers = frozenset(markers)
     for target in dropped_hook_targets(project_root, resolved_targets, markers, user_scope):
-        _retire_proven(result, project_root, target, markers)
+        config = _hi._MERGE_HOOK_TARGETS[target.name]
+        json_path = project_root / target.root_dir / config.config_filename
+        _retire_proven(result, project_root, target, _home_markers(json_path, markers, user_scope))
     if user_scope:
         result.setdefault("kept_notices", []).extend(
             _linked_config_keeps(project_root, resolved_targets, markers)
@@ -418,10 +478,22 @@ def dropped_hook_targets(
         for name, config in _hi._MERGE_HOOK_TARGETS.items()
         if name not in resolved and name in KNOWN_TARGETS
         if (target := scoped_profile_or_none(KNOWN_TARGETS[name], user_scope=user_scope))
+        if (json_path := project_root / target.root_dir / config.config_filename)
         if _holds_markers(
-            project_root / target.root_dir / config.config_filename, config, markers, recorded
+            json_path, config, _home_markers(json_path, markers, user_scope), recorded
         )
     ]
+
+
+def _home_markers(json_path: Path, markers: frozenset[str], user_scope: bool) -> frozenset[str]:
+    """The removed *markers* this installation may retire from *json_path*: at user
+    scope, another APM_HOME may share the file, so only those its own receipt lets it
+    wipe (#7606); a project has one installation."""
+    if not user_scope or not markers:
+        return markers
+    from .hook_unrecorded_retire import home_wipe_markers
+
+    return home_wipe_markers(json_path, json_path.parent / _hi._APM_HOOKS_SIDECAR, markers)
 
 
 def held_dropped_target_scripts(
