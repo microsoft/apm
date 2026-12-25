@@ -44,7 +44,7 @@ def owes_elapsed_line(summary_rendered: bool, logger: Any) -> bool:
 
     if summary_rendered or logger is None:
         return False
-    return not isinstance(sys.exc_info()[1], (NoEnabledTargetRequested, LocalBundleFlagRefusal))
+    return not isinstance(sys.exc_info()[1], (NoEnabledTargetRequested,))
 
 
 def restore_apm_verbose(previous: str | None) -> None:
