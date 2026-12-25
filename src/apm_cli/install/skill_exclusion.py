@@ -54,12 +54,12 @@ def _package_skill_sources(package_info: Any, package_path: Any) -> dict[str, An
     """
     from pathlib import Path
 
-    from apm_cli.integration.skill_discovery import discover_skills, walks_bundle
+    from apm_cli.integration.skill_discovery import resolved_skill_paths, walks_bundle
     from apm_cli.integration.skill_integrator import SkillIntegrator
 
     if walks_bundle(package_info):
-        root = Path(package_path)
-        return {skill.folder_name: root / skill.subpath for skill in discover_skills(root).skills}
+        # The set a plain install deploys, not the raw public-skills tuple.
+        return resolved_skill_paths(Path(package_path), None)
     return SkillIntegrator.skill_source_paths(package_path, package_info.package_type, package_info)
 
 

@@ -64,3 +64,21 @@ def test_an_exclusion_stays_unverified_while_a_declaring_manifest_is_unreadable(
     result = _check_skill_subset_consistency(manifest, lock, tmp_path)
     assert result.passed is False
     assert any("unverified" in line for line in (result.details or [result.message]))
+
+
+def test_a_walked_bundle_resolves_an_exclusion_against_the_set_it_installs(
+    tmp_path: Path,
+) -> None:
+    """The default set keeps an internal skills/<name>/ folder, so exclusion sees it too (PR #7045)."""
+    from apm_cli.models.validation import PackageType
+
+    for name, internal in (("fmt", False), ("lint", True)):
+        folder = tmp_path / "skills" / name
+        folder.mkdir(parents=True)
+        meta = "metadata:\n  internal: true\n" if internal else ""
+        (folder / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: d\n{meta}---\nx\n", "ascii"
+        )
+    info = SimpleNamespace(install_path=tmp_path, package_type=PackageType.SKILL_BUNDLE)
+    assert kept_skills("acme/p", [], info) == ["fmt", "lint"]
+    assert kept_skills("acme/p", ["lint"], info) == ["fmt"]
