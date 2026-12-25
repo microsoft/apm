@@ -692,8 +692,24 @@ class UnifiedLinkResolver:
         Returns:
             Resolved file path or None
         """
-        # Get filename from link
-        filename = Path(link_path).name
+        path = Path(link_path)
+        filename = path.name
+
+        # Only install supplies the authoring package root. Reference discovery
+        # keeps the registry-first lookup below.
+        if self.package_root is not None and link_path != filename and not path.anchor:
+            package_root = _resolved_or_none(self.package_root)
+            candidate = source_file.parent / path
+            if package_root is not None and Path(os.path.abspath(candidate)).is_relative_to(
+                Path(os.path.abspath(self.package_root))
+            ):
+                resolved = _resolved_or_none(candidate)
+                if resolved is not None and resolved.is_relative_to(package_root):
+                    try:
+                        if resolved.is_file():
+                            return resolved
+                    except OSError:
+                        pass  # Keep the original fallback when the probe cannot stat the file.
 
         # Try context registry first
         if filename in self.context_registry:
