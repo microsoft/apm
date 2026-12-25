@@ -1,5 +1,6 @@
 {
   "issue": 7688,
+  "pr": 7947,
   "fixed_in": "Unreleased",
   "summary": "With a default registry and an enterprise GitHub host, a versioned wildcard skill reset could add a second spelling of a declared package and report success without deploying all skills. A conflicting spelling is now refused before writing the manifest.",
   "failure_modes": ["outcome"],
