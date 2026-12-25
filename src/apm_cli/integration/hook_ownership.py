@@ -9,8 +9,9 @@ import os
 from collections import Counter
 from collections.abc import Callable
 from enum import Enum
+from functools import partial
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
@@ -37,6 +38,8 @@ from apm_cli.integration.hook_event_validation import canonical_hook_order as ca
 from apm_cli.integration.hook_event_validation import (
     require_hook_event_lists as require_hook_event_lists,
 )
+from apm_cli.integration.hook_script_operands import EarlierHomeSpelling
+from apm_cli.integration.user_config_reader import reject_duplicate_keys, reject_non_json_constant
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     PathTraversalError,
@@ -254,6 +257,28 @@ def refused_hook_config_links(project_root: Path, targets: Any) -> list[str]:
         if linked and scope_owns_hook_config(target, json_path):
             named.append(_shown_link(project_root, root, json_path))
     return named
+
+
+def merged_hook_sources(project_root: Path, targets: Any):
+    """Yield the owners of merged entries cleanup can remove in this scope."""
+    from apm_cli.integration.hook_config_ownership import _marked_entries
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from apm_cli.integration.hook_shared_scope import wipe_owner
+
+    for target, path, sidecar, root in _merged_hook_configs(project_root, targets):
+        user_scope = target_user_scope(target)
+        try:
+            data, records = read_cleanup_hook_configs(path, sidecar, root, user_scope=user_scope)
+        except (OSError, ValueError):
+            continue
+        hooks = data.get(_MERGE_HOOK_TARGETS[target.name].event_container_key)
+        if not isinstance(hooks, dict):
+            continue
+        reinject_apm_source_from_sidecar(hooks, records)
+        shared = wipe_owner(target, path, project_root, targets)
+        for event, entry in _marked_entries(hooks):
+            if _owned_entry(entry) and not shared.keeps(entry, event):
+                yield entry["_apm_source"]
 
 
 def lock_hook_markers(lockfile: Any, keys: Any) -> set[str]:
@@ -607,19 +632,6 @@ def extract_apm_source_sidecar(hooks: dict) -> dict[str, list[dict[str, Any]]]:
     return sidecar
 
 
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
-
-
-def _reject_non_json_constant(constant: str) -> NoReturn:
-    raise ValueError(f"invalid JSON constant: {constant}")
-
-
 def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     """Compare all ownership content without depending on JSON object-key order.
 
@@ -630,8 +642,8 @@ def canonicalize_hook_sidecar(sidecar_bytes: bytes) -> bytes:
     # accept UTF-16/32 files that the next install cannot read.
     sidecar = json.loads(
         sidecar_bytes.decode("utf-8"),
-        object_pairs_hook=_reject_duplicate_keys,
-        parse_constant=_reject_non_json_constant,
+        object_pairs_hook=reject_duplicate_keys,
+        parse_constant=reject_non_json_constant,
     )
     if not isinstance(sidecar, dict):
         raise ValueError("ownership sidecar must be a JSON object")
@@ -674,8 +686,8 @@ def project_apm_owned_hook_entries(
     Local-bundle entries are excluded, as replay cannot rebuild them.
     """
 
-    config = user_config.parse_strict_json(config_bytes, object_pairs_hook=_reject_duplicate_keys)
-    sidecar = json.loads(sidecar_bytes, object_pairs_hook=_reject_duplicate_keys)
+    config = user_config.parse_strict_json(config_bytes, object_pairs_hook=reject_duplicate_keys)
+    sidecar = json.loads(sidecar_bytes, object_pairs_hook=reject_duplicate_keys)
     if not isinstance(config, dict) or not isinstance(sidecar, dict):
         raise ValueError("merged hook config and ownership sidecar must be JSON objects")
 
@@ -915,7 +927,7 @@ def _strict_object(project_root: Path, path: Path) -> dict[str, Any]:
     with open_regular_file(path) as handle:
         raw = handle.read()
     data = user_config.parse_strict_json(
-        raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_non_json_constant
+        raw, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_non_json_constant
     )
     if not isinstance(data, dict):
         raise ValueError(f"not a JSON object: {path.name}")
@@ -1164,34 +1176,31 @@ def _leaf_render(target: Any, config: Any, json_path: Path, leaf: str, markers: 
     deploy_root = json_path.parent
     for _ in Path(target.root_dir).parts:
         deploy_root = deploy_root.parent
+    home = HookIntegrator._home_reference_for_hook_rewrite(target, True)
+    render = partial(
+        _rendered_keys, HookIntegrator(), SimpleNamespace(install_path=install_path), leaf,
+        target, config, deploy_root, True, target.name != "gemini",
+    )  # fmt: skip  # an untranslated Gemini matcher is not today's render
+    # APM's own path under home, removed (0.12.0, 0.13.0) or after the absolute home (0.24.1).
+    at_home = deploy_root.resolve() == Path.home().resolve()
+    absolute = {str(deploy_root), str(deploy_root.resolve())} if at_home else set()
+    if target.name not in ("claude", "codex", "gemini"):
+        absolute = set()
+    homes = absolute | ({home.reference} if home and home.reference else set())
+    owns = {json.dumps(f"{h}/{target.root_dir}/hooks/{leaf}/")[1:-1] for h in homes}
     try:
-        exact = _rendered_keys(
-            HookIntegrator(), SimpleNamespace(install_path=install_path), leaf,
-            target, config, deploy_root, True, target.name != "gemini",
-        )  # fmt: skip  # an untranslated Gemini matcher is not today's render
+        exact = render()
+        # Earlier APMs' own bytes, re-rendered from source: an author literal is unchanged.
+        # Always rendered: a plain root can still hold a script name #7711 now escapes.
+        prior = render(home_reference=EarlierHomeSpelling(home)) if home else exact
+        homed = {event: set(keys) for event, keys in prior.items()}
+        if absolute and any(o in k for f in prior.values() for k in f for o in owns):
+            for new in ["", *absolute]:  # only when a home form can differ: renders cost I/O
+                for event, keys in render(home_reference=EarlierHomeSpelling(home, new)).items():
+                    homed.setdefault(event, set()).update(keys)
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return package, None, None
-    own = f"{target.root_dir}/hooks/{leaf}/"
-    home = HookIntegrator._home_reference_for_hook_rewrite(target, True)
-    # Only the prefix the render itself writes before APM's own path under home,
-    # removed (0.12.0, 0.13.0) or as the absolute home folder (0.24.1).
-    absolute = {str(deploy_root), str(deploy_root.resolve())}
-    if deploy_root.resolve() != Path.home().resolve():
-        absolute = set()
-    homes = sorted(absolute | ({home.reference} if home else set()), key=len, reverse=True)
-    homed = {
-        event: {_home_form(key, homes, own, new) for key in keys for new in ["", *absolute]}
-        for event, keys in exact.items()
-        if target.name in ("claude", "codex", "gemini")
-    }
     return package, _keys_by(exact), _keys_by(homed)
-
-
-def _home_form(key: str, homes: list[str], own: str, new: str) -> str:
-    for home in homes:
-        found, put = json.dumps(f"{home}/{own}"), json.dumps(f"{new}/{own}" if new else own)
-        key = key.replace(found[1:-1], put[1:-1])
-    return key
 
 
 def _keys_by(keys: dict[str, set[str]]) -> dict[str, set[str]]:

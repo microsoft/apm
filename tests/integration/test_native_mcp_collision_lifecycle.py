@@ -323,7 +323,9 @@ def test_direct_collision_repeat_force_frozen_and_prune(
         repeated = scenario.install(*flags)
         assert (repeated.returncode == 0) is identical, repeated.stdout + repeated.stderr
         if "--frozen" in flags and not identical:
-            assert "ownership is not recorded" in " ".join(repeated.stdout.split())
+            # Error lines go to stderr (#6986).
+            assert "ownership is not recorded" in " ".join(repeated.stderr.split())
+            assert "ownership is not recorded" not in " ".join(repeated.stdout.split())
         assert scenario.path(foreign_target).read_bytes() == before
         assert scenario.path(other).read_bytes() == other_bytes
         assert scenario.servers(other)["notes"]["url"] == requested

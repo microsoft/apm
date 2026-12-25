@@ -21,8 +21,9 @@ import contextlib
 import functools
 import hashlib
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from apm_cli.integration.targets import KNOWN_TARGETS
@@ -59,6 +60,47 @@ Claude. Observed on Copilot CLI 1.0.112; pinned by an integration test.
 """
 
 AGENT_PLUGIN_TYPE = "agent_plugin"
+
+NativeRoutes = Mapping[str, frozenset[str]]
+"""Dependency keys a run routes natively, admitted or parked, to the harnesses its
+servers stay out of (:func:`withheld_service_harnesses`, #7465)."""
+
+
+def native_routes(*parts: Mapping[str, Collection[str]] | None) -> NativeRoutes:
+    """One read-only :data:`NativeRoutes`, uniting each key's harnesses across *parts*."""
+    merged: dict[str, frozenset[str]] = {}
+    for part in parts:
+        for key, harnesses in (part or {}).items():
+            merged[key] = merged.get(key, frozenset()) | frozenset(harnesses)
+    return MappingProxyType(merged)
+
+
+def planned_native_routes(write_plan: Any, targets: Any) -> dict[str, frozenset[str]]:
+    """Each package a write plan deploys as a native plugin, with the harnesses its MCP and
+    LSP servers stay out of (#7465): the plan's own :func:`withheld_service_harnesses`
+    verdict, else that rule over its routed harnesses and *targets*. No second copy."""
+    return {
+        package_info.dependency_ref.get_unique_key(): (
+            plan.claude_native.service_withheld
+            or withheld_service_harnesses(plan.claude_native.harnesses, targets)
+        )
+        for package_info, plan, _managed in write_plan
+        if getattr(plan, "claude_native", None) is not None
+        and getattr(package_info, "dependency_ref", None) is not None
+    }
+
+
+def withheld_service_harnesses(routed: Collection[str], targets: Any) -> frozenset[str]:
+    """The harnesses a natively routed plugin's MCP and LSP servers stay out of (#7465).
+
+    Those that load it natively (*routed*), and those its effective *targets* leave
+    out, where it deploys nothing loose: its servers reach exactly the harnesses that
+    get its skills and hooks loose. Install and update both judge it here.
+    """
+    names = {getattr(target, "name", target) for target in targets or ()}
+    return frozenset(routed) | (frozenset({CLAUDE, COPILOT}) - names)
+
+
 _PROJECT_PREFIX = "apm-p-"
 _USER_PREFIX = "apm-u-"
 
@@ -100,14 +142,28 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
 
     cost: none with a record; otherwise one plugin-manifest probe per locked row.
     """
-    from apm_cli.claude_plugins.admission import loads_whole, native_claude_harnesses
+    from apm_cli.claude_plugins.admission import loads_whole
+
+    harnesses, effective = _routed_harnesses(dep, package_info, targets, key)
+    return bool(harnesses) and loads_whole([t.name for t in effective], harnesses)
+
+
+def _routed_harnesses(
+    dep: Any, package_info: Any, targets: Any, key: str, ref: Any = None
+) -> tuple[Any, Any]:
+    """The harnesses install routes *dep* to natively, and its effective targets.
+
+    *ref* is the declared dependency whose selection install judges; the locked
+    row's own reference stands in when none is given.
+    """
+    from apm_cli.claude_plugins.admission import native_claude_harnesses
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.target_filter import resolve_effective_package_targets
 
-    selection = effective_dependency_selection(dep.to_dependency_ref())
+    selection = effective_dependency_selection(ref if ref is not None else dep.to_dependency_ref())
     effective = resolve_effective_package_targets(
         list(targets or ()),
-        effective_dependency_selection(dep.to_dependency_ref()).target_subset,
+        selection.target_subset,
         package_info,
         None,
         key,
@@ -116,7 +172,7 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     if record is not None:
         harnesses = record_harnesses(dep.package_type, record.marketplace_path)
     elif package_info is None or not getattr(package_info, "install_path", None):
-        return False
+        return set(), effective.targets
     else:
         harnesses = native_claude_harnesses(
             package_info,
@@ -127,7 +183,89 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
                 selection.skill_subset, selection.skill_pairing, effective.targets
             ),
         )
-    return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
+    return harnesses, effective.targets
+
+
+# Lock package types the native route can take (``native_claude_harnesses``: a
+# marketplace plugin or a virtual skill bundle; an Agent Plugin for Copilot); a
+# row recording no type predates the field and is probed too.
+_PLUGIN_PACKAGE_TYPES = frozenset({AGENT_PLUGIN_TYPE, "marketplace_plugin", "skill_bundle", None})
+
+
+def locked_native_keys(
+    lockfile: Any, modules_dir: Any, targets: Any, declared: Any = None
+) -> NativeRoutes:
+    """Lock keys install routes to a native harness, admitted or parked, from the lock (#7419),
+    each with the harnesses it is routed to (#7465).
+
+    The same answer install's routing phase records in ``claude_native_keys``,
+    for a command that runs no routing phase (``apm update`` reconciling MCP and
+    LSP): ``native_service_runtimes`` then keeps a parked plugin's servers out
+    of every harness that could load them, exactly as install does. A row with
+    a ``native_plugin`` record is answered by the record and is not listed.
+    *declared* returns ``{key: dependency}`` for the current manifest (install
+    judges that selection, ``skills:`` and ``targets:``, not the one the row
+    recorded), or ``None``. It is called at most once, and only for a row it
+    can change: a lock whose rows are all recorded or not plugins skips it.
+
+    cost: at most 1 manifest stat per recordless row with a plugin-shaped install dir; 0 for recorded or non-plugin rows; 1 declared-graph walk only when such a row exists (22-40 ms at 50 packages).
+    """
+    from pathlib import Path
+
+    from apm_cli.install.drift import _build_package_info
+
+    keys: dict[str, frozenset[str]] = {}
+    selections: list[Any] = []
+    for key, dep in (getattr(lockfile, "dependencies", None) or {}).items():
+        if key == "." or getattr(dep, "native_plugin", None) is not None:
+            continue  # the record answers
+        if getattr(dep, "package_type", None) not in _PLUGIN_PACKAGE_TYPES:
+            continue  # only a plugin is ever routed whole
+        install_path = dep.to_dependency_ref().get_install_path(Path(modules_dir))
+        if not install_path.is_dir():
+            continue
+        if not selections:
+            selections.append((declared() if declared is not None else None) or {})
+        try:
+            routed, effective = _routed_harnesses(
+                dep,
+                _build_package_info(dep, install_path),
+                targets,
+                key,
+                selections[0].get(key),
+            )
+        except (OSError, ValueError):  # AgentPluginError is a ValueError
+            continue
+        if routed:  # any native route, as install's claude_native_keys records it
+            keys[key] = withheld_service_harnesses(routed, effective)
+    return native_routes(keys)
+
+
+def declared_selections(
+    lockfile: Any, project_root: Any, modules_dir: Any, direct: Any, dev: Any = ()
+) -> dict[str, Any] | None:
+    """``{key: dependency}`` carrying the selection install merges from every
+    declaring edge, direct, dev and transitive (``declared_node_selections``).
+
+    ``None`` when the walk is incomplete: missing evidence is not proof a
+    selection is unused, so each locked row's recorded selection stands.
+    """
+    from apm_cli.deps.apm_resolver import _with_node_selection
+    from apm_cli.deps.reachability import declared_node_selections
+
+    rows = getattr(lockfile, "dependencies", None) or {}
+    if not rows:
+        return None
+    declared = declared_node_selections(
+        lockfile, project_root, modules_dir, list(direct), dev_refs=list(dev)
+    )
+    if not declared.complete:
+        return None
+    return {
+        key: _with_node_selection(rows[key].to_dependency_ref(), selection)
+        for key, selection in declared.selections.items()
+        if key in rows
+    }
 
 
 def native_skill_selection(skill_subset: Any, skill_pairing: Any, targets: Any) -> Any:

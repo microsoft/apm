@@ -50,9 +50,9 @@ def test_security_space_matches_the_reviewed_counts() -> None:
     counts = {key: len(ids) for key, ids in space.items()}
     counts["G"] += sum(key.startswith("G|") for key in excluded)
     assert counts == obligation_space.EXPECTED_COUNTS == export["counts"]
-    assert counts == {"G": 244, "P": 224, "I": 116, "E": 281, "M": 38, "C": 22}
+    assert counts == {"G": 245, "P": 224, "I": 116, "E": 281, "M": 38, "C": 22}
     every = [key for ids in space.values() for key in ids]
-    assert len(every) == len(set(every)) == 925 - len(excluded) == 889
+    assert len(every) == len(set(every)) == 926 - len(excluded) == 890
 
 
 def test_each_excluded_id_names_a_kept_witness_of_its_space() -> None:

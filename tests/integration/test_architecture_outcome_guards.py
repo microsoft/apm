@@ -692,7 +692,7 @@ def test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line(
 
     assert result.exit_code == 2
     assert "--as requires a local bundle path" in result.output
-    assert "Install interrupted after" in result.output
+    assert "Install refused after" in result.output
 
 
 def test_failed_install_does_not_fire_post_install_hook(

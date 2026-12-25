@@ -44,6 +44,9 @@ class PathSpec:
     act: tuple[Step, ...] = ("apm install",)
     # Regex the removing step must print, replacing the change's default.
     announce: str | None = None
+    # Both halves of the act's I3 pair exit 1 and print the announcement (only
+    # where audit --ci and install --frozen word the verdict alike).
+    pair_announces: bool = False
     # change -> steps that apply it on this path, replacing the shared default;
     # called with (package key, kind).
     change_steps: Mapping[str, Callable[[str, str], list[Step]]] = field(default_factory=dict)
