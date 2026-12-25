@@ -285,11 +285,37 @@ def shell_words(command: str) -> list[str]:
     reads ``true&&$HOME/a``), so a kept entry would not claim the script it runs.
     A quoted or escaped operator stays inside its word; a ``#`` is literal, as in
     ``shlex.split``. ValueError when no reading parses (the caller keeps every script).
+
+    A backslash-newline continuation is joined as the shell joins it.
     """
+    command = _join_line_continuations(command)
     lexer = shlex.shlex(_double_quote_escapes(command), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     return list(lexer)
+
+
+def _join_line_continuations(command: str) -> str:
+    """Join a backslash-newline continuation as the shell does (outside single quotes)."""
+    kept: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and quote != "'":
+            nxt = command[index + 1 : index + 2]
+            if nxt in ("\n", "\r"):
+                index += 1
+                if command[index : index + 1] == "\r":
+                    index += 1
+                if command[index : index + 1] == "\n":
+                    index += 1
+                continue
+        if char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        kept.append(char)
+        index += 1
+    return "".join(kept)
 
 
 def _double_quote_escapes(command: str) -> str:
@@ -562,7 +588,7 @@ def outside_script_path(command: str, outside: OutsideCheck) -> str | None:
     Backslash-newline continuations are joined first. Raises AmbiguousCommand
     when the script path cannot be verified.
     """
-    command = re.sub(r"\\\r?\n", " ", command)
+    command = re.sub(r"\\\r?\n", "", command)
     for segment in _segments(command):
         script = _segment_script(segment, outside)
         if script is not None:
