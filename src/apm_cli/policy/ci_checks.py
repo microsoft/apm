@@ -567,8 +567,11 @@ def _check_skill_subset_consistency(
         )
         # An unrestricted declaration absorbs any declaration the walk could
         # not read, so only then is an incomplete walk still conclusive.
-        absorbed = selection is not None and (
-            excluding or (selection.skill_subset is None and selection.target_subset is None)
+        absorbed = (
+            selection is not None
+            and not excluding
+            and selection.skill_subset is None
+            and selection.target_subset is None
         )
         if selection is None or (not declared.complete and not absorbed):
             mismatches.append(

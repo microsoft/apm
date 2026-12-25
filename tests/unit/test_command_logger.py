@@ -680,7 +680,9 @@ class TestInstallLogger:
                 logger.package_type_info("APM package")
                 return object()
 
-            return SimpleNamespace(ctx=SimpleNamespace(logger=logger), dep_ref=None, acquire=acquire)
+            return SimpleNamespace(
+                ctx=SimpleNamespace(logger=logger), dep_ref=None, acquire=acquire
+            )
 
         sources = [source("a/one"), source("b/two")]
         for src in sources:
