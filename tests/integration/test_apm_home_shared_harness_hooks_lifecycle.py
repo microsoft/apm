@@ -18,6 +18,7 @@ import pytest
 
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, tree_digest, write
+from tests.lifecycle.snapshot import capture_stamps, touched
 
 pytestmark = [
     pytest.mark.integration,
@@ -396,6 +397,15 @@ _STALE_A_TWO = (
 )
 
 
+# The files a converged repeat must not write, not even with equal bytes (I2): the
+# shared harness folders and this home's own config-file receipts.
+_STAMPED = (".codex/*", ".claude/*", ".apm/deployment-receipts/config-files/*")
+
+
+def _stamps(homes: _Homes) -> dict:
+    return capture_stamps(homes.home, _STAMPED)
+
+
 def _kept(result) -> list[str]:
     said = result.stdout + result.stderr
     return [line for line in said.splitlines() if "Kept APM's hooks" in line]
@@ -486,13 +496,15 @@ def test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed(
     said = first.stdout + first.stderr
     assert said.count("Kept APM's hooks") == 1 and _STALE_A_TWO in said, said
 
-    before = tree_digest(homes.home)
+    before, stamps = tree_digest(homes.home), _stamps(homes)
     for _ in range(2):
         again = homes.a("install", "-g")
         said = again.stdout + again.stderr
         assert again.returncode == 0 and said.count("Kept APM's hooks") == 1, said
         assert _STALE_A_TWO in said, said
         assert tree_digest(homes.home) == before
+        rewritten = touched(stamps, _stamps(homes))
+        assert rewritten == [], (rewritten, said)
 
     data = json.loads(hooks.read_text(encoding="utf-8"))
     for event, groups in data["hooks"].items():
@@ -504,12 +516,14 @@ def test_a_homes_remaining_stale_entry_is_named_on_every_install_until_removed(
     text = hooks.read_text(encoding="utf-8")
     assert "echo a-two" not in text and "echo b-guard" in text, text
     assert _groups(hooks, "echo b-guard") == b_groups
-    before = tree_digest(homes.home)
+    before, stamps = tree_digest(homes.home), _stamps(homes)
     repeat = homes.a("install", "-g")
     said = repeat.stdout + repeat.stderr
     assert [line for line in said.splitlines() if "hook" in line.lower()] == [], said
     assert hooks.read_text(encoding="utf-8") == text
     assert tree_digest(homes.home) == before
+    rewritten = touched(stamps, _stamps(homes))
+    assert rewritten == [], (rewritten, said)
 
 
 def test_a_receipt_without_hook_markers_names_every_unrecorded_entry_as_before(
@@ -535,3 +549,298 @@ def test_a_receipt_without_hook_markers_names_every_unrecorded_entry_as_before(
         _STALE_A_TWO.replace("_local/a-two in", "_local/a-two, _local/b-pkg in")
     ], narrowed.stdout + narrowed.stderr
     assert _groups(hooks, "echo a-two") and _groups(hooks, "echo b-guard")
+
+
+def test_a_home_never_retires_an_entry_its_lockfile_records_but_it_never_wrote(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot 5052117740: A keeps its receipt while its a-two entry is stale. A then
+    installs B's package for Claude only, so A's lockfile records b-pkg, which A never
+    deployed into ~/.codex. A's next install, its uninstall of that package and a prune
+    leave ~/.codex byte-equal: B's entry is not A's to retire. Red when A's whole
+    lockfile is the removal authority."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
+    first = homes.a("install", "-g")
+    assert _STALE_A_TWO in first.stdout + first.stderr, first.stdout + first.stderr
+    codex = _codex(homes)
+    b_pkg = str(tmp_path / "b-pkg")
+
+    steps = (
+        ("install", "-g", b_pkg, "--target", "claude"),
+        ("install", "-g"),
+        ("uninstall", "-g", b_pkg),
+        ("prune",),
+    )
+    for args in steps:
+        cwd = homes.home / ".apm" if args == ("prune",) else None
+        ran = homes.a(*args, cwd=cwd)
+        said = ran.stdout + ran.stderr
+        assert ran.returncode == 0, said
+        assert "echo b-guard" in hooks.read_text(encoding="utf-8"), (args, said)
+        assert _codex(homes) == codex, (args, said)
+
+
+def test_a_marker_whose_last_entry_is_gone_is_never_this_homes_again(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot 5052117763: A holds two stale entries of its own (a-two, a-three), so its
+    record stays; the user removes a-two's. A's record drops that marker: when B later
+    installs a-two into the shared file, A goes on naming a-three alone, never B's
+    a-two. Red when a marker whose last entry is gone stays recorded."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    names = ("a-one", "a-two", "a-three")
+    pkgs = [_hooked(tmp_path, name, f"echo {name}") for name in names]
+    write(
+        homes.home / ".apm/apm.yml",
+        "name: a\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n"
+        + "".join(f"    - {pkg}\n" for pkg in pkgs),
+    )
+    write(
+        homes.home / ".apm-b/apm.yml",
+        "name: b\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n"
+        f"    - {tmp_path / 'b-pkg'}\n",
+    )
+    homes.a("install", "-g")
+    homes.b("install", "-g")
+    hooks = homes.home / ".codex/hooks.json"
+    lock = homes.home / ".apm/apm.lock.yaml"
+    data = load_yaml(lock)
+    data["dependencies"] = [d for d in data["dependencies"] if "_local/a-one" in json.dumps(d)]
+    dump_yaml(data, lock)
+    homes.manifest_a("claude", pkgs[0])
+    both = _STALE_A_TWO.replace("_local/a-two in", "_local/a-three, _local/a-two in")
+    only_three = _STALE_A_TWO.replace("_local/a-two in", "_local/a-three in")
+    first = homes.a("install", "-g")
+    assert _kept(first) == [both], first.stdout + first.stderr
+
+    data = json.loads(hooks.read_text(encoding="utf-8"))
+    for event, groups in data["hooks"].items():
+        data["hooks"][event] = [g for g in groups if "echo a-two" not in json.dumps(g)]
+    hooks.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    pruned = homes.a("install", "-g")
+    assert _kept(pruned) == [only_three], pruned.stdout + pruned.stderr
+
+    write(
+        homes.home / ".apm-b/apm.yml",
+        "name: b\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n"
+        f"    - {tmp_path / 'b-pkg'}\n    - {pkgs[1]}\n",
+    )
+    homes.b("install", "-g")
+    assert "echo a-two" in hooks.read_text(encoding="utf-8")
+    codex = _codex(homes)
+
+    again = homes.a("install", "-g")
+    said = again.stdout + again.stderr
+    assert again.returncode == 0 and _kept(again) == [only_three], said
+    assert _codex(homes) == codex, said
+
+
+def test_a_receipt_with_non_string_hook_markers_never_fails_an_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot 5052117780: a receipt row whose hook_markers holds non-strings (a hand
+    edit, a damaged file) is read and rewritten with its string markers only; the
+    install succeeds. Red when the writer feeds those values to set() or sorted()."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    homes.a("install", "-g")
+    receipts = homes.home / ".apm/deployment-receipts/config-files"
+    damaged = 0
+    for shard in receipts.glob("*.json"):
+        data = json.loads(shard.read_text(encoding="utf-8"))
+        for row in data.get("files", []):
+            if "hook_markers" in row:
+                row["hook_markers"] = [*row["hook_markers"], {"not": "a marker"}, 7]
+                damaged += 1
+        shard.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    assert damaged == 1
+    manifest = (homes.home / ".apm/apm.yml").read_text(encoding="utf-8")
+    write(
+        homes.home / ".apm/apm.yml",
+        manifest + f"    - {_hooked(tmp_path, 'a-new', 'echo a-new')}\n",
+    )
+
+    ran = homes.a("install", "-g")
+    said = ran.stdout + ran.stderr
+    assert ran.returncode == 0 and "Traceback" not in said, said
+    assert "echo a-new" in (homes.home / ".codex/hooks.json").read_text(encoding="utf-8")
+    rows = [
+        row
+        for shard in receipts.glob("*.json")
+        for row in json.loads(shard.read_text(encoding="utf-8")).get("files", [])
+        if "hook_markers" in row
+    ]
+    assert [sorted(row["hook_markers"]) for row in rows] == [["_local/a-new", "_local/a-pkg"]]
+
+
+def test_uninstalling_a_package_another_home_also_installs_leaves_that_homes_entries(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7946: A targets Claude only and never wrote ~/.codex; B deploys b-pkg there. A
+    installs b-pkg for Claude, then uninstalls it: B's Codex entry and ~/.codex stay
+    byte-equal (main: A's uninstall deletes B's entry). A's own Claude copy goes."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    b_pkg = tmp_path / "b-pkg"
+    write(
+        homes.home / ".apm-b/apm.yml",
+        f"name: b\nversion: 1.0.0\ntargets: [codex]\ndependencies:\n  apm:\n    - {b_pkg}\n",
+    )
+    homes.manifest_a("claude")
+    homes.a("install", "-g")
+    homes.b("install", "-g")
+    hooks = homes.home / ".codex/hooks.json"
+    codex = _codex(homes)
+    assert "echo b-guard" in hooks.read_text(encoding="utf-8")
+    homes.a("install", "-g", str(b_pkg), "--target", "claude")
+    claude = homes.home / ".claude/settings.json"
+    assert "echo b-guard" in claude.read_text(encoding="utf-8")
+
+    removed = homes.a("uninstall", "-g", str(b_pkg))
+    said = removed.stdout + removed.stderr
+    assert removed.returncode == 0, said
+    assert "echo b-guard" in hooks.read_text(encoding="utf-8"), said
+    assert _codex(homes) == codex, said
+    assert "echo b-guard" not in claude.read_text(encoding="utf-8"), said
+
+
+def test_a_legacy_record_never_retires_an_entry_its_lockfile_later_records(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL 04:35 (B): a record an earlier APM wrote (no hook markers) keeps main's rule
+    on its first dropped-target pass only. A later pass, after A's lockfile records
+    b-pkg for Claude alone, leaves B's Codex entry and ~/.codex byte-equal. Red when a
+    legacy record keeps A's whole lockfile as removal authority on every pass."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
+    for shard in (homes.home / ".apm/deployment-receipts/config-files").glob("*.json"):
+        data = json.loads(shard.read_text(encoding="utf-8"))
+        for row in data.get("files", []):
+            row.pop("hook_markers", None)
+        shard.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    first = homes.a("install", "-g")
+    assert _kept(first), first.stdout + first.stderr
+    codex = _codex(homes)
+    homes.a("install", "-g", str(tmp_path / "b-pkg"), "--target", "claude")
+
+    for _ in range(2):
+        ran = homes.a("install", "-g")
+        said = ran.stdout + ran.stderr
+        assert ran.returncode == 0 and "echo b-guard" in hooks.read_text(encoding="utf-8"), said
+        assert _codex(homes) == codex, said
+
+
+def _legacy_world(homes: _Homes, tmp_path: Path) -> Path:
+    """A's record as an earlier APM left it (no hook markers), A's lockfile stale."""
+    hooks = a_holds_two_stale_entries_of_its_own(homes, tmp_path)
+    for shard in (homes.home / ".apm/deployment-receipts/config-files").glob("*.json"):
+        data = json.loads(shard.read_text(encoding="utf-8"))
+        for row in data.get("files", []):
+            row.pop("hook_markers", None)
+        shard.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return hooks
+
+
+def _edited_own_entry(hooks: Path) -> None:
+    """A copy of A's a-one entry, its command edited: marked A's, proven by no render."""
+    data = json.loads(hooks.read_text(encoding="utf-8"))
+    entry = {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": "echo a-one --edited"}],
+        "_apm_source": "_local/a-one",
+    }
+    data["hooks"].setdefault("PreToolUse", []).append(entry)
+    hooks.write_text(json.dumps(data) + "\n", encoding="utf-8")
+
+
+def test_a_legacy_records_first_drop_pass_removes_its_own_entries_once_by_mains_rule(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL (1a)+(1b): on a record an earlier APM wrote, the drop pass removes A's own
+    a-one entry once, by main's lockfile rule; the next pass removes nothing more and
+    writes nothing. An unproven entry marked A's (an edited copy) is then kept and
+    named: it may still run."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = _legacy_world(homes, tmp_path)
+    b_groups = _groups(hooks, "echo b-guard")
+    first = homes.a("install", "-g")
+    said = first.stdout + first.stderr
+    assert said.count(_DISABLED) == 1, said
+    assert not _groups(hooks, "echo a-one") and _groups(hooks, "echo a-two"), said
+    assert _groups(hooks, "echo b-guard") == b_groups, said
+    codex = _codex(homes)
+
+    again = homes.a("install", "-g")
+    said = again.stdout + again.stderr
+    assert _DISABLED not in said and _codex(homes) == codex, said
+
+    _edited_own_entry(hooks)
+    kept = homes.a("install", "-g")
+    said = " ".join((kept.stdout + kept.stderr).split())
+    assert "echo a-one --edited" in hooks.read_text(encoding="utf-8"), said
+    assert "marked for _local/a-one" in said and "it may still run" in said, said
+    assert _groups(hooks, "echo b-guard") == b_groups, said
+
+
+def test_a_legacy_record_whose_drop_pass_mark_is_not_saved_repeats_its_first_pass(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL (1c): when the record of the first drop pass cannot be saved, the install says
+    so, and the next pass is a first pass again: main's lockfile rule, never wider. It
+    removes the edited copy marked A's (a later pass would keep it) and still leaves
+    B's entry. The failure is injected at the one owner of the mark (the lifecycle
+    fault seam: ``APM_TEST_FAIL_PHASE``)."""
+    from tests.lifecycle.crash.seam import _PREAMBLE, candidate_command
+    from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+
+    homes = _Homes(tmp_path, apm_binary_path)
+    hooks = _legacy_world(homes, tmp_path)
+    b_groups = _groups(hooks, "echo b-guard")
+    seam = tmp_path / "seam"
+    write(seam / "sitecustomize.py", _PREAMBLE)
+    faulted = {
+        **homes.env_a,
+        "PYTHONPATH": os.pathsep.join([str(seam), homes.env_a.get("PYTHONPATH", "")]),
+        "APM_TEST_FAIL_PHASE": "apm_cli.integration.config_file_provenance:note_hook_drop_pass",
+        "APM_TEST_KILL_LOG": str(tmp_path / "hits.log"),
+    }
+    runner = ApmLifecycleRunner(candidate_command(), timeout_seconds=240)
+    first = runner.run(("install", "-g"), cwd=homes.world.project, env=faulted)
+    said = " ".join((first.stdout + first.stderr).split())
+    assert first.returncode == 0, said
+    assert "Could not record this cleanup of ~/.codex/hooks.json (injected failure" in said, said
+    assert "the next install repeats it by this installation's apm.lock.yaml" in said, said
+    assert "fail apm_cli.integration.config_file_provenance:note_hook_drop_pass" in (
+        tmp_path / "hits.log"
+    ).read_text(encoding="ascii")
+    assert not _groups(hooks, "echo a-one"), said
+
+    _edited_own_entry(hooks)
+    again = homes.a("install", "-g")
+    said = again.stdout + again.stderr
+    assert "echo a-one --edited" not in hooks.read_text(encoding="utf-8"), said
+    assert _groups(hooks, "echo b-guard") == b_groups, said
+
+
+def test_a_converged_install_leaves_the_hook_sidecar_untouched_and_a_change_still_writes_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL (2): a converged install leaves ~/.codex/apm-hooks.json's bytes, inode and
+    mtime as they were and names no sidecar (main rewrote it on every install); a
+    package added later still writes the sidecar and names it."""
+    homes = _Homes(tmp_path, apm_binary_path)
+    homes.a("install", "-g")
+    sidecar = homes.home / ".codex/apm-hooks.json"
+    held = sidecar.read_bytes()
+    stamps = capture_stamps(homes.home, (".codex/apm-hooks.json",))
+    converged = homes.a("install", "-g")
+    said = converged.stdout + converged.stderr
+    assert "apm-hooks.json" not in said, said
+    assert sidecar.read_bytes() == held
+    rewritten = touched(stamps, capture_stamps(homes.home, (".codex/apm-hooks.json",)))
+    assert rewritten == [], (rewritten, said)
+
+    homes.manifest_a("codex", _hooked(tmp_path, "a-more", "echo a-more"))
+    changed = homes.a("install", "-g")
+    said = changed.stdout + changed.stderr
+    assert ".codex/apm-hooks.json" in said, said
+    assert b"_local/a-more" in sidecar.read_bytes(), said

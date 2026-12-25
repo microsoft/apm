@@ -357,12 +357,26 @@ def project_merged_hook_configs() -> frozenset[str]:
     )
 
 
-def _user_scope_own_marker(hooks, marker: str, user_scope: bool) -> str | None:
-    """*marker*, when this user-scope write leaves its entries in the merged config
-    (#7606): recorded in this installation's own receipt row by the write itself, so
-    another APM_HOME's entries are never named as this one's. A project has one
-    installation (``None``). Read in memory, before the sidecar write takes the
-    entries' ``_apm_source`` out."""
+def _home_wipe(target, json_path: Path, project_root: Path, targets):
+    """:func:`wipe_owner`, which at user scope also keeps another APM_HOME's entries in
+    a hook file both homes may write (#7606)."""
+    shared = wipe_owner(target, json_path, project_root, targets)
+    if not target_user_scope(target) or not json_path.exists():
+        return shared
+    from apm_cli.integration.hook_unrecorded_retire import home_wipe_owner
+
+    return home_wipe_owner(shared, json_path, json_path.parent / _APM_HOOKS_SIDECAR)
+
+
+def _user_scope_own_marker(
+    hooks, markers: frozenset[str], user_scope: bool
+) -> frozenset[str] | None:
+    """The package's hook marker (*markers*), when this user-scope write leaves its
+    entries in the merged config (#7606): recorded in this installation's receipt row
+    by the write itself, so another APM_HOME's entries are never taken for this one's
+    (a bare-leaf alias an earlier release wrote is matched on read). Empty when none
+    stay; a project has one installation (``None``). Read in memory, before the
+    sidecar write takes the entries' ``_apm_source`` out."""
     if not user_scope:
         return None
     held = {
@@ -371,7 +385,7 @@ def _user_scope_own_marker(hooks, marker: str, user_scope: bool) -> str | None:
         for entry in (entries if isinstance(entries, list) else ())
         if isinstance(entry, dict)
     }
-    return marker if marker in held else None
+    return frozenset(markers) if held & markers else frozenset()
 
 
 class HookIntegrator(BaseIntegrator):
@@ -1519,7 +1533,7 @@ class HookIntegrator(BaseIntegrator):
 
         # This home's own entries in a user-scope file other APM_HOMEs may share (#7606),
         # read before the sidecar write takes their markers out of the entries.
-        own = _user_scope_own_marker(json_config[container], source_marker, user_scope)
+        own = _user_scope_own_marker(json_config[container], frozenset({source_marker}), user_scope)
 
         # An edited entry keeps its claim (R134); a changed sidecar is named (#6756).
         sidecar_changed = config.schema_strict and edits.write_sidecar(
@@ -1875,7 +1889,7 @@ class HookIntegrator(BaseIntegrator):
                     defaults=config.top_level_defaults,
                     root=hook_cleanup_root(t, project_root),
                     user_scope=target_user_scope(t),
-                    shared=wipe_owner(t, json_path, project_root, merge_source),
+                    shared=_home_wipe(t, json_path, project_root, merge_source),
                 )
         # A kept entry whose owner is unknown leaves uninstall incomplete (R130, #5641).
         stats["errors"] += stats.get("kept_unverified", 0)
