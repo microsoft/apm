@@ -29,13 +29,19 @@ import functools
 import hashlib
 import json
 import os
-import shlex
 import weakref
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from apm_cli.utils.credential_rendering import (  # shell_words: callers import it here
+    UNPRINTED_PACKAGE,
+    option_pairs,
+    recorded_package,
+    shell_words,
+    unrecorded_package_step,
+)
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     folder_without_links,
@@ -186,18 +192,6 @@ def _lock_identity(workspace: Path) -> str | None:
         return None
 
 
-def shell_words(words: list[str], *, windows: bool | None = None) -> str:
-    """*words* as one command line for this platform's shell (*windows* overrides it)."""
-    from apm_cli.install.windows_shell_word import windows_word
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    # The record is data on disk: never echo control or ANSI bytes to the terminal.
-    safe = [printable_ascii_text(w) for w in words]
-    if os.name == "nt" if windows is None else windows:
-        return " ".join(windows_word(w) for w in safe)
-    return " ".join(shlex.quote(w) for w in safe)
-
-
 def retry_options(
     *, user_scope: bool, dev: bool, skills: Any = (), target: Any = None, root: Any = None
 ) -> tuple[list[str], list[str]]:
@@ -293,7 +287,8 @@ class ManifestJournal:
             "lock": _lock_identity(self.workspace),
             "written": [],
             "commit": None,
-            "packages": list(packages),
+            # Never a credential a package argument carried (#7874).
+            "packages": [recorded_package(str(p)) for p in packages],
             "command": command,  # the one replay advice repeats: install or update (#5676)
             "options": list(options[0]),
             "bootstrap_options": list(options[1]),
@@ -461,7 +456,8 @@ def _refuse_if_edited(journal: ManifestJournal, target: Path) -> None:
 
     _rich_error(
         f"{path.name} changed while this install ran: your edits are kept and the install"
-        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file.",
+        f" was rolled back. Run '{_interrupted(record)}' again to apply it to the edited file."
+        + unrecorded_package_step(_interrupted(record)),
         symbol="error",
     )
     # No restore of this command writes over it either, whatever link now names it.
@@ -629,6 +625,9 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
     if not all(isinstance(record.get(k), str | None) for k in ("link", "resolved")):
         raise ValueError("the record is malformed")
     record.setdefault("command", "install")  # records written before #5676
+    from apm_cli.install.manifest_restore import redact_record
+
+    redact_record(record)  # an earlier version's record may keep a credential (#7891)
     if record["command"] not in _COMMANDS:
         raise ValueError("the record is malformed")
     prior = record.get("prior")
@@ -645,7 +644,8 @@ _LISTS = ("written", "packages", "options", "bootstrap_options")
 def _retry(record: dict[str, Any]) -> str:
     """The arguments of the exact ``apm install`` that repeats the interrupted add."""
     bootstrap = record["bootstrap_options"] if record["prior"] is None else []
-    return shell_words([*record["options"], *bootstrap, *record["packages"]])
+    words = [*option_pairs([*record["options"], *bootstrap]), *record["packages"]]
+    return shell_words(words, placeholder=UNPRINTED_PACKAGE)
 
 
 def _interrupted(record: dict[str, Any]) -> str:
@@ -695,11 +695,11 @@ def _settle_other_source(record: dict[str, Any], target: Path, path: Path, logge
         return
     pending = INTERRUPTED_ADD_PENDING.bind(source=source)
     if scope := _scope_prefix(record["options"]):
-        pending = pending.with_command(f"apm install {shell_words(scope)}")
+        pending = pending.with_command(f"apm install {shell_words(option_pairs(scope))}")
     if logger is not None:
         logger.error(
             f"An interrupted 'apm install {_retry(record)}' from {source} is still pending "
-            f"for this workspace. {pending.sentence()}"
+            f"for this workspace. {pending.sentence()}{unrecorded_package_step(pending.sentence())}"
         )
     raise InstallFailureAlreadyRendered(f"pending manifest record {path}")
 
@@ -782,7 +782,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
         if update
         else INTERRUPTED_ADD_RETRY.bind(packages=retry).sentence()
-    )
+    ) + unrecorded_package_step(fix)
     if current == prior:
         # The add staged apm.yml until its commit point (#6383): nothing to put back.
         _retire(path, record)
@@ -875,7 +875,8 @@ def unfinished_manifest_advice(
         retry = replace(retry, before=f"change to {printable_ascii_text(source)}")
     stopped = ", so this command stopped without reading it" if stops else ""
     kind = "uninstall" if kind == "uninstall" else "install"
-    return f"An interrupted {kind} ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
+    step = unrecorded_package_step(fix)  # what to type for a placeholder (5053882746)
+    return f"An interrupted {kind} ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}{step}"
 
 
 def restore_manifest_from_snapshot(

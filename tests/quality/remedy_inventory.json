@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 865,
+  "unmapped_ceiling": 864,
   "ceiling_history": [
     {
       "from": 848,
@@ -3839,13 +3839,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/frozen_retirement.py::vcs_metadata_remedy | apm install --root {root} --no-frozen",
-      "command": "apm install --root {root} --no-frozen",
-      "placeholders": [
-        "{root}"
-      ]
-    },
-    {
       "id": "src/apm_cli/install/frozen_selection.py::_changed_selections | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4631,11 +4624,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {...}",
-      "command": "apm install {scope}--verbose {...}",
+      "id": "src/apm_cli/install/repository_access.py::inaccessible_package_reason | apm install {scope}--verbose {word}",
+      "command": "apm install {scope}--verbose {word}",
       "placeholders": [
-        "{...}",
-        "{scope}"
+        "{scope}",
+        "{word}"
       ],
       "step": "E04:4",
       "outcome": "diagnostic: names the credential source and the git ls-remote host tried; O8b asserts no durable root changes"
