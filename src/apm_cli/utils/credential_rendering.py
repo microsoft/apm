@@ -1462,19 +1462,29 @@ _PACKAGE_TOKEN_RE = re.compile(
 )
 
 
+def _cut_userinfo(url: str) -> bool:
+    """A userinfo the URL parser cuts short at a "/", "?" or "#": the cut part reads as one
+    by SECRET_RE's URL rules (a "user:secret", a long or token-shaped user), so a
+    "host/path@ref" holds none (5055803632)."""
+    if _hidden_userinfo(url) is None:
+        return False
+    authority = f"://{re.split(r'[/?#]', url.partition('://')[2], maxsplit=1)[0]}@"
+    return redact_secrets(authority) != authority
+
+
 def _parse_missed_credential(form: str) -> bool:
     """A credential the URL and scheme-less parses miss in *form*: a credential keyword with
     any value, a userinfo the parser cuts short at a "/", "?" or "#" (also after a space),
     or a scheme-less password holding a "/" or whitespace (never a drive path)."""
-    # A scheme-relative "//user:..." reads as a URL; the cut is judged the same (5055420078).
-    # Without a ":" before its first "/", "//host/path@ref" holds no userinfo (5055803632).
-    relative = form.startswith("//") and ":" in form[2:].split("/", 1)[0]
-    url = f"https:{form}" if relative else form
     return bool(
         _PACKAGE_KEYWORD_RE.search(form)
-        or _hidden_userinfo(re.sub(r"\s", "%20", url)) is not None
+        or _cut_userinfo(re.sub(r"\s", "%20", form))
         or (_SCHEMELESS_PASSWORD_RE.match(form) and not _LOCAL_PATH_RE.match(form))
     )
+
+
+def _https_spelling(form: str) -> str:
+    return f"https:{form}" if form.startswith("//") else form
 
 
 def holds_credential(word: str) -> bool:
@@ -1491,8 +1501,9 @@ def holds_credential(word: str) -> bool:
     if is_hostile_encoding(word):
         return True
     # Whitespace around a spelling, typed or decoded, never hides a credential
-    # (5054670872, 5054972262).
-    for form in (spelling.strip() for spelling in _decodings(word)):
+    # (5054670872, 5054972262); a scheme-relative "//..." is judged as its "https://"
+    # spelling, by every rule (5055420078).
+    for form in (_https_spelling(spelling.strip()) for spelling in _decodings(word)):
         if _parse_missed_credential(form):
             return True
         users = [schemeless_userinfo(form)]  # a later "://" never hides it
