@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency, LockFile
     from apm_cli.install.context import InstallContext
 
+    _Claims = tuple[list[str], dict[str, str]]
+
 
 def respelled_keys(
     lockfile: LockFile, selected: Iterable[Any], declared_keys: Collection[str]
@@ -48,10 +50,13 @@ def respelled_keys(
     return renames
 
 
-def _absorb_row(kept: LockedDependency, obsolete: LockedDependency) -> None:
-    """Let *kept* claim the files only *obsolete* claims, so cleanup can retire them."""
-    kept.deployed_files = list(dict.fromkeys([*kept.deployed_files, *obsolete.deployed_files]))
-    kept.deployed_file_hashes = {**obsolete.deployed_file_hashes, **kept.deployed_file_hashes}
+def _absorb_row(claims: _Claims, obsolete: LockedDependency) -> _Claims:
+    """The kept row's files and hashes with those only *obsolete* claims added."""
+    files, hashes = claims
+    return (
+        list(dict.fromkeys([*files, *obsolete.deployed_files])),
+        {**obsolete.deployed_file_hashes, **hashes},
+    )
 
 
 def _rename_rows(
@@ -62,24 +67,36 @@ def _rename_rows(
     A row already under the new key is the current one and stays; otherwise the
     first old row takes the key.
     """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.deployment_reanchor import rekey_requests, rekey_rows, rename_ledger_owners
 
     rows = lockfile.dependencies
     renames = {old: new for old, new in renames.items() if old in rows}
     if not renames:
         return
+    parents = {rows[old].repo_url: repo_urls[new] for old, new in renames.items()}
     rename_ledger_owners(lockfile, renames)
+    absorbed: dict[str, _Claims] = {}
     kept = {new: rows[new] for new in renames.values() if new in rows}
     for old, new in renames.items():
         if new in kept:
-            _absorb_row(kept[new], rows.pop(old))
+            claims = absorbed.get(new, (kept[new].deployed_files, kept[new].deployed_file_hashes))
+            absorbed[new] = _absorb_row(claims, rows.pop(old))
             continue
         kept[new] = row = rows[old]
         # The row's own key must match, or a replay of the locked source finds no pin.
         row.repo_url, row.materialization_repo_url = repo_urls[new], None
     rekey_rows(lockfile, renames)
+    # The kept row takes over the files only a removed row claimed, so cleanup can
+    # retire them.
+    DeploymentLedgerCodec.replace_legacy_owners(lockfile, absorbed)
+    current = {row.repo_url for row in rows.values()}
     for row in rows.values():
         rekey_requests(row.replacement, renames)
+        # Without replacements a child names its parent by repository path, not by
+        # key; a path another row still holds is ambiguous and stays.
+        if lockfile.replacements is None and row.resolved_by not in current:
+            row.resolved_by = parents.get(row.resolved_by, row.resolved_by)
 
 
 def settle_respelled_rows(ctx: InstallContext) -> None:

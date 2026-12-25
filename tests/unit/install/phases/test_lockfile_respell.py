@@ -86,6 +86,21 @@ def test_a_renamed_row_is_found_by_its_own_key() -> None:
     assert replayed.reference == commit
 
 
+@pytest.mark.parametrize("shared", [False, True], ids=["one-parent", "path-on-another-host"])
+def test_a_child_follows_its_renamed_parent_unless_the_path_is_ambiguous(shared: bool) -> None:
+    rows = [
+        LockedDependency(repo_url="Acme/Skills", host=GHES),
+        LockedDependency(repo_url="Acme/Child", host=GHES, resolved_by="Acme/Skills"),
+    ]
+    if shared:
+        rows.append(LockedDependency(repo_url="Acme/Skills", host="other.corp.test"))
+    lock = _lock(*rows)
+    new = f"{GHES}/acme/skills"
+    _rename_rows(lock, {f"{GHES}/Acme/Skills": new}, {new: "acme/skills"})
+    child = lock.dependencies[f"{GHES}/Acme/Child"]
+    assert child.resolved_by == ("Acme/Skills" if shared else "acme/skills")
+
+
 def test_obsolete_rows_leave_their_file_claims_to_the_kept_row() -> None:
     lock = _lock(
         LockedDependency(

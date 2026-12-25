@@ -158,6 +158,62 @@ def test_locked_source_adoption_survives_the_respelling(
     assert set(_lock(project).dependencies) == {f"{GHES}/{respelled}"}
 
 
+def test_a_child_the_respelled_parent_dropped_goes_and_one_it_keeps_stays(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Child rows name their parent in the old spelling; they must follow the rename."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    gone, kept = (
+        {"git": f"https://{GHES}/Team/{name}.git", "ref": "v1.0.0"} for name in ("Gone", "Kept")
+    )
+    parent = _skill_repo(repositories, "parent", [gone, kept])
+    package = load_yaml(parent.worktree / "apm.yml")
+    package["dependencies"] = {"apm": [kept]}
+    dump_yaml(package, parent.worktree / "apm.yml")
+    repositories.tag(parent, "v1.1.0", repositories.commit(parent, message="v2"))
+    env = repositories.url_rewrite_subprocess_env_many(
+        [
+            (parent, f"https://{GHES}/Org/Repo.git"),
+            (parent, f"https://{GHES}/org/repo.git"),
+            (_skill_repo(repositories, "gone"), gone["git"]),
+            (_skill_repo(repositories, "kept"), kept["git"]),
+        ]
+    )
+    env.update(
+        HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9", APM_E2E_TESTS="1"
+    )
+    env.update(_PLATFORM_ENV)
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml({"name": "consumer", "version": "1.0.0", "targets": ["claude"]}, project / "apm.yml")
+    skills = project / ".claude" / "skills"
+
+    def apm(*args: str) -> None:
+        result, _ = _run(apm_binary_path, project, env, GHES, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+
+    _declare(project, ("Org/Repo", "v1.0.0"))
+    apm("install")
+    assert set(_lock(project).dependencies) == {
+        f"{GHES}/{name}" for name in ("Org/Repo", "Team/Gone", "Team/Kept")
+    }
+    assert (skills / "gone" / "SKILL.md").is_file()
+
+    _declare(project, ("org/repo", "v1.1.0"))
+    apm("install", "org/repo")
+
+    after = _lock(project)
+    assert set(after.dependencies) == _owners(after) == {f"{GHES}/org/repo", f"{GHES}/Team/Kept"}
+    assert after.dependencies[f"{GHES}/Team/Kept"].resolved_by == "org/repo"
+    assert not (skills / "gone" / "SKILL.md").exists()
+    assert (skills / "kept" / "SKILL.md").is_file()
+    apm("install", "--frozen")
+    apm("audit", "--ci")
+
+
 def test_a_lock_that_already_holds_both_spellings_converges(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
