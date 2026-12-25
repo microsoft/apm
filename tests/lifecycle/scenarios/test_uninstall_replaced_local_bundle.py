@@ -789,6 +789,7 @@ def test_a_keyless_bundle_with_no_hooks_keeps_its_source_and_is_refused(lifecycl
     ), name_said
     assert "apm uninstall" not in name_said, name_said
     assert "not installed" not in name_said, name_said  # a deployed bundle (#7534)
+    assert "Run '" not in name_said, name_said  # no hooks, so no step
     assert by_path.returncode == 1 and _NO_HOOKS in path_said, path_said
     assert _state(world) == before
 
@@ -1220,6 +1221,7 @@ def test_a_dependency_named_like_the_slot_is_never_removed_by_the_printed_text(
         assert f"{_SLOT} is not an APM dependency." in by_name_said, by_name_said
         assert "apm uninstall" not in by_name_said, by_name_said
         assert "not installed" not in by_name_said, by_name_said  # a deployed bundle (#7534)
+        assert "run '" not in by_name_said and "Run '" not in by_name_said, by_name_said
         assert _state(world) == before, by_name_said
         return
     done, done_said = _follow(world, said)
