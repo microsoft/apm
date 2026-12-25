@@ -22,18 +22,33 @@ def _registry_identity(dep_ref: Any) -> str:
     return routed.get_identity()
 
 
+def _spelled_as_declared_id(dep_ref: Any, existing_ref: Any) -> bool:
+    """Whether *dep_ref* spells the declared registry ``id:`` letter for letter.
+
+    A string reads a third segment as a path, whose casing counts; an ``id:`` folds
+    it. Any other casing could name a path of another package, so it is no match.
+    """
+
+    def spelling(ref: Any) -> tuple:
+        name = f"{ref.repo_url}/{ref.virtual_path}" if ref.virtual_path else ref.repo_url
+        return ref.host, ref.port, ref.artifactory_prefix, name
+
+    return existing_ref.source == "registry" and spelling(existing_ref) == spelling(dep_ref)
+
+
 def skill_pin_identity(
     dep_ref: Any,
     current_deps: builtins.list,
     default_registry: str | None,
     *,
     dependency_reference_cls: Any,
+    folds_casing: bool = True,
 ) -> str:
     """Return the identity under which apm.yml declares *dep_ref*, else its own.
 
     A registry folds the case of ``owner/repo``; an enterprise default host may
     not. A shorthand request therefore also matches a registry-served entry
-    that differs from it only in that casing.
+    that differs from it only in that casing, unless *folds_casing* is false.
     """
     identity = dep_ref.get_identity()
     if not routes_unscoped_to_registry(dep_ref):
@@ -48,9 +63,107 @@ def skill_pin_identity(
         served = existing_ref.source == "registry" or (
             registry_wiring.should_skip_github_probe_for_dep(existing_ref, default_registry)
         )
-        if served and _registry_identity(existing_ref) == wanted:
+        if folds_casing and served and _registry_identity(existing_ref) == wanted:
+            return existing_ref.get_identity()
+        if _spelled_as_declared_id(dep_ref, existing_ref):
             return existing_ref.get_identity()
     return identity
+
+
+def adopt_declared_id(dep_ref: Any, declared: Any) -> None:
+    """Serve *dep_ref* from the registry entry that declares it, under its id (#7758).
+
+    A string reads as ``owner/repo`` plus a path, while an ``id:`` may hold more
+    segments, so the same identity can split differently: the declared split wins.
+    A request that names a version keeps its own casing of an equal split.
+    """
+    dep_ref.source = "registry"
+    dep_ref.registry_name = declared.registry_name
+    if not dep_ref.reference or dep_ref.virtual_path != declared.virtual_path:
+        dep_ref.repo_url = declared.repo_url
+        dep_ref.virtual_path = declared.virtual_path
+        dep_ref.is_virtual = declared.is_virtual
+
+
+def adopt_declared_version(
+    dep_ref: Any,
+    current_deps: builtins.list,
+    identity: str,
+    default_registry: str | None,
+    *,
+    catalog_source: bool,
+    selecting: bool,
+    dependency_reference_cls: Any,
+) -> Any | None:
+    """Return the entry that supplies the version a bare *dep_ref* leaves out (#7646).
+
+    A registry needs a version, and apm.yml already names one for a declared
+    package. An explicit ``git:`` entry keeps *dep_ref* on Git. *selecting* marks
+    a ``--skill`` request, which rewrites the entry and so must carry its version.
+    ``None`` when the request names a version, a catalog names its source, no
+    registry would serve it, or apm.yml does not declare it.
+    """
+    if catalog_source or dep_ref.reference:
+        return None
+    if not (
+        dep_ref.source == "registry"
+        or registry_wiring.should_skip_github_probe_for_dep(dep_ref, default_registry)
+    ):
+        return None
+    declared = get_existing_dep_ref_for_identity(
+        current_deps, identity, dependency_reference_cls=dependency_reference_cls
+    )
+    if declared is None:
+        return None
+    if declared.source == "git":
+        dep_ref.source = "git"
+    if selecting:
+        dep_ref.reference = declared.reference
+    return declared
+
+
+def probe_reference(dep_ref: Any, declared_ref: Any | None) -> Any:
+    """Return *dep_ref* at the ref its declared ``git:`` entry names (#7646).
+
+    A copy: a bare request leaves the entry, and so its own reference, alone.
+    """
+    if declared_ref is None or declared_ref.source != "git" or dep_ref.reference:
+        return dep_ref
+    probed = copy.copy(dep_ref)
+    probed.reference = declared_ref.reference
+    return probed
+
+
+def install_selector(dep_ref: Any, declared_ref: Any | None, canonical: str) -> str:
+    """Return the name that selects a bare *dep_ref* in the resolved graph (#7646).
+
+    A registry folds the casing of a declared shorthand, which *canonical* keeps on
+    an enterprise host, so *canonical* would select nothing.
+    """
+    if declared_ref is None or declared_ref.source == "git":
+        return canonical
+    routed = copy.copy(dep_ref)
+    routed.source = "registry"
+    return routed.to_canonical()
+
+
+def refuse_unrouted_skill_pin(dep_ref: Any, declared_ref: Any | None) -> None:
+    """Refuse a bare ``--skill`` pin that would move a registry package to Git (#7646).
+
+    ``route_skill_pin_to_default_registry`` leaves a shorthand on another host
+    unrouted, because an ``id:`` entry cannot name that host.
+    """
+    if (
+        declared_ref is not None
+        and dep_ref.skill_subset
+        and declared_ref.source not in {"git", "registry"}
+        and dep_ref.source != "registry"
+    ):
+        raise ValueError(
+            f"cannot add skills to '{dep_ref.to_canonical()}': the default registry serves it, "
+            "but a skill selection cannot keep its host. Declare it in apm.yml with "
+            "'- id:' and 'skills:' for the registry, or '- git:' for Git"
+        )
 
 
 def declared_skill_pin_requests(
@@ -58,9 +171,14 @@ def declared_skill_pin_requests(
     other_deps: builtins.list,
     default_registry: str | None,
     *,
+    selecting: bool,
     dependency_reference_cls: Any,
 ) -> builtins.list:
-    """Replace each request *other_deps* declares in another casing by that entry.
+    """Replace each request *other_deps* declares in another spelling by that entry.
+
+    A ``--skill`` request (*selecting*) and one without a version, which takes it
+    from the declaration (#7646), match in any casing. One that names a version
+    matches only an ``id:`` it spells exactly (#7758).
 
     The other section is searched by plain identity, which misses a
     registry-served declaration whose casing the enterprise host keeps.
@@ -74,6 +192,7 @@ def declared_skill_pin_requests(
                 other_deps,
                 default_registry,
                 dependency_reference_cls=dependency_reference_cls,
+                folds_casing=selecting or not dep_ref.reference,
             )
             if identity == dep_ref.get_identity():
                 continue
@@ -102,6 +221,27 @@ def same_declared_package(existing_ref: Any, dep_ref: Any) -> bool:
         and (existing_ref.repo_url or "").lower() == (dep_ref.repo_url or "").lower()
         and (existing_ref.virtual_path or "") == (dep_ref.virtual_path or "")
     )
+
+
+def check_reset_spelling(
+    dep_ref: Any, current_deps: builtins.list, cross_section: Any, dependency_reference_cls: Any
+) -> None:
+    """Refuse a second spelling before resetting skills on a case-preserving host (#7688).
+
+    An exact-identity lookup can miss a declaration in either manifest section.
+    """
+    other_deps = cross_section.other_deps if cross_section else ()
+    identity = dep_ref.get_identity()
+    for declared in parsed_dependency_entries(
+        [*current_deps, *other_deps], dependency_reference_cls
+    ):
+        if declared.get_identity() == identity or declared.repo_url == dep_ref.repo_url:
+            continue
+        if same_declared_package(declared, dep_ref):
+            raise ValueError(
+                f"Cannot reset skills for '{dep_ref.repo_url}': "
+                f"apm.yml declares '{declared.repo_url}'; use that spelling."
+            )
 
 
 def reset_git_entry(declared: dict, reference: str | None) -> dict:

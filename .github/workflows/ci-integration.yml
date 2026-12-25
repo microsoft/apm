@@ -48,6 +48,7 @@
 #     builds; at most 24 shards, about 18-20 min end to end;
 #   - network-dependent integration in one small lane that retries only
 #     failed tests, so a DNS blip cannot fail a long hermetic shard;
+#   - Codex native-plugin integration with a qualified, verified CLI;
 #   - release validation, in parallel with integration.
 name: Integration Tests
 
@@ -495,12 +496,82 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
+  codex-native-plugin:
+    name: Codex Native Plugin (Linux)
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-integration')
+    needs: [build, smoke-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CODEX_VERSION: '0.163.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apm-mq-linux-x86_64
+          path: ./dist/
+
+      - name: Make binary executable
+        run: chmod +x ./dist/apm-linux-x86_64/apm
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Install test dependencies
+        run: uv sync --quiet --frozen --extra dev
+
+      - name: Install the verified Codex CLI
+        env:
+          CODEX_SHA256: beb339e8ecd9ba057a6bb2dc81ad8ca474812edfbf0fc5056ca818797648dde4
+        run: |
+          runtime_dir=$(mktemp -d "$RUNNER_TEMP/apm-codex.XXXXXX")
+          asset=codex-x86_64-unknown-linux-musl
+          archive="$runtime_dir/$asset.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --retry-max-time 180 --max-time 120 \
+            --output "$archive" \
+            "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/$asset.tar.gz"
+          printf '%s  %s\n' "$CODEX_SHA256" "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$runtime_dir" "$asset"
+          mv "$runtime_dir/$asset" "$runtime_dir/codex"
+          chmod +x "$runtime_dir/codex"
+          printf '%s\n' "$runtime_dir" >> "$GITHUB_PATH"
+
+      - name: Run Codex native-plugin integration tests
+        env:
+          APM_E2E_TESTS: '1'
+          APM_BINARY_PATH: ${{ github.workspace }}/dist/apm-linux-x86_64/apm
+          NO_COLOR: '1'
+          PYTHONIOENCODING: ascii:backslashreplace
+        run: |
+          # Escape native stdout and stderr too, without masking a failed command.
+          set -o pipefail
+          {
+            version=$(codex --version) || exit 1
+            if [[ "$version" != "codex-cli $CODEX_VERSION" ]]; then
+              printf '[x] Expected Codex %s, found %s\n' "$CODEX_VERSION" "$version"
+              exit 1
+            fi
+            printf '[i] Using %s\n' "$version"
+            uv run --frozen --extra dev python -m scripts.ci_codex_native
+          } 2>&1 | python -u -c 'import sys; sys.stdout.writelines(sys.stdin)'
+
   # Fan-in job that preserves the gate-required check name
   # "Integration Tests (Linux)". merge-gate.yml requires this exact name;
-  # the plan, shard and network jobs above are not required directly.
+  # the integration lanes above are not required directly.
   integration-tests:
     name: Integration Tests (Linux)
-    needs: [integration-plan, integration-tests-shard, integration-network, scaling-guards]
+    needs: [integration-plan, integration-tests-shard, integration-network, codex-native-plugin, scaling-guards]
     if: always() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-integration'))
     runs-on: ubuntu-24.04
     steps:
@@ -566,7 +637,11 @@ jobs:
             echo "The network integration lane failed: ${{ needs.integration-network.result }}"
             exit 1
           fi
-          echo "All integration test shards and the network lane passed."
+          if [[ "${{ needs.codex-native-plugin.result }}" != "success" ]]; then
+            echo "The Codex native-plugin integration job failed: ${{ needs.codex-native-plugin.result }}"
+            exit 1
+          fi
+          echo "All integration test shards and dedicated integration jobs passed."
 
       - name: Aggregate scaling-guards result
         run: |

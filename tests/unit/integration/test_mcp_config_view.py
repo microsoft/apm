@@ -1359,6 +1359,7 @@ def test_view_dependencies_are_mcp_dependency_objects(tmp_path: Path) -> None:
     view = _derive(root, None, tmp_path / "apm_modules")
 
     assert all(isinstance(dep, MCPDependency) for dep in view.dependencies)
+    assert [dep.name for dep in view.dependencies] == ["server"]
 
 
 def test_dependency_dev_mcp_is_excluded_from_consumer(tmp_path: Path) -> None:

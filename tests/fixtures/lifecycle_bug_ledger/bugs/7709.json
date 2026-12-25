@@ -1,0 +1,30 @@
+{
+  "issue": 7709,
+  "pr": 7713,
+  "fixed_in": "Unreleased",
+  "summary": "apm audit --ci at user scope (run in ~/.apm) reported every Antigravity skill as drift and exited 1 after apm install -g --target ...,antigravity when ~/.apm/apm.yml declared no targets. LockFile.read adopts user lockfile rows under the scope legacy_scope infers (project outside .copilot/), so resolve_audit_targets' scope='user' filter on DeploymentLedgerCodec.recorded_target_names found no recorded target, audit fell back to directory detection (Antigravity is not detectable) and the replay deployed to other roots: orphaned .gemini/config/skills rows and unintegrated .agents/skills files. resolve_audit_targets now counts every row of the user lockfile (scope=None), so audit judges the targets install recorded; the project scope is unchanged. Two user-scope effects follow from the same owner: the #6968 rule now holds at user scope (a declared targets: [] audits exactly the recorded rows, so an edited Antigravity skill is reported as 'modified:' by the drift replay, never a .claude or .copilot decoy; v1.0.0 audited no rows there), and plain apm audit's content scan no longer prints a false 'Drift detected'. User-scope apm uninstall -g now proves an unedited receipt-less Cowork row by rendering the recorded copilot-cowork target, as project scope does, and removes it (v1.0.0 and 9e2e36cb kept it); an edited row, or one nothing can render, is still refused and named. apm update -g and the dropped-target cleanup are unchanged. The printed 'apm install -g' remedy after a hand edit still does not converge (pre-existing; tracked by #7710 as a KnownFailure cell).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_install_with_undeclared_targets_audits_clean_and_converges[antigravity]",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_install_with_undeclared_targets_audits_clean_and_converges[explicit-only]",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_install_with_undeclared_targets_audits_clean_and_converges[antigravity-plus-detected]",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_install_with_declared_targets_still_audits_clean",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_audit_still_names_a_damaged_antigravity_skill[edited]",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_audit_still_names_a_damaged_antigravity_skill[deleted]",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_content_scan_judges_the_recorded_targets",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_update_is_unchanged_by_the_recorded_targets",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_declared_empty_targets_judges_only_the_recorded_rows",
+    "tests/integration/test_user_scope_audit_recorded_targets_lifecycle.py::test_user_dropped_target_is_cleaned_and_nothing_else",
+    "tests/unit/core/test_audit_target_decision.py::test_recorded_target_names",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_cowork_row_removed_only_with_valid_provenance[receipt-less]",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_cowork_row_removed_only_with_valid_provenance[receipt-less-unrenderable]",
+    "tests/integration/test_cleanup_deployment_evidence_lifecycle.py::test_cowork_row_removed_only_with_valid_provenance[edited]"
+  ],
+  "why_missed": "The user-scope audit cells used only detectable targets or a declared targets: list, so the recorded-target fallback never carried the decision; no oracle compared the audit target set with the targets the user lockfile recorded after row adoption rewrote their scope.",
+  "negative_control": "At main 9e2e36cb src and at v1.0.0 the three undeclared cells fail at audit --ci rc (1 == 0, '1 of 16 check(s) failed'), the edited/deleted cells fail their precision oracle (the untouched skill is also reported), the content-scan cell fails on 'Drift detected', and the targets: [] cell fails at its 'modified: .gemini/config/skills/alpha/SKILL.md' oracle; the recorded_target_names row user-lock-any-scope returns () instead of ('grok-cloud',). The declared-targets, update -g and dropped-target controls pass on both."
+}

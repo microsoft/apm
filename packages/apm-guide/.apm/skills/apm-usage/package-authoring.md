@@ -21,6 +21,14 @@ An `apm.yml` is eligible when the root also has `.apm/` or the manifest
 declares APM or MCP dependencies. To intentionally select a plugin layout,
 omit `apm.yml` or keep it metadata-only, without `.apm/` or dependencies.
 
+A root `plugin.json` with the recognized Agent Plugins `$schema` takes
+precedence over a co-located `.claude-plugin/plugin.json`, unless the package
+has an `apm.yml` with an `.apm/` folder or declared dependencies. The package
+then installs only as a portable Agent Plugin: only the `copilot` target
+receives it; `claude`, `codex` and other targets receive nothing from it, even
+when `.claude-plugin/plugin.json` is valid. Without the root `plugin.json`, it
+installs as a Claude plugin collection.
+
 Claude plugin MCP files (`.mcp.json`, `mcp.json`, `.github/.mcp.json`, or JSON
 files named by `plugin.json` `mcpServers`) may use `{"mcpServers": {...}}` or a
 flat top-level server map whose values are all server objects. A file with no
@@ -400,9 +408,17 @@ Windsurf / Kiro; Antigravity commands are relative to `.agents/`, where
 Antigravity runs them). Native hook files contain only upstream schema fields; each
 merged target keeps APM reconciliation ownership in a sibling `apm-hooks.json`
 sidecar, so clones, contributors, and CI runners do not see the installer's
-machine-local absolute prefix. `apm install -g` (user-scope, e.g.
+machine-local absolute prefix. When the config already holds an entry identical
+to a hook, and the sidecar does not record it, install keeps that entry unowned
+(`[i] Kept`) instead of writing a second copy. It adopts the entry if it runs a
+script APM deployed for the package and the sidecar records nothing for it.
+An unreadable sidecar refuses the install; fix or remove it. `apm install -g` (user-scope, e.g.
 `~/.claude/settings.json`) rewrites `${PLUGIN_ROOT}` and relative `./`
-references so the user-scope config resolves without a fixed cwd. Where the
+references so the user-scope config resolves without a fixed cwd. On
+macOS/Linux each path a hook shell runs is one shell word: a space or other
+shell character in the home folder or a moved tool root (`CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`, `COPILOT_HOME`) is backslash-escaped, and `$HOME` is written
+`"$HOME"` only when the home path needs it. Where the
 harness documents POSIX shell execution, the path is anchored to `$HOME` on
 macOS/Linux (for example `$HOME/.claude/hooks/<pkg>/run.sh`) so the file stays
 identical across machines: Claude Code shell-form `command` (not `args` exec

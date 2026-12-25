@@ -18,6 +18,7 @@ from apm_cli.core.remediation import (
 )
 from apm_cli.deps.file_provenance import LOCAL_BUNDLE_OWNER
 from apm_cli.install.local_edits import (
+    edited_bundle_sentence,
     edited_file_remediations,
     exportable_edit_paths,
     install_keeps_edit,
@@ -191,9 +192,10 @@ def render_drift_text(
         files = [finding for finding in edited if not is_merged_hook_config(finding.path)]
         # Never destructive (RA-044): see install/local_edits.py.
         for bundle in sorted({finding.package == LOCAL_BUNDLE_OWNER for finding in files}):
-            choices = edited_file_remediations(
-                bundle=bundle, exportable=bool(exportable), user_scope=user_scope
-            )
+            if bundle:
+                lines.append(f"  {STATUS_SYMBOLS['info']} {edited_bundle_sentence()}")
+                continue
+            choices = edited_file_remediations(exportable=bool(exportable), user_scope=user_scope)
             lines.append(f"  {STATUS_SYMBOLS['info']} {either_sentence(*choices)}")
         manual = _kept_hook_remedies(findings, deploy_root, user_scope)
         for remedy in dict.fromkeys(line for remedies in manual.values() for line in remedies):

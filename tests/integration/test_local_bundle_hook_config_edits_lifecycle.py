@@ -15,9 +15,12 @@ TGT=copilot CHANGE=edited|unedited GATE=approved|revoked
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -48,6 +51,8 @@ pytestmark = [
 ]
 
 _EDIT = "\n"  # a trailing newline: the user's bytes, still a valid hook config
+# A drive letter in the recorded path once saved the file in place on Windows (#7838).
+_COPILOT_HOME = pytest.param("copilot-home", marks=pytest.mark.windows_compat)
 
 
 def _producer(world: MarketplacePackWorld) -> Path:
@@ -833,7 +838,7 @@ def _user_bundle(world: MarketplacePackWorld, tmp_path: Path, root: str):
 
 @pytest.mark.parametrize("change", ["edited", "unedited", "unhashed"])
 @pytest.mark.parametrize("path", ["revoke", "deny", "drop"])
-@pytest.mark.parametrize("root", ["default", "copilot-home"])
+@pytest.mark.parametrize("root", ["default", _COPILOT_HOME])
 def test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root(
     tmp_path: Path, apm_binary_path: Path, root: str, path: str, change: str
 ) -> None:
@@ -900,13 +905,9 @@ def test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root(
     assert _named(second, f"Kept hook config {shown} ") == (path == "drop" and change == "edited")
 
 
-@pytest.mark.parametrize("layout", ["linkhooks", "copilot-home"])
-def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation(
-    tmp_path: Path, apm_binary_path: Path, layout: str
-) -> None:
-    """-g with ~/.copilot/hooks a user link into dotfiles (#7289), or COPILOT_HOME outside
-    HOME (#7229): a withdrawn approval moves a bundle script no recorded hash proves
-    unedited aside under APM's state and names it; it is never deleted."""
+def _unhashed_outside_script(tmp_path: Path, apm_binary_path: Path, layout: str):
+    """An approved -g bundle whose x.sh lives through ~/.copilot/hooks linked into dotfiles
+    (#7289) or under COPILOT_HOME outside HOME (#7229), its lock row with no hash."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     home = world.isolated.home
     dotfiles = home / "dotfiles" / "copilot-hooks"
@@ -930,6 +931,20 @@ def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation
     rows = load_yaml(apm_home / "apm.lock.yaml")["local_deployed_file_hashes"]
     (row,) = [value for value in rows if value.endswith("/x.sh")]
     _strip_hash(world, apm_home, row)
+    return world, producer, apm_home, dotfiles, script, body
+
+
+@pytest.mark.parametrize("layout", ["linkhooks", _COPILOT_HOME])
+def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation(
+    tmp_path: Path, apm_binary_path: Path, layout: str
+) -> None:
+    """-g with ~/.copilot/hooks a user link into dotfiles (#7289), or COPILOT_HOME outside
+    HOME (#7229): a withdrawn approval moves a bundle script no recorded hash proves
+    unedited aside under APM's state and names it; it is never deleted."""
+    world, _producer_dir, apm_home, dotfiles, script, body = _unhashed_outside_script(
+        tmp_path, apm_binary_path, layout
+    )
+    home = world.isolated.home
     manifest = load_yaml(apm_home / "apm.yml")
     manifest["executables"] = {}
     dump_yaml(manifest, apm_home / "apm.yml")
@@ -949,3 +964,113 @@ def test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation
     if layout == "linkhooks":
         assert (dotfiles / "user-own-hooks.txt").read_text() == "mine\n"
         assert (home / ".copilot" / "hooks").is_symlink()
+
+
+@pytest.mark.parametrize("layout", ["linkhooks", "copilot-home"])
+def test_an_unhashed_script_outside_the_deploy_root_is_kept_on_a_drop(
+    tmp_path: Path, apm_binary_path: Path, layout: str
+) -> None:
+    """The same unproven script on a drop (a hookless reinstall): it is kept in place
+    and named (R94b), never deleted; the user's link and dotfiles stay."""
+    world, producer, _apm_home, dotfiles, script, body = _unhashed_outside_script(
+        tmp_path, apm_binary_path, layout
+    )
+    home = world.isolated.home
+    shutil.rmtree(producer / ".apm" / "hooks")
+    hookless, _ = _pack(world, producer, tmp_path, "1.0.1")
+
+    result = world.apm(world.isolated.work_root, "install", "-g", str(hookless), expect=None)
+
+    text = _squeezed(result)
+    assert result.returncode == 0, text
+    assert script.read_bytes() == body, "an unproven script was deleted on a drop"
+    assert _named(text, "Kept ") == 1, text
+    assert "x.sh: " in text and "(local bundle 'hookpkg')" in text, text
+    if layout == "linkhooks":
+        assert (dotfiles / "user-own-hooks.txt").read_text() == "mine\n"
+        assert (home / ".copilot" / "hooks").is_symlink()
+
+
+_TOOL_FOLDERS = {
+    "copilot": "COPILOT_HOME",
+    "claude": "CLAUDE_CONFIG_DIR",
+    "codex": "CODEX_HOME",
+}
+_TOOL_FILES = (  # the files of its own that the bundle deploys there
+    "copilot/hooks/hookpkg-hooks.json",
+    "copilot/hooks/scripts/hookpkg/hooks/scripts/x.sh",
+    "claude/hooks/hookpkg/hooks/scripts/x.sh",
+    "codex/hooks/hookpkg/hooks/scripts/x.sh",
+)
+
+
+@pytest.fixture(params=["same-drive", "another-drive"])
+def tools(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Path]:
+    """Where the tool folders go, outside the test's HOME: on its drive or on another one.
+
+    The Windows job has its own temp folder (``RUNNER_TEMP``) on ``D:``, the test's on ``C:``.
+    """
+    if request.param == "same-drive":
+        yield tmp_path / "tools"
+        return
+    other = Path(os.environ.get("RUNNER_TEMP") or tmp_path)
+    if other.drive.lower() == tmp_path.drive.lower():
+        pytest.skip("needs a RUNNER_TEMP on another drive than the test's folder")
+    with tempfile.TemporaryDirectory(dir=other, ignore_cleanup_errors=True) as folder:
+        yield Path(folder).resolve()
+
+
+@pytest.mark.windows_compat
+def test_each_withdrawal_saves_the_edited_files_of_tool_folders_outside_home(
+    tmp_path: Path, apm_binary_path: Path, tools: Path
+) -> None:
+    """-g with COPILOT_HOME, CLAUDE_CONFIG_DIR and CODEX_HOME outside HOME (#7838): a
+    withdrawn approval moves each edited config and script to its own new folder under
+    APM's state, as with the default folders. It never writes over a file: not the
+    user's own ``<file>.disabled``, not a copy an earlier withdrawal saved."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer = _producer(world)
+    targets = f"targets: [{', '.join(_TOOL_FOLDERS)}]"
+    manifest = (producer / "apm.yml").read_text(encoding="utf-8")
+    write(producer / "apm.yml", manifest.replace("targets: [copilot]", targets))
+    bundle, key = _pack(world, producer, tmp_path, "1.0.0")
+    home, work = world.isolated.home, world.isolated.work_root
+    apm_home = home / ".apm"
+    aside_root = apm_home / "disabled-hooks"
+    write(apm_home / "apm.yml", f"name: user\nversion: 0.1.0\n{targets}\n")
+    for folder, variable in _TOOL_FOLDERS.items():
+        (tools / folder).mkdir(parents=True)
+        world.env = {**world.env, variable: str(tools / folder)}
+    files = [tools / name for name in _TOOL_FILES]
+    own = [write(path.with_name(f"{path.name}.disabled"), "mine\n") for path in files]
+    saved: dict[Path, bytes] = {}
+
+    for number in (1, 2):
+        _allow(apm_home, key)
+        world.apm(work, "install", "-g", str(bundle))
+        for path in files:
+            path.write_bytes(path.read_bytes() + _EDIT.encode() * number)
+        edited = {path: path.read_bytes() for path in files}
+        withdrawn = load_yaml(apm_home / "apm.yml")
+        withdrawn["executables"] = {}
+        dump_yaml(withdrawn, apm_home / "apm.yml")
+
+        result = world.apm(work, "install", "-g", expect=None)
+
+        text = _squeezed(result)
+        assert result.returncode == 0, text
+        assert result.stdout.isascii() and result.stderr.isascii(), text
+        assert not [path for path in files if path.exists()], "an edited file is still active"
+        assert {path.read_text(encoding="utf-8") for path in own} == {"mine\n"}
+        copies = {path: path.read_bytes() for path in aside_root.rglob("*.disabled")}
+        assert saved.items() <= copies.items(), "a copy an earlier withdrawal saved changed"
+        new = copies.keys() - saved.keys()
+        for path in files:
+            below = f"/{path.relative_to(path.anchor).as_posix()}.disabled"
+            (copy,) = (found for found in new if found.as_posix().endswith(below))
+            assert copies[copy] == edited[path], "the saved copy differs from the edited file"
+            line = f"{path.as_posix()} of local bundle 'hookpkg' aside to {_rel(home, copy)}: "
+            assert line in text, text
+        assert len(copies) == len(files) * number, sorted(copies)
+        assert len({path.relative_to(aside_root).parts[0] for path in copies}) == len(copies)
+        saved = copies
