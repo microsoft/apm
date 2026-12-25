@@ -110,7 +110,7 @@ def test_a_root_no_spelling_keeps_literal_prints_the_placeholder_and_its_step(
 
     assert word == "<deploy-root>"
     assert step is not None and step.startswith("replace <deploy-root> with the path of ")
-    assert "a Windows shell would expand its name" in step
+    assert "Windows shells can interpret characters in its name" in step
 
 
 def test_the_vcs_metadata_remedy_under_root_repeats_the_bound_root_word(
