@@ -191,10 +191,10 @@ def _verify_hash_pin(
     Returns ``None`` when there is no pin, or the digest matches. On
     mismatch -- or on a structurally invalid pin, which is treated as a
     mismatch to stay fail-closed -- returns a :class:`PolicyFetchResult`
-    with ``outcome="hash_mismatch"`` that callers must propagate. The
-    hash is computed on the raw UTF-8 bytes that get parsed (matching
-    ``yaml.safe_load`` semantics) so a malicious mirror cannot bypass the
-    check by re-serializing semantically-equivalent YAML.
+    with ``outcome="hash_mismatch"`` that callers must propagate. For URL
+    and repository sources the hash is computed on the served bytes; local
+    files pass content with line endings normalized to LF (CRLF and CR
+    become LF).
     """
     if expected_hash is None:
         return None
@@ -1012,27 +1012,29 @@ def _load_from_file(path: Path, *, expected_hash: str | None = None) -> PolicyFe
 
     _opened_files.note_opened(path)  # the replay record keys it (#6475)
     try:
-        # Read raw bytes ourselves so we can verify the pin against the
-        # exact bytes on disk (no universal-newline translation), matching
-        # the on-the-wire semantics used by the URL/repo fetchers.
+        # One read feeds both hash check and parser. Local files hash content
+        # with line endings normalized to LF; URL/repo keep served bytes.
         raw_bytes = path.read_bytes()
-        content = raw_bytes.decode("utf-8")
+        normalized = raw_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        content = normalized.decode("utf-8")
     except Exception as e:
         return PolicyFetchResult(
-            error=f"Failed to read {path}: {e}",
-            outcome="cache_miss_fetch_fail",
+            error=f"Failed to read {path}: {e}", outcome="cache_miss_fetch_fail"
         )
-
     source_label = f"file:{path}"
-    mismatch = _verify_hash_pin(raw_bytes, expected_hash, source_label)
+    mismatch = _verify_hash_pin(normalized, expected_hash, source_label)
     if mismatch is not None:
+        if b"\r" in raw_bytes and mismatch.raw_bytes_hash:
+            mismatch.error = (
+                f"{mismatch.error}. Local policy files are hashed with LF line "
+                f"endings; use {mismatch.raw_bytes_hash}"
+            )
         return mismatch
-
     try:
         policy, warnings = load_policy(content)
         outcome = "empty" if _is_policy_empty(policy) else "found"
         actual_hash = (
-            _compute_hash_normalized(raw_bytes, expected_hash)
+            _compute_hash_normalized(normalized, expected_hash)
             if expected_hash is not None
             else None
         )

@@ -274,3 +274,57 @@ class TestPolicyGateHashMismatch:
 # =====================================================================
 # read_project_policy_hash_pin: end-to-end IO
 # =====================================================================
+
+
+class TestLocalFileLineEndingNormalization:
+    """Local policy files hash content with line endings normalized to LF."""
+
+    @pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
+    def test_local_file_hashes_lf_normalized_content_in_one_read(
+        self, tmp_path: Path, ending: bytes
+    ) -> None:
+        from apm_cli.policy.discovery import _load_from_file
+
+        lf_bytes = b"name: test-policy\nversion: '1.0'\nenforcement: block\n"
+        variant_bytes = lf_bytes.replace(b"\n", ending)
+        lf_pin = f"sha256:{compute_policy_hash(lf_bytes)}"
+
+        lf_path = tmp_path / "lf.yml"
+        lf_path.write_bytes(lf_bytes)
+        expected = _load_from_file(lf_path, expected_hash=lf_pin)
+        assert expected.found and expected.policy is not None
+
+        variant_path = tmp_path / "variant.yml"
+        variant_path.write_bytes(variant_bytes)
+        real_read_bytes = Path.read_bytes
+        reads: list[Path] = []
+
+        def counting_read_bytes(self: Path) -> bytes:
+            if self == variant_path:
+                reads.append(self)
+            return real_read_bytes(self)
+
+        with patch.object(Path, "read_bytes", counting_read_bytes):
+            result = _load_from_file(variant_path, expected_hash=lf_pin)
+
+        assert reads == [variant_path]
+        assert result.found
+        assert result.raw_bytes_hash == lf_pin
+        assert result.policy == expected.policy
+
+    def test_local_crlf_mismatch_names_lf_pin(self, tmp_path: Path) -> None:
+        from apm_cli.policy.discovery import _load_from_file
+
+        lf_bytes = b"name: test-policy\nversion: '1.0'\nenforcement: block\n"
+        crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+        lf_pin = f"sha256:{compute_policy_hash(lf_bytes)}"
+        crlf_pin = f"sha256:{compute_policy_hash(crlf_bytes)}"
+
+        path = tmp_path / "apm-policy.yml"
+        path.write_bytes(crlf_bytes)
+        result = _load_from_file(path, expected_hash=crlf_pin)
+
+        assert not result.found
+        assert result.outcome == "hash_mismatch"
+        assert "Local policy files are hashed with LF line endings" in (result.error or "")
+        assert lf_pin in (result.error or "")

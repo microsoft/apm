@@ -1,0 +1,21 @@
+{
+  "issue": 8035,
+  "pr": 8042,
+  "fixed_in": "Unreleased",
+  "summary": "Local `apm-policy.yml` `policy.hash` verification depended on line endings: `_load_from_file()` originally translated line endings via `read_text()` while the mismatch message gave no LF hint, and raw-byte hashing broke pins across CRLF/LF checkouts (including Windows). Local policy files now read once and hash content with line endings normalized to LF (CRLF and CR become LF), and mismatches on files containing CR explain that local files use LF line endings and name the LF pin. URL and repository sources continue hashing the served bytes.",
+  "failure_modes": [
+    "portability",
+    "outcome"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_policy_hash_lf_lifecycle.py::test_local_policy_hash_accepts_lf_and_crlf_with_lf_pin",
+    "tests/unit/policy/test_policy_hash_pin.py::TestLocalFileLineEndingNormalization::test_local_file_hashes_lf_normalized_content_in_one_read",
+    "tests/unit/policy/test_policy_hash_pin.py::TestLocalFileLineEndingNormalization::test_local_crlf_mismatch_names_lf_pin"
+  ],
+  "why_missed": "No test pinned a local policy file containing CRLF or lone-CR bytes and verified both cross-platform LF-normalized acceptance and the mismatch hint naming the LF pin.",
+  "negative_control": "On main 9f160127, a CRLF local policy file pinned with its raw CRLF bytes fails with hash_mismatch without the LF-normalization hint line. With raw-byte hashing (1e22f142), Windows Compatibility Gate failed test_additions_tighten_one_another_in_order_over_pinned_base when Path.write_text() emitted CRLF against an LF pin; a wrong pin still fails closed with hash_mismatch."
+}
