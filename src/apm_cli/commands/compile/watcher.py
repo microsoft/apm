@@ -184,6 +184,7 @@ class APMFileHandler:
         self.reported_failure: tuple[int, int, int] | None = None
         self.empty_recheck: threading.Timer | None = None
         self._empty_rechecks: dict[str, threading.Timer] = {}
+        self._empty_recheck_tokens: dict[str, object] = {}
         self._pending_empty: set[str] = set()
         self._pending_lock = threading.Lock()
         self.rebuilding = threading.Lock()
@@ -275,6 +276,7 @@ class APMFileHandler:
             if current_time - self.last_compile < self.debounce_delay:
                 return
             self._pending_empty.discard(src_path)
+            self._empty_recheck_tokens.pop(src_path, None)
             self.last_compile = current_time
         self._recompile(src_path)
 
@@ -283,18 +285,30 @@ class APMFileHandler:
         previous = self._empty_rechecks.pop(src_path, None)
         if previous is not None:
             previous.cancel()
-        timer = threading.Timer(self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved))
+        token = object()
+        self._empty_recheck_tokens[src_path] = token
+        timer = threading.Timer(
+            self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved, token)
+        )
         timer.daemon = True
         self._empty_rechecks[src_path] = timer
         self.empty_recheck = timer
         timer.start()
 
-    def _rebuild_if_unchanged(self, src_path: str, saved: tuple[int, int, int]) -> None:
+    def _rebuild_if_unchanged(
+        self, src_path: str, saved: tuple[int, int, int], token: object | None = None
+    ) -> None:
         with self._pending_lock:
+            if token is not None and self._empty_recheck_tokens.get(src_path) is not token:
+                return  # a newer event re-armed or cleared this path before acquiring the lock
             self._empty_rechecks.pop(src_path, None)
+            self._empty_recheck_tokens.pop(src_path, None)
             still_pending = src_path in self._pending_empty
             self._pending_empty.discard(src_path)
-            if _save_signature(src_path) != saved and not still_pending:
+            current = _save_signature(src_path)
+            if current is None:
+                return  # file vanished or moved away before the timer settled
+            if current != saved and not still_pending:
                 return  # a later write completed the save, and its own event rebuilt it
             self.last_compile = time.time()
         self._recompile(src_path)

@@ -143,6 +143,50 @@ def test_emptied_primitive_still_rebuilds_when_another_file_consumes_debounce(
     assert rebuilt == [str(second), str(first)]
     assert first.read_text(encoding="ascii") == "A final\n"
     assert second.read_text(encoding="ascii") == "B\n"
+
+
+def test_obsolete_recheck_callback_does_not_clear_replacement_timer(tmp_path: Path) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("", encoding="ascii")
+    handler, rebuilt = _handler()
+    handler.debounce_delay = 0.1
+
+    handler.on_modified(_event(target))
+    first_token = handler._empty_recheck_tokens[str(target)]
+    handler.on_modified(_event(target))  # re-arms with a replacement token
+    second_token = handler._empty_recheck_tokens[str(target)]
+    assert second_token is not first_token
+
+    # Simulate the cancelled first callback waking up after the replacement was armed.
+    handler._rebuild_if_unchanged(str(target), (0, 0, 0), first_token)
+    assert rebuilt == []
+    assert str(target) in handler._pending_empty
+    assert handler._empty_recheck_tokens[str(target)] is second_token
+
+    target.write_text("Prefer tabs.\n", encoding="ascii")
+    handler.last_compile = 1e18  # force completing write to be debounced
+    handler.on_modified(_event(target))
+    assert handler.empty_recheck is not None
+    handler.empty_recheck.join(timeout=5)
+
+    assert rebuilt == [str(target)]
+    assert target.read_text(encoding="ascii") == "Prefer tabs.\n"
+
+
+def test_truncated_file_vanished_before_timer_settles_never_rebuilds(tmp_path: Path) -> None:
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("", encoding="ascii")
+    handler, rebuilt = _handler()
+    handler.debounce_delay = 0.05
+
+    handler.on_modified(_event(manifest))
+    manifest.unlink()
+    assert handler.empty_recheck is not None
+    handler.empty_recheck.join(timeout=5)
+
+    assert rebuilt == []
+    assert handler.last_compile == 0.0
+    assert not manifest.exists()
     assert not (tmp_path / "apm.yml").exists()
 
 
