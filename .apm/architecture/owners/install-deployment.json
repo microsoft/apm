@@ -300,6 +300,7 @@
         "src/apm_cli/install/scoped_resolver.py",
         "src/apm_cli/install/skill_pin_identity.py",
         "src/apm_cli/install/skill_winners.py",
+        "src/apm_cli/install/split_registry_id.py",
         "src/apm_cli/integration/same_name_winners.py",
         "src/apm_cli/integration/skill_selection.py"
       ],
@@ -452,7 +453,8 @@
         "src/apm_cli/security/executables_support.py",
         "src/apm_cli/security/exec_kinds.py",
         "src/apm_cli/install/local_bundle_pending.py",
-        "src/apm_cli/install/exec_skip_reasons.py"
+        "src/apm_cli/install/exec_skip_reasons.py",
+        "src/apm_cli/commands/approve_unlocked.py"
       ],
       "guards": ["install-deployment-approval-store-identity",
         "install-deployment-approve-command",
@@ -524,8 +526,11 @@
     {
       "id": "retired-render-stale",
       "decision": "Audit stale-render proof: a drifted file is stale, not drift, only when its lock hash matches and its bytes equal a retired renderer's output for the same locked inputs; the add-only retired render table (#6382)",
-      "owner": "install/retired_renders.py (RETIRED_RENDERS, note_render_inputs, mark_stale, split_stale, stale_check)",
-      "selectors": ["src/apm_cli/install/retired_renders.py"],
+      "owner": "install/retired_renders.py (RETIRED_RENDERS, note_render_inputs, mark_stale, split_stale, stale_check) + install/retired_render_sources.py (source lookup helpers)",
+      "selectors": [
+        "src/apm_cli/install/retired_renders.py",
+        "src/apm_cli/install/retired_render_sources.py"
+      ],
       "guards": ["install-deployment-retired-render-stale"]
     },
     {

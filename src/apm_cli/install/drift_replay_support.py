@@ -9,8 +9,15 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
+from collections.abc import Collection
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from shutil import copytree, rmtree
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from apm_cli.deps.lockfile import LockFile
 
 
 def _owned_entries_by_source(canonical: bytes) -> dict[str | None, list[str]]:
@@ -208,6 +215,139 @@ def own_scope(pair: tuple[bytes, ...], targets, rel: str, project_root: Path) ->
         return json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
     return tuple(one(side) for side in pair)
+
+
+@dataclass(frozen=True)
+class HookRecordReplay:
+    """The hook records a replay compares, judged as install would judge them (#7843).
+
+    Install writes no second copy of a hook when the project config already
+    holds an identical entry it neither recorded nor adopts, and records nothing
+    for it. Only identical content counts.
+    """
+
+    scratch_root: Path
+    project_root: Path
+    specs: dict  # merged config path -> (record path, event container key)
+    targets: tuple
+    tracked: Collection[str]  # the paths the lockfile claims
+    lockfile: LockFile
+
+    def rows(self, config_rel: str) -> tuple[bytes, bytes]:
+        """This scope's expected and recorded rows of a merged config."""
+        from apm_cli.utils.normalization import _normalize
+        from apm_cli.utils.path_security import read_regular_file
+
+        sidecar_rel = self.specs[config_rel][0]
+        record = self.project_root / sidecar_rel
+        expected, recorded = self.expected(config_rel), b"{}"
+        if expected != b"{}" or os.path.lexists(record):
+            raw = read_regular_file(record, follow_links=True)  # sealed-source-exempt: hook record
+            recorded = _normalize(raw)
+        # This scope's rows only, before the duplicate check (#5658).
+        return own_scope((expected, recorded), self.targets, sidecar_rel, self.project_root)
+
+    def expected_record(self, sidecar_rel: str) -> bytes:
+        """The expected bytes of the record *sidecar_rel* itself."""
+        return self.expected(next(c for c, spec in self.specs.items() if spec[0] == sidecar_rel))
+
+    def expects_none(self, rel: str) -> bool:
+        """Whether *rel* is a record rightly missing: unowned entries satisfy every row."""
+        if all(rel != record for record, _ in self.specs.values()):
+            return False
+        try:
+            return self.expected_record(rel) == b"{}"
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def expected(self, config_rel: str) -> bytes:
+        """The replayed record of *config_rel*, less each row an unowned entry satisfies."""
+        from apm_cli.integration.hook_ownership import read_hook_object
+
+        sidecar_rel, container = self.specs[config_rel]
+        replayed = read_hook_object(self.scratch_root / sidecar_rel)
+        recorded = read_hook_object(self.project_root / sidecar_rel)  # {} when missing
+        live = read_hook_object(self.project_root / config_rel).get(container)
+        rendered = read_hook_object(self.scratch_root / config_rel).get(container)
+        rows = [row for event in recorded for row in _hook_rows(recorded, event)]
+        recorded_owners = {o for row in rows if isinstance(o := row.get("_apm_source"), str)}
+        adopts = self._adoption(config_rel, recorded_owners)
+        left = {}
+        for event, entries in replayed.items():
+            if isinstance(entries, list):
+                satisfied = _satisfied_rows(
+                    event,
+                    _hook_rows(recorded, event),
+                    [e for e in _hook_rows(live, event) if "_apm_source" not in e],
+                    _hook_rows(rendered, event),
+                    adopts,
+                )
+                kept = [row for row in entries if not (isinstance(row, dict) and satisfied(row))]
+                if entries and not kept:
+                    continue  # an event install would not record either
+                entries = kept
+            left[event] = entries
+        return json.dumps(left).encode()
+
+    def _adoption(self, config_rel: str, recorded_owners: set):
+        """Whether install adopts an exact twin of a row, by its own rule: adoption_pattern."""
+        from apm_cli.integration.hook_merge_keeps import adoption_pattern, runs_script
+        from apm_cli.integration.hook_ownership import (
+            dependency_hook_source_marker,
+            target_user_scope,
+        )
+
+        root, path = self.project_root, os.path.abspath(self.project_root / config_rel)
+        target = next(t for t in self.targets if path in merged_config_paths(root, [t]))
+        user_scope = target_user_scope(target)
+        folders = {}
+        for locked in self.lockfile.get_package_dependencies():
+            ref = locked.to_dependency_ref()
+            folders[dependency_hook_source_marker(ref)] = ref.get_install_path(Path("m")).name
+        patterns: dict = {}
+
+        def adopts(event: str, row: dict) -> bool:
+            owner = row.get("_apm_source")
+            if not isinstance(owner, str):
+                return False
+            if owner not in patterns:
+                # A root-local owner is "_local" or "_local/<project name>".
+                name = folders.get(owner, owner.rpartition("/")[2])
+                recorded = owner in recorded_owners
+                patterns[owner] = adoption_pattern(
+                    recorded, self.tracked, name, target, root, user_scope
+                )
+            pattern = patterns[owner]
+            return pattern is not None and runs_script(event, row, pattern)
+
+        return adopts
+
+
+def _hook_rows(events, event: str) -> list[dict]:
+    """The entries of *event*, ignoring malformed shapes."""
+    entries = events.get(event) if isinstance(events, dict) else None
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
+def _satisfied_rows(event: str, recorded: list, unmarked: list, rendered: list, adopts):
+    """A test for one event's replayed rows, over content counted once: whether an
+    identical entry no record claims stands in for the row."""
+    from apm_cli.integration.hook_merge_keeps import _body
+    from apm_cli.integration.hook_ownership import _content_key
+
+    known = {json.dumps(row, sort_keys=True) for row in recorded}
+    spare = Counter(map(_content_key, unmarked))
+    spare.subtract(Counter(map(_content_key, recorded)))
+    written = {_body(entry) for entry in rendered}  # adoption is byte-exact
+    exact = {_content_key(entry) for entry in unmarked if _body(entry) in written}
+
+    def satisfied(row: dict) -> bool:
+        key = _content_key(row)
+        if spare[key] <= 0 or json.dumps(row, sort_keys=True) in known:
+            return False
+        return not (key in exact and adopts(event, row))
+
+    return satisfied
 
 
 def own_hook_entries_remain(project_root: Path, rel: str, spec, targets) -> bool:

@@ -480,8 +480,10 @@ def download_registry_package(ctx: Any, dep_ref: Any, target_path: Path, locked_
     A moved version may lock new content; an unchanged version must match
     the locked ``resolved_hash``, as an unchanged commit must match its
     locked content hash (#4125). A mismatch removes the download and fails
-    closed before anything is deployed or locked.
+    closed before anything is deployed or locked. A row that records another
+    package under the same key says nothing about these bytes (#7758).
     """
+    from apm_cli.drift import splits_id_alike
     from apm_cli.install.registry_wiring import get_registry_resolver, record_registry_selection
 
     resolver = get_registry_resolver(ctx)
@@ -494,6 +496,7 @@ def download_registry_package(ctx: Any, dep_ref: Any, target_path: Path, locked_
     if (
         not expected
         or not actual
+        or not splits_id_alike(dep_ref, locked_dep)
         or not locked_version_unchanged(locked_dep, version)
         or expected.removeprefix("sha256:").lower() == actual.removeprefix("sha256:").lower()
     ):

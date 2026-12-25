@@ -669,6 +669,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/approve_unlocked.py::unlocked_packages_remedy | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lockfile-missing"
+      ],
+      "step": "E02:8",
+      "outcome": "the printed install, run after apm.lock.yaml was deleted, records lifecycle/p-exec in apm.lock.yaml again"
+    },
+    {
       "id": "src/apm_cli/commands/audit.py::_audit_additions | apm audit --ci --policy-add REF",
       "command": "apm audit --ci --policy-add REF",
       "placeholders": []
@@ -4802,6 +4812,13 @@
       "catalog": [
         "materialized-manifest-invalid"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/split_registry_id.py::split_id_notices | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "step": "E06:7",
+      "outcome": "with the longer id declared as printed, apm install deploys that package's skill, removes the other one and prints no notice"
     },
     {
       "id": "src/apm_cli/install/target_filter.py::warn_target_reconcile_failure | apm install",

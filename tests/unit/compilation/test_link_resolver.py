@@ -14,6 +14,7 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.compilation.link_resolver import (
+    LINK_PATH_TARGET,
     LinkResolutionContext,
     UnifiedLinkResolver,
     _resolve_path,
@@ -354,6 +355,44 @@ class TestCompilationLinkResolution:
         # Should point directly to source location
         # From backend/AGENTS.md to .apm/context/api.context.md
         assert ".apm/context/api.context.md" in result
+
+    def test_parenthesised_context_filename_resolves(self, resolver, base_dir):
+        """#7705: a balanced ``(v2)`` in the filename is part of the target."""
+        context_path = base_dir / ".apm" / "context" / "manual(v2).context.md"
+        context_path.parent.mkdir(parents=True, exist_ok=True)
+        context_path.write_text("# Manual", encoding="utf-8")
+        resolver.context_registry["manual(v2).context.md"] = context_path
+
+        content = "[Versioned](../context/manual(v2).context.md)"
+        source_file = base_dir / ".apm" / "instructions" / "demo.instructions.md"
+        source_file.parent.mkdir(parents=True, exist_ok=True)
+        result = resolver.resolve_links_for_compilation(
+            content=content,
+            source_file=source_file,
+            compiled_output=base_dir / "AGENTS.md",
+        )
+
+        compiled = base_dir / "AGENTS.md"
+        compiled.write_text(result, encoding="utf-8")
+        assert compiled.read_text(encoding="utf-8") == (
+            "[Versioned](.apm/context/manual(v2).context.md)"
+        )
+        assert validate_link_targets(content, source_file.parent) == []
+
+    def test_angle_bracket_target_is_still_matched(self, base_dir):
+        """#7707 review: ``<x(y.md>`` keeps matching, as before the fix."""
+        source = base_dir / "AGENTS.md"
+        source.write_text("[a](<x(y.md>)", encoding="utf-8")
+        content = source.read_text(encoding="utf-8")
+        assert UnifiedLinkResolver.LINK_PATTERN.findall(content) == [("a", "<x(y.md>")]
+        assert LINK_PATH_TARGET.findall(content) == ["<x(y.md>"]
+
+    def test_two_level_nested_parentheses_are_skipped(self, base_dir):
+        """#7707 review: one balanced level only; ``x((y)).md`` is not a link."""
+        source = base_dir / "AGENTS.md"
+        source.write_text("[a](x((y)).md)", encoding="utf-8")
+        content = source.read_text(encoding="utf-8")
+        assert UnifiedLinkResolver.LINK_PATTERN.findall(content) == []
 
 
 class TestContextValidation:

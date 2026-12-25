@@ -4,7 +4,7 @@
     "src/apm_cli/install/deploy_snapshot.py": 6,
     "src/apm_cli/install/deployment_plan.py": 1,
     "src/apm_cli/install/diff_apply.py": 3,
-    "src/apm_cli/install/drift.py": 3,
+    "src/apm_cli/install/drift.py": 2,
     "src/apm_cli/install/drift_records.py": 1,
     "src/apm_cli/install/drift_replay_support.py": 5,
     "src/apm_cli/install/helpers/gitattributes.py": 1,
