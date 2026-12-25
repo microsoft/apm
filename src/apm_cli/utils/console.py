@@ -280,7 +280,7 @@ def write_aborted() -> None:
 # about git still wraps. A hint that prints a new tool needs its name in this list.
 _COMMAND = re.compile(
     r"(?<!\.)\bapm |(?:^ +|: +|['\"`(])"
-    r"(?:az|chmod|claude|codex|export|gh|git|mv|npm|npx|pip|printf|python3?|rm|ssh-add|sudo|uv|"
+    r"(?:az|chmod|claude|codex|export|gh|git|mkdir|mv|npm|npx|pip|printf|python3?|rm|ssh-add|sudo|uv|"
     r"Remove-Item) ",
     re.MULTILINE,
 )
