@@ -9,15 +9,19 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
+from apm_cli.install import local_bundle_hook_configs as hook_configs
 from apm_cli.install.local_bundle_hook_configs import (
     config_key,
     disabled_hooks_root,
     move_aside,
     moved_aside_notice,
+    set_aside_edited_scripts,
+    settle_edited_configs,
 )
 from apm_cli.utils.path_security import PathTraversalError
 
@@ -145,3 +149,100 @@ def test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back(
         f"If you still need it, reinstall a version of local bundle 'b' that ships its hooks "
         f"('{command}'), then copy {shown} back to {_VALUE}."
     ) in notice, notice
+
+
+@pytest.mark.parametrize(
+    "raw_value",
+    [
+        "C:/tools/copilot/hooks/b.json",
+        "C:\\tools\\copilot\\hooks\\b.json",
+    ],
+    ids=["forward-slash-drive", "backslash-drive"],
+)
+def test_move_aside_strips_windows_drive_for_pure_windows_path_on_any_os(
+    tmp_path: Path, raw_value: str
+) -> None:
+    """Proves the Windows drive case on Linux CI with PureWindowsPath (#7886):
+    dropping the drive keeps the saved copy inside APM's stamp folder."""
+    config = _config(tmp_path / "tool", "edited")
+    home = tmp_path / "home"
+
+    moved = move_aside(home, config, raw_value, lock_dir=home / ".apm", stamp="S")
+
+    folder = home / ".apm" / "disabled-hooks" / "S"
+    rel = moved.relative_to(folder).as_posix()
+    assert not PureWindowsPath(rel).anchor
+    win_folder = PureWindowsPath("C:/Users/me/.apm/disabled-hooks/S")
+    win_aside = win_folder / PureWindowsPath(rel)
+    assert win_aside.is_relative_to(win_folder)
+    assert moved.read_text(encoding="utf-8") == "edited"
+    assert not config.exists()
+
+
+def test_settle_edited_configs_names_and_skips_traversal_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lockfile hook config path that would leave APM's folder is named and skipped,
+    not fatal, and nothing is written outside APM's folder (#7886)."""
+    config = _config(tmp_path, "edited")
+    bad_row = "../../outside.json"
+    state = SimpleNamespace(hook_files={bad_row})
+    warnings: list[str] = []
+    logger = SimpleNamespace(warning=warnings.append)
+    monkeypatch.setattr(hook_configs, "bundle_config_path", lambda _root, _val, _t: config)
+
+    retirable, retained, unmoved = settle_edited_configs(
+        tmp_path,
+        (),
+        state,
+        [bad_row],
+        {bad_row: "sha256:0000"},
+        tmp_path,
+        "b",
+        True,
+        "denied",
+        (None, logger, False),
+    )
+
+    assert retirable == ()
+    assert retained == set()
+    assert unmoved == {bad_row}
+    assert len(warnings) == 1
+    assert bad_row in warnings[0]
+    assert warnings[0].isascii()
+    assert config.exists()
+    assert not (tmp_path.parent.parent / "outside.json.disabled").exists()
+
+
+def test_set_aside_edited_scripts_names_and_skips_traversal_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lockfile hook script path that would leave APM's folder is named and skipped,
+    not fatal, and nothing is written outside APM's folder (#7886)."""
+    script = tmp_path / ".github" / "hooks" / "b" / "run.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("echo edited\n", encoding="utf-8")
+    bad_row = "../../outside.sh"
+    warnings: list[str] = []
+    logger = SimpleNamespace(warning=warnings.append)
+    from apm_cli.install import local_bundle_hook_trust
+
+    monkeypatch.setattr(
+        local_bundle_hook_trust, "_script_path", lambda _root, _val, _t: (script, tmp_path)
+    )
+
+    failed = set_aside_edited_scripts(
+        tmp_path,
+        [bad_row],
+        {bad_row: "sha256:0000"},
+        (),
+        tmp_path,
+        ("b", "denied", None, logger, False),
+    )
+
+    assert failed == {bad_row}
+    assert len(warnings) == 1
+    assert bad_row in warnings[0]
+    assert warnings[0].isascii()
+    assert script.exists()
+    assert not (tmp_path.parent.parent / "outside.sh.disabled").exists()
