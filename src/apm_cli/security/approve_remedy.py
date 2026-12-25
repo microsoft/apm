@@ -164,6 +164,8 @@ def match_declarations(declarations: Iterable[Any], keys: Iterable[str]) -> dict
                     for name in (d.package_key, d.original_identity)
                     if name
                     and canonical_exec_identity(_strip_version(name)) == wanted
+                    # Guards only a spelling approve cannot resolve: once a key resolves, this
+                    # fallback is never reached, so no cell observes it directly (5055371353).
                     and _port(name) != _port(key)
                 }
             )
