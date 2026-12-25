@@ -154,12 +154,14 @@ APM cannot certify yields a report with only the failed
 does not cover the default-mode scan report or the error envelope.
 `-f json` in default (non-`--ci`) mode includes a top-level `"passed"`
 boolean alongside the existing `summary` and finding list. It is true only when
-`exit_code` is 0, no drift was found and the drift check ran, so it can be false
-at exit `0` while drift is advisory. Drift is listed under `drift`, in the same
-shape as `--ci`; the key is absent when none was found. A drift check that could
-not run, or that a cold install cache skipped, makes `coverage.complete` false
-and is named in `coverage.not_run` (`subject`, `reason`). `--no-drift` is your
-opt-out and changes none of these. Deployment-owner integrity findings render in every format --
+`exit_code` is 0, no drift was found and no drift check was reported as not run,
+so it can be false at exit `0` while drift is advisory. Drift is listed under
+`drift`, in the same shape as `--ci`; the key is absent when none was found.
+A drift check that could not run, or that a cold install cache skipped, makes
+`coverage.complete` false and is named in `coverage.not_run` (`subject`, `reason`).
+`--no-drift`, `--file` and explicit `PACKAGE` audits do not attempt drift and
+retain their existing content-scan verdict. Deployment-owner integrity findings
+render in every format --
 text, JSON, SARIF, and markdown -- as a `deployment-owner` category entry
 naming the locator, its invalid owner(s), and the remediation.
 
