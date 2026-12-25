@@ -371,6 +371,7 @@ def test_shared_apm_minted_token_requests_only_contents_read() -> None:
 
     requested = {key: value for key, value in mint["with"].items() if key.startswith("permission-")}
     assert requested == {"permission-contents": "read"}
+    assert "permission-contents: read" in SHARED_APM.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
