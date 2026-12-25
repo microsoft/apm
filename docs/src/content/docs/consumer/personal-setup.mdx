@@ -94,10 +94,11 @@ may change.
    ```
 
 5. **Check.** `apm list` shows your copies next to the team's, and `git status`
-   stays clean. It builds these sections from every copy it inventories, not
-   only the ones your profile wrote, so a folder that holds no copy has no
-   section even when the team targets it. The dry run in step 3, not the
-   presence of a folder here, is what identifies this profile's destinations.
+   stays clean. It builds its sections from the copies it knows about, not
+   only the ones your profile wrote, so a folder with no copy on disk or in the
+   lockfile has no section, even when the team targets it. The dry run in
+   step 3, not the presence of a folder here, is what identifies this profile's
+   destinations.
    Several harnesses can share one folder, so the number of sections is not the
    number of harnesses:
 
