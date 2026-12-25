@@ -975,8 +975,9 @@ def test_explicit_ssh_cli_argument_with_protocol_fallback_tries_ssh_then_https(
     assert result.result.returncode == 1, result.output
     urls = [u for _, u in result.git_calls]
     assert urls and urls[0].startswith("git@github.com:"), urls
-    first_https = next((i for i, u in enumerate(urls) if u.startswith("https://")), len(urls))
-    assert all(u.startswith("git@github.com:") for u in urls[:first_https]), urls
+    https = [i for i, u in enumerate(urls) if u.startswith("https://")]
+    assert https, urls  # the fallback reached HTTPS, after SSH
+    assert all(u.startswith("git@github.com:") for u in urls[: https[0]]), urls
     assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before
 
 

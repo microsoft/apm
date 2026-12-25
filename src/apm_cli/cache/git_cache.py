@@ -1676,21 +1676,8 @@ class GitCache:
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
-            if is_partial and remote_url == self._contacts.get(url):
-                # A filtered fetch by URL records that URL as a promisor remote; the
-                # bare's own origin stays its only one (#7483).
-                run_git_text(
-                    [
-                        git_exe,
-                        *_safe_git_args(),
-                        *("--git-dir", str(bare_dir), "config", "--remove-section"),
-                        f"remote.{remote_url}",
-                    ],
-                    capture_output=True,
-                    timeout=10,
-                    env=cached_repo_env(tried[-1][1]),
-                    stdin=subprocess.DEVNULL,
-                )
+            if is_partial:
+                self._drop_contact_promisor(bare_dir, url, remote_url, tried[-1][1])
 
         start = self._contact(url)
         try:
@@ -1717,9 +1704,33 @@ class GitCache:
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
+            if is_partial:
+                self._drop_contact_promisor(bare_dir, requested, url, fetch_env)
         else:
             if tried[-1][0] not in (url, start):
                 self._record_move(bare_dir, url, tried[-1][0])
+
+    def _drop_contact_promisor(self, bare_dir: Path, url: str, fetched: str, env) -> None:
+        """Forget the promisor remote a filtered fetch over *url*'s contact recorded (#7483).
+
+        Git records a URL fetched with a filter as a promisor remote; the bare's own
+        origin stays its only one, so a later run still trusts the bare.
+        """
+        from ..utils.git_env import get_git_executable
+
+        if fetched != self._contacts.get(url):
+            return
+        run_git_text(
+            [
+                get_git_executable(),
+                *_safe_git_args(),
+                *("--git-dir", str(bare_dir), "config", "--remove-section", f"remote.{fetched}"),
+            ],
+            capture_output=True,
+            timeout=10,
+            env=cached_repo_env(env),
+            stdin=subprocess.DEVNULL,
+        )
 
     def _bare_trusted(
         self, bare_dir: Path, *, url: str | None = None, env: dict[str, str] | None = None

@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from apm_cli.core.ssh_origins import note_ssh_source
 from apm_cli.install import registry_wiring
 from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
 from apm_cli.models.dependency.reference_support import (
@@ -115,10 +116,9 @@ def resolve_parsed_dependency_reference(
                 allow_insecure=allow_insecure,
             )
         return dependency_reference_cls.from_web_source(web_source), True
-    dep_ref = marketplace_dep_ref or dependency_reference_cls.parse(package)
-    if marketplace_dep_ref is None:
-        from apm_cli.core.ssh_origins import note_ssh_source
-
+    dep_ref = marketplace_dep_ref
+    if dep_ref is None:
+        dep_ref = dependency_reference_cls.parse(package)
         note_ssh_source(dep_ref)  # apm.yml keeps the shorthand; this run keeps SSH (#7482)
     if (
         marketplace_dep_ref is None
