@@ -168,6 +168,7 @@ def test_editor_swap_backup_and_probe_files_never_rebuild(
     assert "backup" not in (project / "AGENTS.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.platform_sensitive  # FSEvents vs inotify report the move apart
 def test_moving_apm_yml_away_neither_crashes_nor_rebuilds(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -186,6 +187,7 @@ def test_moving_apm_yml_away_neither_crashes_nor_rebuilds(
     assert (project / "apm.yml.bak").is_file()
 
 
+@pytest.mark.platform_sensitive  # FSEvents vs inotify report the move apart
 def test_moving_apm_yml_back_rebuilds(tmp_path: Path, apm_binary_path: Path) -> None:
     log = tmp_path / "watch.log"
 

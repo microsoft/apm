@@ -19,8 +19,9 @@
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_moving_apm_yml_outside_project_warns_and_does_not_rebuild",
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_nested_manifest_create_with_root_absent_does_not_rebuild",
     "tests/unit/commands/compile/test_watch_editor_save_events.py::test_modified_non_primitive_and_non_md_files_are_ignored",
-    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_modified_primitive_and_apm_yml_rebuild_with_debounce"
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_modified_primitive_and_apm_yml_rebuild_with_debounce",
+    "tests/unit/commands/compile/test_watch_missing_manifest_event.py::test_an_event_for_a_missing_apm_yml_warns_once_and_rebuilds_only_when_it_returns"
   ],
   "why_missed": "Unit tests for APMFileHandler.on_modified passed nonexistent string paths instead of real files on disk, so an existence check was never exercised, and the Linux/Windows integration runner does not emit modify events on os.replace away.",
-  "negative_control": "Without the existence check in APMFileHandler.on_modified, unit tests dispatching on_modified for a missing apm.yml call _recompile instead of warning once, and macOS FSEvents rebuilds on test_moving_apm_yml_away_neither_crashes_nor_rebuilds."
+  "negative_control": "On main beed596d src, test_an_event_for_a_missing_apm_yml_warns_once_and_rebuilds_only_when_it_returns fails: a modified event for the missing apm.yml rebuilds from it (twice), and a moved event prints no warning. The unit cells that pass root= to APMFileHandler cannot run on that src (no such parameter), so the red is taken from the cell built with main's signature."
 }
