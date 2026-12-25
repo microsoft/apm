@@ -757,3 +757,156 @@ def list_dry_run(
 
         preview_user_wide_mcp(logger, deps, runtimes, home)
     preview_bundle_mcp(deps, runtimes, logger)
+
+
+def flush_bundle_skips(
+    pending_skips: list[tuple[str, str, str, Path]],
+    hook_source_files: dict[str, frozenset[str]],
+    diagnostics: Any,
+    logger: Any,
+    package: str,
+) -> int:
+    """Report deferred skip warnings except for files deployed as hook sources."""
+    total = 0
+    for target_name, rel_norm, warning, source in pending_skips:
+        if rel_norm in hook_source_files.get(target_name, ()):
+            continue
+        total += report_bundle_skip(warning, source, diagnostics, logger, package)
+    return total
+
+
+def deployed_hook_source_paths(
+    selection_files: Any,
+    target_paths: Any,
+    *,
+    stage_root: Path,
+    target_root: str,
+    slug: str,
+    project_root: Path,
+) -> frozenset[str]:
+    """Bundle-relative paths selected as hook assets and present in *target_paths*."""
+    from ..utils.paths import portable_relpath
+
+    if not selection_files or not target_paths:
+        return frozenset()
+    deployed = [portable_relpath(Path(path), project_root) for path in target_paths]
+    prefix = f"{Path(target_root).as_posix().rstrip('/')}/hooks/{slug}/"
+    suffix_marker = f"/hooks/{slug}/"
+    found: set[str] = set()
+    for src in selection_files:
+        rel = portable_relpath(Path(src), stage_root)
+        expected = f"{prefix}{rel}"
+        tail = f"{suffix_marker}{rel}"
+        if any(path == expected or path.endswith(tail) for path in deployed):
+            found.add(rel)
+    return frozenset(found)
+
+
+def targets_needing_bundle_roots(
+    targets: Any, bundle_info: Any, personal_targets: tuple[str, ...]
+) -> list[Any]:
+    """Drop personal merge-hook targets from root creation when only hooks apply."""
+    if not personal_targets:
+        return list(targets)
+    from ..integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    personal_set = set(personal_targets)
+    pack_files = bundle_pack_files(bundle_info)
+    known_prefixes = known_bundle_deploy_prefixes()
+    kept = []
+    for target in targets:
+        if target.name not in personal_set or target.name not in _MERGE_HOOK_TARGETS:
+            kept.append(target)
+            continue
+        allowed_prefixes = target_bundle_deploy_prefixes(target)
+        has_non_hook_file = any(
+            bundle_deploy_relative_path(
+                rel.replace("\\", "/"),
+                allowed_prefixes,
+                known_prefixes,
+                target=target,
+                hooks_approved=False,
+                canvas_approved=True,
+            )
+            is not None
+            for rel in pack_files
+        )
+        if has_non_hook_file:
+            kept.append(target)
+    return kept
+
+
+def merge_bundle_hook_result(
+    bundle_info: Any,
+    pack_files: dict[str, str],
+    project_root: Path,
+    *,
+    targets: Any,
+    slug: str,
+    allow_executables: Any,
+    approval_key: str | None,
+    run: Any,
+    scope: Any,
+    outputs: tuple[
+        list[str],
+        list[str],
+        dict[str, str],
+        list[tuple[str, str, str, Path]],
+        Any,
+        Any,
+    ],
+) -> tuple[Any, int]:
+    """Integrate bundle hooks, merge claims into caller buffers, and flush deferred skips."""
+    from .local_bundle_hooks import integrate_local_bundle_hooks
+
+    deployed_files, written_files, deployed_hashes, pending_skips, diagnostics, logger = outputs
+    hook_result = integrate_local_bundle_hooks(
+        bundle_info,
+        pack_files,
+        project_root,
+        targets=targets,
+        slug=slug,
+        allow_executables=allow_executables,
+        approval_key=approval_key,
+        run=run,
+        scope=scope,
+        diagnostics=diagnostics,
+        logger=logger,
+    )
+    deployed_files.extend(record for record in hook_result.scripts if record not in deployed_hashes)
+    written_files.extend(hook_result.written)
+    deployed_hashes.update(hook_result.script_hashes)
+    flushed = flush_bundle_skips(pending_skips, hook_result.source_files, diagnostics, logger, slug)
+    return hook_result, hook_result.skipped + flushed
+
+
+def bundle_deploy_result(
+    *,
+    deployed_files: list[str],
+    deployed_hashes: dict[str, str],
+    written_files: list[str],
+    staged_files: list[str],
+    staged_hashes: dict[str, str],
+    staged_fallback_hashes: dict[str, str],
+    skipped: int,
+    hook_result: Any,
+) -> dict[str, Any]:
+    """Build the result mapping returned by ``integrate_local_bundle``."""
+    return {
+        "deployed_files": deployed_files,
+        "deployed_file_hashes": deployed_hashes,
+        "written_files": written_files,
+        "staged_files": staged_files,
+        "staged_file_hashes": staged_hashes,
+        "staged_file_fallback_hashes": staged_fallback_hashes,
+        "skipped": skipped,
+        "skills": 0,
+        "agents": 0,
+        "commands": 0,
+        "hooks": hook_result.hook_files,
+        "hook_config_files": hook_result.configs,
+        "verified_hook_config_files": hook_result.verified_configs,
+        "instructions": 0,
+        "prompts": 0,
+        "sub_skills": 0,
+    }

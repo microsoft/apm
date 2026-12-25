@@ -45,6 +45,8 @@ class BundleHookResult:
     configs: list[str] = field(default_factory=list)
     # The configs among them whose ownership verifies once written (#5277).
     verified_configs: list[str] = field(default_factory=list)
+    # Bundle-relative hook source files actually deployed/adopted per target (#7596).
+    source_files: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,7 @@ class HookRun:
     force: bool = False
     dry_run: bool = False
     deployed: Sequence[str] = ()
+    personal_targets: Sequence[str] = ()
 
 
 def integrate_local_bundle_hooks(
@@ -100,11 +103,30 @@ def integrate_local_bundle_hooks(
                 revoked=_withdrawn(project_root, targets, slug, scope, allow_executables),
             )
         return result
+    from .overlay_withhold import active_personal_bundle_targets, filter_personal_merge_hook_targets
+
+    personal = tuple(run.personal_targets) or active_personal_bundle_targets()
+    allowed_targets = (
+        filter_personal_merge_hook_targets(
+            targets,
+            personal,
+            warn=(
+                (lambda msg: _warn(msg, slug, diagnostics, logger))
+                if diagnostics is not None or logger is not None
+                else None
+            ),
+        )
+        if personal
+        else list(targets)
+    )
+    hook_targets = [target for target in allowed_targets if target.supports("hooks")]
+    if not hook_targets:
+        return result
     if not hooks_approved:
         result.skipped = len(hook_paths)
         retired = retire and _retire_bundle_hooks(
             project_root,
-            targets,
+            allowed_targets,
             slug,
             scope=scope,
             diagnostics=diagnostics,
@@ -136,9 +158,6 @@ def integrate_local_bundle_hooks(
             )
         _warn(f"{lead}: {reason}", slug, diagnostics, logger)
         return result
-    hook_targets = [target for target in targets if target.supports("hooks")]
-    if not hook_targets:
-        return result
 
     verified_files = bundle_pack_files(bundle_info)
     if not verified_files:
@@ -146,7 +165,7 @@ def integrate_local_bundle_hooks(
         if retire:
             _retire_bundle_hooks(
                 project_root,
-                targets,
+                allowed_targets,
                 slug,
                 scope=scope,
                 diagnostics=diagnostics,
@@ -185,7 +204,7 @@ def integrate_local_bundle_hooks(
             scope,
             force=force,
             materialized=created_roots(run.deployed, project_root)
-            | _selected_roots(targets, project_root),
+            | _selected_roots(allowed_targets, project_root),
         )
         return result
 
@@ -206,12 +225,14 @@ def integrate_local_bundle_hooks(
             if user_scope and target.name == "copilot" and Path(target.root_dir).is_absolute()
         )
         # Refuse hooks no target can render before retiring the installed ones (#5551).
-        integrator.select_deployable_hook_sources(
+        selection = integrator.select_deployable_hook_sources(
             package_info.install_path, tuple(target.name for target in hook_targets)
-        ).require_deployable(package_info, _HOOK_EVENT_MAP)
+        )
+        selection.require_deployable(package_info, _HOOK_EVENT_MAP)
         # Entries recorded under an earlier key are replaced, never kept beside.
         from ..integration.hook_ownership import local_bundle_hook_source_marker
         from .local_bundle_hook_trust import retire_merged_bundle_entries
+        from .local_bundle_paths import deployed_hook_source_paths
 
         keep = _refused_claude_events(integrator, package_info, hook_targets)
         current = local_bundle_hook_source_marker(slug, approval_key)
@@ -221,9 +242,9 @@ def integrate_local_bundle_hooks(
             # drop path below, which retires it or, for a kept edited script, holds it.
             _warn_antigravity_refusals(integrator, package_info, project_root)
         else:
-            retire_merged_bundle_entries(project_root, targets, slug, current, keep=keep)
+            retire_merged_bundle_entries(project_root, allowed_targets, slug, current, keep=keep)
         registered = 0
-        for outcome in (
+        for target, outcome in (
             ()
             if refused_all
             else _integrate_hook_targets(
@@ -242,6 +263,14 @@ def integrate_local_bundle_hooks(
         ):
             result.hook_files += outcome.files_integrated
             registered += outcome.hooks_registered
+            result.source_files[target.name] = deployed_hook_source_paths(
+                selection.bundle_files.get(target.name, frozenset()),
+                outcome.target_paths,
+                stage_root=package_info.install_path,
+                target_root=str(target.root_dir),
+                slug=slug,
+                project_root=project_root,
+            )
             for target_path in outcome.target_paths:
                 dest = Path(target_path)
                 record = _record_path(dest, project_root, user_scope=user_scope)
@@ -259,7 +288,7 @@ def integrate_local_bundle_hooks(
         # earlier version deployed, as when a bundle stops shipping hooks. A skip that
         # kept a user's file is never a refusal, so it never reaches here.
         _retire_bundle_hooks(
-            project_root, targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
+            project_root, allowed_targets, slug, scope=scope, diagnostics=diagnostics, logger=logger
         )
     if result.hook_files and logger is not None:
         logger.verbose_detail(f"Registered {result.hook_files} hook file(s) from bundle '{slug}'")
@@ -354,7 +383,7 @@ def _integrate_hook_targets(
         _record_per_file_approval(
             target, root, slug, approval_key, outcome.target_paths, user_scope
         )
-        yield outcome
+        yield target, outcome
 
 
 def _preview_hook_claims(
@@ -431,6 +460,9 @@ def _preview_hook_claims(
         from .local_bundle_hook_trust import retire_merged_bundle_entries
 
         integrator = HookIntegrator()
+        selection = integrator.select_deployable_hook_sources(
+            package_info.install_path, tuple(target.name for target in hook_targets)
+        )
         scripts: set[str] = set()
         with replay_render():  # a preview records no receipts
             current = local_bundle_hook_source_marker(slug, approval_key)
@@ -449,7 +481,10 @@ def _preview_hook_claims(
                     scope=scope,
                 )
             )
-        for preview in outcomes:
+        from .local_bundle_paths import deployed_hook_source_paths
+
+        for target, preview in outcomes:
+            kept_paths: list[Path] = []
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
@@ -480,10 +515,19 @@ def _preview_hook_claims(
                     rendered = Path(target_path).read_bytes()  # sealed-source-exempt: scratch copy
                     if kept != rendered:
                         continue  # a differing unseeded user file: the install keeps it
+                kept_paths.append(Path(target_path))
                 record = real
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
+            result.source_files[target.name] = deployed_hook_source_paths(
+                selection.bundle_files.get(target.name, frozenset()),
+                kept_paths,
+                stage_root=package_info.install_path,
+                target_root=str(target.root_dir),
+                slug=slug,
+                project_root=scratch,
+            )
         integrator.take_rendered_writes()
         if planned is not None:
             result.configs = planned

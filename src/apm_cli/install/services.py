@@ -37,7 +37,6 @@ from .local_bundle_paths import bundle_rule_format_id as _bundle_rule_format
 from .local_bundle_paths import bundle_slug_validation_error as _bundle_slug_error
 from .local_bundle_paths import deployable_bundle_pack_files as _deployable_pack_files
 from .local_bundle_paths import known_bundle_deploy_prefixes as _known_bundle_prefixes
-from .local_bundle_paths import report_bundle_skip as _report_skip
 from .local_bundle_paths import superseded_bundle_renderings as _superseded_renderings
 from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_prefixes
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
@@ -904,6 +903,7 @@ def integrate_local_bundle(
     staged_hashes: dict[str, str] = {}
     staged_fallback_hashes: dict[str, str] = {}
     skipped = 0
+    pending_skips: list[tuple[str, str, str, Path]] = []
 
     slug = alias or bundle_info.package_id
     _renderings = _bundle_renderings(bundle_info)  # #3686: rendering provenance
@@ -1023,7 +1023,7 @@ def integrate_local_bundle(
                     canvas_approved=_canvas_ok,
                     source=src,
                 ):
-                    skipped += _report_skip(_skip_warning, src, diagnostics, logger, str(slug))
+                    pending_skips.append((target.name, _rel_norm, _skip_warning, src))
                 continue
             _first_seg = _deploy_rel.split("/", 1)[0] if "/" in _deploy_rel else ""
             _staged = _first_seg == "instructions" and "instructions" not in target.primitives
@@ -1172,9 +1172,10 @@ def integrate_local_bundle(
         )
 
     _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
-    from .local_bundle_hooks import HookRun, integrate_local_bundle_hooks
+    from .local_bundle_hooks import HookRun
+    from .local_bundle_paths import bundle_deploy_result, merge_bundle_hook_result
 
-    hook_result = integrate_local_bundle_hooks(
+    hook_result, hook_skipped = merge_bundle_hook_result(
         bundle_info,
         pack_files,
         project_root,
@@ -1184,29 +1185,22 @@ def integrate_local_bundle(
         approval_key=approval_key,
         run=HookRun(force, dry_run, deployed_files),
         scope=scope,
-        diagnostics=diagnostics,
-        logger=logger,
+        outputs=(
+            deployed_files,
+            written_files,
+            deployed_hashes,
+            pending_skips,
+            diagnostics,
+            logger,
+        ),
     )
-    deployed_files.extend(record for record in hook_result.scripts if record not in deployed_hashes)
-    written_files.extend(hook_result.written)
-    deployed_hashes.update(hook_result.script_hashes)
-    skipped += hook_result.skipped
-
-    return {
-        "deployed_files": deployed_files,
-        "deployed_file_hashes": deployed_hashes,
-        "written_files": written_files,
-        "staged_files": staged_files,
-        "staged_file_hashes": staged_hashes,
-        "staged_file_fallback_hashes": staged_fallback_hashes,
-        "skipped": skipped,
-        "skills": 0,
-        "agents": 0,
-        "commands": 0,
-        "hooks": hook_result.hook_files,
-        "hook_config_files": hook_result.configs,
-        "verified_hook_config_files": hook_result.verified_configs,
-        "instructions": 0,
-        "prompts": 0,
-        "sub_skills": 0,
-    }
+    return bundle_deploy_result(
+        deployed_files=deployed_files,
+        deployed_hashes=deployed_hashes,
+        written_files=written_files,
+        staged_files=staged_files,
+        staged_hashes=staged_hashes,
+        staged_fallback_hashes=staged_fallback_hashes,
+        skipped=skipped + hook_skipped,
+        hook_result=hook_result,
+    )
