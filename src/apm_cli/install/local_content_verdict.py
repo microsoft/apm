@@ -9,6 +9,7 @@ from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.request import InstallRequest
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.reference import DependencyReference
 
@@ -258,28 +259,26 @@ def local_content_reasons(
     return reasons
 
 
+LOCAL_CHANGED = "--frozen: local dependency content does not match apm.lock.yaml."
+
+
 def frozen_local_reasons(
-    apm_package: APMPackage,
+    request: InstallRequest,
     lockfile: LockFile,
     manifest_deps: list[DependencyReference],
     modules_dir: Path,
-) -> list[str]:
-    """``install --frozen``'s :func:`local_content_reasons`; a special file is refused here.
+) -> tuple[list[str], str | None]:
+    """``install --frozen``'s :func:`local_content_reasons`, and a special file's one step.
 
-    ``--no-frozen`` stops on a special file too, and moving a locked file aside changes the
-    content, so with one present only restoring the locked content converges (#7554).
+    Moving a locked file aside changes the content and ``--no-frozen`` stops on a special
+    file too, so with one present only restoring the locked content converges (#7554).
     """
     special_files: list[str] = []
     reasons = local_content_reasons(
-        apm_package, lockfile, manifest_deps, modules_dir, special_files=special_files
+        request.apm_package, lockfile, manifest_deps, modules_dir, special_files=special_files
     )
-    if special_files:
-        from apm_cli.core.remediation import FROZEN_LOCAL_SPECIAL_FILE
-        from apm_cli.install.errors import FrozenInstallError
+    if not special_files:
+        return reasons, None
+    from apm_cli.core.remediation import FROZEN_LOCAL_SPECIAL_FILE
 
-        raise FrozenInstallError(
-            "--frozen: local dependency content does not match apm.lock.yaml.",
-            reasons=reasons,
-            tip=FROZEN_LOCAL_SPECIAL_FILE.same_command_sentence(),
-        )
-    return reasons
+    return reasons, FROZEN_LOCAL_SPECIAL_FILE.same_command_sentence()

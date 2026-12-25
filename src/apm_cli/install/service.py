@@ -754,9 +754,11 @@ class InstallService:
     ) -> None:
         """Verify selected local declarations before any lifecycle or deployment."""
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_content_verdict import frozen_local_reasons
+        from apm_cli.install.local_content_verdict import LOCAL_CHANGED, frozen_local_reasons
 
-        reasons = frozen_local_reasons(request.apm_package, lockfile, manifest_deps, modules_dir)
+        reasons, special = frozen_local_reasons(request, lockfile, manifest_deps, modules_dir)
+        if special:  # a pipe, socket or device: --no-frozen stops on it too (#7554)
+            raise FrozenInstallError(LOCAL_CHANGED, reasons=reasons, tip=special)
         if reasons:
             raise FrozenInstallError(
                 "--frozen: local dependency content does not match apm.lock.yaml.",
