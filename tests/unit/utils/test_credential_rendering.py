@@ -551,6 +551,10 @@ _LONG_USER = "AbCdEfGhIjKlMnOpQrSt"
         ("corporategitserver/owner/repo@v1.2.3-rc.1", False),
         (f"{_LONG_USER}/uv@10.0.0.1/o/r", True),
         ("user:FAK/x@corporategitserver/o/r", True),
+        (f"{_LONG_USER}/uv@host/o/r", True),
+        ("corporategitserver/owner/repo@main", False),
+        ("corporategitserver/owner/repo@1.2.3", False),
+        ("corporategitserver/owner/repo@feature/a/b", False),
     ],
     ids=[
         "long-user",
@@ -563,13 +567,18 @@ _LONG_USER = "AbCdEfGhIjKlMnOpQrSt"
         "long-host-path-at-version",
         "long-user-slash-ipv4",
         "user-secret-slash-long-host",
+        "long-user-slash-dotless-host",
+        "long-host-path-at-branch",
+        "long-host-path-at-bare-version",
+        "long-host-path-at-slashed-branch",
     ],
 )
 def test_both_url_spellings_get_one_verdict(rest: str, held: bool) -> None:
     """5055803632: a word is judged alike as "https://..." and as scheme-relative "//...".
     A long or token-shaped user and a "user:secret" are held back, cut short by a "/" too;
     a "host/path@ref" and a user name alone are kept as typed. 5056298921: a long host's
-    path "@ref" (a version tag too) is no user; a long user before a host is."""
+    path "@ref" (a version tag or branch too) is no user; a long user before a host is,
+    a dotless one followed by "/<owner>/<repo>" included (QL on #8024)."""
     verdicts = {
         spelling: recorded_package(spelling + rest) == UNPRINTED_PACKAGE
         for spelling in ("https://", "//")
