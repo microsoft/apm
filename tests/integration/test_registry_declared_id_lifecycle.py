@@ -556,3 +556,93 @@ def test_a_user_scope_notice_names_the_user_scope_command(
     assert (home / "apm.lock.yaml").is_file()
     (notice,) = _notices(result)
     assert "then run 'apm install -g'" in notice
+
+
+_WHOLE = {"id": "acme/team/skills/alpha", "version": "1.0.0"}
+_REF_LINE = "manifest ref '{}' != lockfile ref '1.0.0'"
+_GENERIC_REASON = "declared source, ref, host provider, or transport differs from apm.lock.yaml"
+_FROZEN_OR_AUDIT = [
+    (("audit", "--ci"), ("install",)),
+    (("install", "--frozen"), ("install", "--no-frozen")),
+]
+
+
+def _refusal(world: _World, command: tuple[str, ...], remedy: tuple[str, ...]) -> str:
+    """The output of *command*, unwrapped: it exits 1, names *remedy* and changes no file."""
+    names = ("apm.yml", "apm.lock.yaml")
+    before = [(world.project / name).read_bytes() for name in names]
+    result = world.attempt(*command)
+    output = " ".join((result.stdout + "\n" + result.stderr).split())
+    assert result.returncode == 1, output
+    assert output.isascii(), output
+    assert f"'apm {' '.join(remedy)}'" in output, output
+    assert [(world.project / name).read_bytes() for name in names] == before
+    return output
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "^1.0.0"], ids=["exact", "range"])
+@pytest.mark.parametrize(
+    ("installed", "declared", "line"),
+    [
+        (
+            _SPLIT,
+            _WHOLE,
+            "id 'acme/team/skills/alpha' is recorded as 'acme/team' + path 'skills/alpha'",
+        ),
+        (
+            _WHOLE,
+            _SPLIT,
+            "id 'acme/team' + path 'skills/alpha' is recorded as 'acme/team/skills/alpha'",
+        ),
+    ],
+    ids=["restored", "split"],
+)
+@pytest.mark.parametrize(("command", "remedy"), _FROZEN_OR_AUDIT, ids=["audit", "frozen"])
+def test_a_changed_id_split_is_named_with_both_spellings(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    command: tuple[str, ...],
+    remedy: tuple[str, ...],
+    installed: dict,
+    declared: dict,
+    line: str,
+    version: str,
+) -> None:
+    """The version is the same, so the line names what does differ (#7881)."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    _write(world, "dependencies", {**installed, "version": version})
+
+    with world.serve():
+        world.install()
+        _write(world, "dependencies", {**declared, "version": version})
+        output = _refusal(world, command, remedy)
+        assert output.count(f"- acme/team/skills/alpha: {line}") == 1, output
+        assert "!= lockfile ref" not in output and _GENERIC_REASON not in output, output
+
+        # The step as printed.
+        world.install(*remedy[1:])
+        for converged in (("audit", "--ci"), ("install", "--frozen")):
+            result = world.attempt(*converged)
+            assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("installed", [_WHOLE, _SPLIT], ids=["same-split", "other-split"])
+@pytest.mark.parametrize(("command", "remedy"), _FROZEN_OR_AUDIT, ids=["audit", "frozen"])
+def test_control_a_changed_version_keeps_its_line(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    command: tuple[str, ...],
+    remedy: tuple[str, ...],
+    installed: dict,
+) -> None:
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    _write(world, "dependencies", installed)
+
+    with world.serve():
+        world.install()
+        _write(world, "dependencies", {**_WHOLE, "version": "2.0.0"})
+        output = _refusal(world, command, remedy)
+
+    line = _REF_LINE.format("2.0.0") if command[0] == "audit" else _GENERIC_REASON
+    assert f"- acme/team/skills/alpha: {line}" in output, output
+    assert "is recorded as" not in output, output

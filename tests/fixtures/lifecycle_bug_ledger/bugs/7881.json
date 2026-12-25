@@ -1,0 +1,19 @@
+{
+  "issue": 7881,
+  "fixed_in": "Unreleased",
+  "summary": "When apm.yml and apm.lock.yaml held the same version of a registry package but split its id differently (id acme/team/skills against id acme/team plus path skills), apm audit --ci printed \"manifest ref '1.0.0' != lockfile ref '1.0.0'\" and apm install --frozen printed only the general \"declared source, ref, host provider, or transport differs\" reason. Both now print one line from drift.registry_id_split_mismatch that names the two spellings. Exit codes and remedies are unchanged, and a changed version keeps its line.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_a_changed_id_split_is_named_with_both_spellings",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_control_a_changed_version_keeps_its_line",
+    "tests/unit/install/test_plan.py::TestLockfileSatisfiesManifest::test_frozen_names_a_registry_id_split_only_when_the_version_matches"
+  ],
+  "why_missed": "#7834 made the split itself a difference and its cell ran install --frozen after the id was restored, but it asserted only the exit code and the unchanged lockfile, never the reason; no cell ran audit --ci at that point.",
+  "negative_control": "On main cb4c64bc src all 8 split cells fail: audit --ci prints \"manifest ref '1.0.0' != lockfile ref '1.0.0'\" (or '^1.0.0' for a range the lock satisfies) and install --frozen prints the general reason; 4 of the 9 unit rows fail the same way. The changed-version controls and the 5 other unit rows pass there and here."
+}
