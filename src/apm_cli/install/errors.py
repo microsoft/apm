@@ -392,6 +392,13 @@ class AuthenticationError(RuntimeError):
         self.diagnostic_context = diagnostic_context
 
 
+class SshProbeConnectionError(RuntimeError):
+    """A strict SSH validation probe could not connect (refused, timed out, DNS).
+
+    The package is rejected on its own, as before #7448; the message is its reason.
+    """
+
+
 class FrozenInstallError(RuntimeError):
     """Raised when ``apm install --frozen`` cannot proceed.
 
@@ -465,7 +472,7 @@ def log_frozen_install_error(error: FrozenInstallError, logger: InstallLogger) -
     for reason in error.reasons:
         logger.error_detail(reason)
     if tip := frozen_install_tip(error):
-        logger.info(tip)
+        logger.error_tip(tip)
 
 
 def log_authentication_error(error: AuthenticationError, logger: InstallLogger) -> None:
@@ -473,7 +480,7 @@ def log_authentication_error(error: AuthenticationError, logger: InstallLogger) 
     logger.error(str(error))
     if error.diagnostic_context:
         logger.error_detail(error.diagnostic_context)
-    logger.info("Tip: run 'apm doctor' to diagnose auth and connectivity.")
+    logger.error_tip("Tip: run 'apm doctor' to diagnose auth and connectivity.")
 
 
 def render_apm_dependency_failure(

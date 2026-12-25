@@ -1,5 +1,6 @@
 """APM dependency management CLI commands."""
 
+import os
 import re
 import shutil
 import sys
@@ -12,6 +13,7 @@ from apm_cli.core.remediation import (
     DEPENDENCIES_NOT_INSTALLED,
     DEPENDENCY_UNPLACED,
     ORPHANED_PACKAGES_PRUNE,
+    apm_modules_symlink_remedy,
 )
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
@@ -1168,12 +1170,23 @@ def tree(global_):
 )
 @click.option("--yes", "-y", is_flag=True, default=False, help="Skip confirmation prompt")
 @serialized_lifecycle_unless("dry_run")
-def clean(dry_run: bool, yes: bool):
+def clean(dry_run: bool, yes: bool) -> None:
     """Remove entire apm_modules/ directory."""
     logger = CommandLogger("deps-clean")
 
     project_root = Path(".")
     apm_modules_path = project_root / APM_MODULES_DIR
+
+    if apm_modules_path.is_symlink():
+        try:
+            target = os.readlink(apm_modules_path)
+        except OSError as exc:
+            message = f"apm_modules is a symlink, but its target is unreadable: {str(exc)!a}."
+        else:
+            message = f"apm_modules is a symlink to {target!a}."
+        logger.refusal(message, soft_wrap=True)
+        logger.info(apm_modules_symlink_remedy(), soft_wrap=True)
+        sys.exit(1)
 
     if not apm_modules_path.exists():
         logger.progress("No apm_modules/ directory found - already clean")

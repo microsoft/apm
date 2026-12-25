@@ -126,12 +126,15 @@ def move_aside(
     (#5174): a linked ``.apm`` or component raises ``SymlinkedDeployError`` and
     nothing moves. A rename keeps the move atomic; a cross-device move copies
     and then unlinks. Each move gets its own stamp directory, created
-    exclusively, so an earlier move is never overwritten.
+    exclusively, so an earlier move is never overwritten. A *value* outside the
+    deploy root is absolute: it keeps its path below that directory.
     """
     from apm_cli.install.deployed_paths import refuse_symlinked_deploy
     from apm_cli.integration import write_seam
+    from apm_cli.utils.path_security import ensure_path_within
 
     rel = _relative(value, project_root).lstrip("/")
+    rel = rel[len(Path(rel).anchor) :]  # joining a drive (C:/) would replace the folder (#7838)
     user = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
     root = disabled_hooks_root(project_root, lock_dir, user)
     # Project scope checks every component below the project (.apm included);
@@ -141,6 +144,7 @@ def move_aside(
     refuse_symlinked_deploy(root / stamp, base)
     folder = _exclusive_dir(root, stamp)
     aside = folder / f"{rel}{DISABLED_SUFFIX}"
+    ensure_path_within(aside, folder)
     write_seam.mkdir(aside.parent, parents=True, exist_ok=True)
     refuse_symlinked_deploy(aside, base)
     try:
@@ -302,7 +306,7 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
     folder that is a link the ``-g`` link policy follows (the user's, never into a
     package), only below its target, never a row with a ``.``/``..`` segment, and never
     through a folder below the hooks root that is a link the same policy refuses."""
-    from apm_cli.utils.path_security import owned_link_target
+    from apm_cli.utils.path_security import is_user_link, owned_link_target
     from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
 
     rel = value.replace("\\", "/")
@@ -313,7 +317,7 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
         if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
             continue
         hooks = Path(project_root) / target.root_dir / "hooks"
-        if not hooks.is_symlink() or owned_link_target(hooks) is None:
+        if not is_user_link(hooks) or owned_link_target(hooks) is None:
             continue
         real = os.path.realpath(hooks)
         if key.startswith(os.path.normcase(real) + os.sep):
@@ -329,7 +333,7 @@ def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
     link policy follows: the user's own and never into a package. Resolving *folder*
     whole would hide such a link from the removal guard (#7355: one owner,
     path_security.owned_link_target)."""
-    from apm_cli.utils.path_security import owned_link_target
+    from apm_cli.utils.path_security import is_user_link, owned_link_target
 
     for base in bases:
         try:
@@ -339,7 +343,7 @@ def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
         current = base
         for part in parts:
             current = current / part
-            if current.is_symlink() and owned_link_target(current) is None:
+            if is_user_link(current) and owned_link_target(current) is None:
                 return False
         return True
     return False

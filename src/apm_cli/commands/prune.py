@@ -413,13 +413,12 @@ def _preflight_prune_survivors(
     *,
     lockfile: LockFile | None,
     excluded_keys: set[str],
-    logger=None,
 ) -> None:
     """Reject unsafe survivors before prune can mutate package or target state."""
     from ..agent_plugins.errors import preflight_reintegration_survivors
+    from ..integration.hook_ownership import merged_hook_sources
     from ..models.apm_package import surviving_dependency_refs_for_reintegration
 
-    del logger  # Nothing to warn about: target exclusion is routine and silent.
     survivors = surviving_dependency_refs_for_reintegration(
         apm_package,
         project_root,
@@ -432,6 +431,7 @@ def _preflight_prune_survivors(
             if dependency.get_unique_key() not in excluded_keys
         ),
         apm_modules_dir,
+        hook_sources=merged_hook_sources(project_root, _harness_targets(project_root, apm_package)),
     )
 
 
@@ -489,6 +489,11 @@ def prune(ctx, dry_run):
         # Before the first change, including the bundle-hook re-check below (#5587).
         # Read once: the main pass reuses it while the lockfile is unchanged.
         early_ledger = _refuse_linked_hooks_before_any_change(apm_package, early, logger, dry_run)
+
+        if removed := set(early[1].removed_keys) | set(early[1].stale_keys):
+            _preflight_prune_survivors(
+                apm_package, Path.cwd(), apm_modules_dir, lockfile=early[2], excluded_keys=removed
+            )
 
         # Runs before the lockfile is read: retiring a revoked bundle's hooks
         # rewrites apm.lock.yaml, and prune must not write a stale copy back.
@@ -625,16 +630,6 @@ def prune(ctx, dry_run):
             return
 
         planned_pruned_keys = set(decision.removed_keys)
-        if planned_pruned_keys and not dry_run:
-            _preflight_prune_survivors(
-                apm_package,
-                project_root,
-                apm_modules_dir,
-                lockfile=lockfile,
-                excluded_keys=planned_pruned_keys,
-                logger=logger,
-            )
-
         if orphaned_packages:
             logger.warning(f"Found {len(orphaned_packages)} orphaned package(s):")
             for pkg_name in orphaned_packages:

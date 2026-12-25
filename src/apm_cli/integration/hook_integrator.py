@@ -66,9 +66,16 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as _warn_empty
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_config_io import read_per_file_hook
+from apm_cli.integration.hook_config_ownership import read_merge_record
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
+from apm_cli.integration.hook_event_casing import _emit_hook_event_diagnostics
 from apm_cli.integration.hook_file_routing import hook_package_label
-from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
+from apm_cli.integration.hook_merge_keeps import (
+    merge_edited_keeps,
+    name_merge_kept_entries,
+    owned_contents,
+    without_yielded,
+)
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -96,7 +103,6 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     read_cleanup_hook_configs,
-    read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -126,7 +132,14 @@ from apm_cli.integration.hook_shared_scope import (
     unreadable_root,
     wipe_owner,
 )
-from apm_cli.integration.hook_source_cleanup import owned_hooks, retired_since, still_owned
+from apm_cli.integration.hook_source_cleanup import (
+    empty_hook_write_suppressed,
+    inject_defaults,
+    owned_hooks,
+    retired_since,
+    still_owned,
+    suppressed_hook_result,
+)
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
@@ -278,82 +291,6 @@ _HOOK_EVENT_MAP: dict[str, dict[str, str]] = {
         **{event: event for event in ("PostFileCreate", "PostFileSave", "PostFileDelete")},
     },
 }
-
-# Expected hook event naming convention per target.
-# Used to warn when a package author deploys events whose casing does not
-# match the target's convention AND no explicit rename mapping exists.
-_HOOK_EVENT_EXPECTED_CASING: dict[str, str] = {
-    "copilot": "camelCase",
-    "vscode": "PascalCase",
-    "claude": "PascalCase",
-    "cursor": "camelCase",
-    "codex": "PascalCase",
-    "gemini": "PascalCase",
-    "antigravity": "PascalCase",
-    "windsurf": "PascalCase",
-    "kiro": "PascalCase",
-}
-
-
-def _detect_event_casing(name: str) -> str | None:
-    """Return 'camelCase', 'PascalCase', or None for an event name string."""
-    if not name or not name[0].isalpha():
-        return None
-    if name[0].islower() and any(c.isupper() for c in name[1:]):
-        return "camelCase"
-    if name[0].isupper():
-        return "PascalCase"
-    return None
-
-
-def _sanitize_event_name(name: str) -> str:
-    """Return event name with non-printable-ASCII characters stripped, for safe logging."""
-    return "".join(c for c in name if 0x20 <= ord(c) <= 0x7E)
-
-
-def _emit_hook_event_diagnostics(
-    event_names: list[str],
-    target_key: str,
-    event_map: dict[str, str],
-) -> None:
-    """Log hook events per-target and warn on unmapped casing mismatches.
-
-    This is informational only -- it never blocks deployment.
-    """
-    if not event_names:
-        return
-    event_label = "hook event" if len(event_names) == 1 else "hook events"
-    _log.info(
-        "target %s: detected %s: %s",
-        target_key,
-        event_label,
-        ", ".join(sorted(_sanitize_event_name(n) for n in event_names)),
-    )
-    expected_casing = _HOOK_EVENT_EXPECTED_CASING.get(target_key)
-    if not expected_casing:
-        return
-    # Warn for events whose detected casing does not match the target convention
-    # and that are not covered by an explicit rename in event_map.
-    mismatched = [
-        n
-        for n in event_names
-        if _detect_event_casing(n) not in (None, expected_casing) and n not in event_map
-    ]
-    if mismatched:
-        example = "preToolUse" if expected_casing == "camelCase" else "PreToolUse"
-        safe_mismatched = sorted(_sanitize_event_name(n) for n in mismatched)
-        _rich_warning(
-            f"Hook events for target '{target_key}' may not be recognized: "
-            f"{', '.join(safe_mismatched)}. "
-            f"Target expects {expected_casing} (e.g. {example}). "
-            f"Rename events to match the {expected_casing} convention, then reinstall."
-        )
-        _log.debug(  # named above by _rich_warning (#5642)
-            "target %s: hook event casing mismatch (no mapping): %s",
-            target_key,
-            ", ".join(safe_mismatched),
-        )
-
 
 _MERGE_HOOK_TARGETS: dict[str, _MergeHookConfig] = {
     "claude": _MergeHookConfig(
@@ -1341,8 +1278,8 @@ class HookIntegrator(BaseIntegrator):
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
-        if config.schema_strict and sidecar_path.exists():
-            sidecar_data = read_merge_sidecar(sidecar_path)
+        if config.schema_strict and os.path.lexists(sidecar_path):  # a dead link too
+            sidecar_data = read_merge_record(sidecar_path, project_root, user_scope=user_scope)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:
@@ -1356,22 +1293,13 @@ class HookIntegrator(BaseIntegrator):
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
         owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
+        proven = owned_contents(json_config[container], owned_markers)  # #7843
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
 
         # Defaults never overwrite existing user fields.
-        injected_keys: list[str] = []
-        for key, value in config.top_level_defaults.items():
-            if key not in json_config:
-                json_config[key] = value
-                injected_keys.append(key)
-        if injected_keys:
-            _log.debug(
-                "Injected top_level_defaults into %s: %s",
-                config.config_filename,
-                injected_keys,
-            )
+        inject_defaults(json_config, config.config_filename, config.top_level_defaults, _log)
 
         for hook_file in hook_files:
             data = self._parse_hook_json(hook_file)
@@ -1559,12 +1487,16 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
-        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+        yielded = name_merge_kept_entries(  # adopt an exact twin or give way to it (#5642, #7843)
             json_config[container], source_marker, owned_markers, package_name, config,
-            target, project_root, managed_files, target_paths, user_scope, diagnostics,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics, proven,
         )  # fmt: skip
+        pending_display = without_yielded(pending_display, yielded)
+        hooks_integrated = len(pending_display)
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
+        if empty_hook_write_suppressed(hooks_integrated, owned_before, sidecar_data, owned_markers):
+            return suppressed_hook_result(target_paths, scripts_copied, scripts_adopted)
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 

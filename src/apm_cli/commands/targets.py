@@ -360,7 +360,8 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     shown = ", ".join(harnesses) if harnesses else "none"
     _rich_success(f"Your harnesses in this clone: {shown} (not in apm.yml or apm.lock.yaml)")
     if action == "add":
-        _rich_info("Saved for this clone; the next install deploys to them")
+        pronoun = "it" if len(harnesses) == 1 else "them"
+        _rich_info(f"Saved for this clone; the next install deploys to {pronoun}")
 
 
 def _warn_left_out(harnesses: list[str]) -> None:
