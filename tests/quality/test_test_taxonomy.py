@@ -903,10 +903,12 @@ def test_tm014_spawn_detection_respects_scopes_and_asyncio(source: str, spawns: 
     assert spawns_processes(source) is spawns
 
 
-def _allowance_repo(root: Path, lists: dict[str, list[str]]) -> Path:
+def _allowance_repo(root: Path, lists: dict[str, list[str]], *, omit: tuple[str, ...] = ()) -> Path:
+    """Commit a base baseline holding every list (empty unless given) except ``omit``."""
     baseline = root / "tests" / "quality" / "test_taxonomy_baseline.json"
-    baseline.parent.mkdir(parents=True)
-    payload = {"doc": "x", "schema_version": 1, **lists}
+    baseline.parent.mkdir(parents=True, exist_ok=True)
+    every = {key: [] for key in BASELINE_LISTS if key not in omit}
+    payload = {"doc": "x", "schema_version": 1, **every, **lists}
     baseline.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     for command in (
         ["init", "-q"],
@@ -965,36 +967,44 @@ def test_tm015_appending_an_allowance_fails_against_base(tmp_path: Path) -> None
     ) in result.stderr
 
 
-def test_tm015_a_list_new_at_this_revision_seeds_its_baseline(tmp_path: Path) -> None:
-    lists = {
-        "misplaced_modules": [],
-        "promise_exempt_modules": ["tests/unit/test_old.py"],
-        "unclassified_modules": [],
-    }
-    baseline = _allowance_repo(tmp_path, lists)
+def _write_seeds(root: Path, seeds: dict[str, list[str]]) -> None:
+    path = root / "tests" / "quality" / "test_taxonomy_seeds.json"
+    path.write_text(json.dumps({"doc": "x", **seeds}), encoding="utf-8")
+
+
+def test_tm015_a_new_list_is_checked_against_its_committed_seed(tmp_path: Path) -> None:
+    baseline = _allowance_repo(tmp_path, {}, omit=("filesystem_or_cli_unit_modules",))
+    _write_seeds(tmp_path, {"filesystem_or_cli_unit_modules": ["tests/unit/test_old.py"]})
+    lists = {key: [] for key in BASELINE_LISTS}
     seeded = {**lists, "filesystem_or_cli_unit_modules": ["tests/unit/test_old.py"]}
     baseline.write_text(json.dumps({"doc": "x", "schema_version": 1, **seeded}), encoding="utf-8")
 
-    result = _run_allowances(tmp_path)
+    assert _run_allowances(tmp_path).returncode == 0
 
-    assert result.returncode == 0, result.stderr
-    assert "[+] taxonomy allowances did not grow" in result.stdout
-
-
-def test_tm015_only_a_seedable_list_may_start_its_baseline(tmp_path: Path) -> None:
-    lists = {
-        "filesystem_or_cli_unit_modules": [],
-        "misplaced_modules": [],
-        "promise_exempt_modules": [],
+    grown = {
+        **seeded,
+        "filesystem_or_cli_unit_modules": ["tests/unit/test_new.py", "tests/unit/test_old.py"],
     }
-    baseline = _allowance_repo(tmp_path, lists)
-    grown = {**lists, "unclassified_modules": ["tests/unit/test_old.py"]}
     baseline.write_text(json.dumps({"doc": "x", "schema_version": 1, **grown}), encoding="utf-8")
 
     result = _run_allowances(tmp_path)
 
     assert result.returncode == 1
-    assert "tests/unit/test_old.py: added to unclassified_modules" in result.stderr
+    assert "tests/unit/test_new.py: added to filesystem_or_cli_unit_modules" in result.stderr
+
+
+def test_tm015_a_list_missing_its_baseline_fails(tmp_path: Path) -> None:
+    baseline = _allowance_repo(tmp_path, {}, omit=("unclassified_modules",))
+    lists = {key: [] for key in BASELINE_LISTS}
+    baseline.write_text(json.dumps({"doc": "x", "schema_version": 1, **lists}), encoding="utf-8")
+
+    result = _run_allowances(tmp_path)
+
+    assert result.returncode == 1
+    assert (
+        "[x] unclassified_modules: no committed baseline at the base revision and no seed in "
+        "tests/quality/test_taxonomy_seeds.json."
+    ) in result.stderr
 
 
 def test_tm015_validated_move_rekey_passes(tmp_path: Path) -> None:

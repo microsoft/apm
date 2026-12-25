@@ -5,9 +5,12 @@
 misplaced and promise-less modules. Adding an entry would grandfather new
 debt, so every entry that is not in the base revision's copy fails, except
 a validated move: the added module exists and replaces a base entry with the
-same file name whose module no longer exists. A list named in ``SEEDABLE``
-that the base revision does not have yet is being introduced, so its first
-entries are its baseline; any other list missing at the base counts as empty.
+same file name whose module no longer exists.
+
+A list the base revision does not have yet is compared against its explicit
+seed in ``tests/quality/test_taxonomy_seeds.json``, committed and reviewed in
+the change that adds the list. A list with neither a base entry nor a seed
+fails: the gate never writes its own baseline.
 """
 
 from __future__ import annotations
@@ -25,24 +28,32 @@ LISTS = (
     "promise_exempt_modules",
     "unclassified_modules",
 )
-# Lists allowed to seed their baseline in the change that adds them. Keep a
-# list here only while it is new; a later list adds itself the same way.
-SEEDABLE = frozenset({"filesystem_or_cli_unit_modules"})
 BASELINE = Path("tests") / "quality" / "test_taxonomy_baseline.json"
+SEEDS = Path("tests") / "quality" / "test_taxonomy_seeds.json"
 
 
 def growth(
     root: Path,
     current: dict[str, object],
     base: dict[str, object],
+    seeds: dict[str, object] | None = None,
 ) -> list[str]:
     """Return one failure per added entry that is not a validated move."""
     failures: list[str] = []
+    seeds = seeds or {}
     for key in LISTS:
-        if key not in base and key in SEEDABLE:
-            continue  # a list this change introduces starts its baseline here
+        if key in base:
+            before = set(base[key])  # type: ignore[arg-type]
+        elif key in seeds:
+            before = set(seeds[key])  # type: ignore[arg-type]
+        else:
+            failures.append(
+                f"{key}: no committed baseline at the base revision and no seed in "
+                f"{SEEDS.as_posix()}. Fix: commit the list's seed there so it is "
+                "reviewed; the gate does not seed a list itself."
+            )
+            continue
         now = set(current.get(key, []))  # type: ignore[arg-type]
-        before = set(base.get(key, []))  # type: ignore[arg-type]
         gone: dict[str, list[str]] = {}
         for entry in sorted(before - now):
             if not (root / entry).exists():
@@ -70,13 +81,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         current = json.loads(path.read_text(encoding="utf-8"))
         base = load_baseline_at_ref(root, path, args.base_ref, label="taxonomy")
+        seeds_path = root / SEEDS
+        seeds = json.loads(seeds_path.read_text(encoding="utf-8")) if seeds_path.is_file() else {}
     except (OSError, ValueError, BaselineError) as error:
         print(f"[x] taxonomy allowance check failed: {error}", file=sys.stderr)
         return 2
     if base is None:
         print("[i] taxonomy baseline absent at base ref; nothing to compare")
         return 0
-    failures = growth(root, current, base)
+    failures = growth(root, current, base, seeds)
     for failure in failures:
         print(f"[x] {failure}", file=sys.stderr)
     if failures:
