@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -24,12 +25,10 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-outcome.printed_remedy_converges"),
 ]
 
-# Every target whose hooks merge into a shared config inside the project.
-_TARGETS = sorted(
-    name for name in _MERGE_HOOK_TARGETS if name in KNOWN_TARGETS and name != "windsurf"
-)
+_TARGETS = sorted(_MERGE_HOOK_TARGETS)
 _SCRIPT = "#!/bin/sh\nexit 0\n"
 
 
@@ -118,7 +117,9 @@ def test_a_lost_hook_record_is_named_and_the_printed_remedy_restores_it(
     assert (world.root / world.config).read_bytes() == config_bytes
 
     if state == "unreadable":
-        assert "Move the edited files aside, then run 'apm install'" in output
+        named = f"(unreadable: {world.record}), so bundle hooks there cannot be attributed"
+        assert named in output  # the existing "cannot be read" line stays
+        assert f"Move {world.record} aside, then run 'apm install'" in output
         (world.root / world.record).rename(world.root / "moved-aside.json")
     else:
         assert "Run 'apm install' to re-sync deployed files with the lockfile." in output
@@ -128,6 +129,66 @@ def test_a_lost_hook_record_is_named_and_the_printed_remedy_restores_it(
     assert (world.root / world.config).read_bytes() == config_bytes
     after = world.run("audit", "--ci")
     assert after.returncode == 0, after.stdout + after.stderr
+
+
+def _not_a_list(record: Path) -> None:
+    record.write_text(json.dumps({"PreToolUse": "x"}), encoding="utf-8")
+
+
+def _owner_not_text(record: Path) -> None:
+    rows = json.loads(record.read_text(encoding="utf-8"))
+    rows["PreToolUse"][0]["_apm_source"] = 5
+    record.write_text(json.dumps(rows), encoding="utf-8")
+
+
+def _directory(record: Path) -> None:
+    record.unlink()
+    record.mkdir()
+
+
+@pytest.mark.parametrize("damage", [_not_a_list, _owner_not_text, _directory])
+def test_a_record_apm_cannot_use_is_named_not_the_settings_file(
+    tmp_path: Path, apm_binary_path: Path, damage: Callable[[Path], None]
+) -> None:
+    """A record that parses, or that is no file at all, is as unusable as broken JSON."""
+    world = _world(tmp_path, apm_binary_path, "claude")
+    record = world.root / world.record
+    damage(record)
+
+    assert _drift(world) == {world.record: "modified"}
+    audit = world.run("audit")
+    output = audit.stdout + audit.stderr
+    assert f"{world.record} (record unreadable: " in output, output
+    assert f"Move {world.record} aside, then run 'apm install'" in output
+
+    record.rename(world.root / "moved-aside")
+    assert world.run("install").returncode == 0
+    assert world.run("audit", "--ci").returncode == 0
+
+
+@pytest.mark.parametrize("state", ["missing", "unreadable"])
+def test_a_lost_user_record_names_the_g_step_that_converges(
+    tmp_path: Path, apm_binary_path: Path, state: str
+) -> None:
+    project = _world(tmp_path, apm_binary_path, "claude")
+    home = Path(project.env["HOME"])
+    user, workspace = replace(project, root=home), replace(project, root=home / ".apm")
+    package = str(project.root.parent / "hookpkg")
+    assert user.run("install", "-g", package, "--target", "claude").returncode == 0
+    user.lose_record(state)
+
+    audit = workspace.run("audit", "--ci")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 1, output
+    assert f"modified: {user.config}" not in output
+    assert f"{user.record} (record {state}: " in output
+    assert "un 'apm install -g' to " in output
+    if state == "unreadable":
+        assert f"Move {user.record} aside, then run 'apm install -g'" in output
+        (home / user.record).rename(home / "moved-aside.json")
+    assert user.run("install", "-g").returncode == 0
+    assert workspace.run("audit", "--ci").returncode == 0
 
 
 @pytest.mark.parametrize("target", _TARGETS)
@@ -148,6 +209,25 @@ def test_control_an_edited_entry_beside_a_present_record_is_still_modified(
     assert f"the entry edited in {world.config}" in output
 
 
+@pytest.mark.parametrize("state", ["missing", "unreadable"])
+def test_a_lost_record_does_not_hide_an_edited_hook(
+    tmp_path: Path, apm_binary_path: Path, state: str
+) -> None:
+    """A locked hook gone from the settings file shows without a record (#7843)."""
+    world = _world(tmp_path, apm_binary_path, "claude")
+    world.lose_record(state)
+    config = world.root / world.config
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("run.sh", "other.sh"), encoding="utf-8")
+
+    audit = world.run("audit", "--ci")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 1, output
+    assert f"modified: {world.config}" in output
+    assert f"{world.record} (record {state}: " in output
+
+
 def test_a_lost_record_does_not_hide_a_settings_file_that_is_not_json(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -155,6 +235,11 @@ def test_a_lost_record_does_not_hide_a_settings_file_that_is_not_json(
     world.lose_record("missing")
     (world.root / world.config).write_text("{broken", encoding="utf-8")
 
+    audit = world.run("audit", "--ci")
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 1, output
+    assert f"modified: {world.config}" in output
     assert _drift(world)[world.config] == "modified"
 
 

@@ -1409,6 +1409,7 @@ def _check_drift(
         run_replay,
     )
     from ..install.drift_records import ServedDestinationChangedError as ServedChanged
+    from ..install.drift_render import lost_record_note
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
@@ -1580,7 +1581,7 @@ def _check_drift(
             name="drift",
             passed=False,
             message=f"drift detected: {len(drift)} file(s): {preview}{suffix}",
-            details=[f"{f.kind}: {f.path}" for f in drift],
+            details=[f"{f.kind}: {f.path}{lost_record_note(f)}" for f in drift],
         ),
         findings,
     )

@@ -3690,6 +3690,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
+        "drift-restore-edited",
         "drift-resync-after-conflict",
         "drift-unrecorded"
       ]

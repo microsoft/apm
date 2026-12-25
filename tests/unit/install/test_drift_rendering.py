@@ -225,6 +225,33 @@ class TestRenderDriftText:
         assert "mypkg" in out
 
 
+class TestRenderLostHookRecord:
+    """A hook ownership record audit cannot use is the finding, with its own remedy (#7233)."""
+
+    RECORD = DriftFinding(
+        path=".claude/apm-hooks.json", kind="modified", lost_record=".claude/settings.json"
+    )
+
+    def test_an_unreadable_record_is_moved_aside_before_any_other_remedy(self) -> None:
+        conflict = DriftFinding(path="b.md", kind="unmanaged-conflict")
+        out = render_drift_text([self.RECORD, conflict])
+        step = "Move .claude/apm-hooks.json aside, then run 'apm install'"
+        assert out.index(step) < out.index("Rename the conflicting local file")
+
+    def test_an_unreadable_record_is_never_offered_as_an_upstream_edit(self) -> None:
+        edited = DriftFinding(path="a.md", kind="modified", package="org/pkg")
+        out = render_drift_text([self.RECORD, edited])
+        assert "1 local edit(s) to managed files" in out
+        assert "Move the edited files aside" in out
+
+    def test_sarif_says_why_the_record_fails(self) -> None:
+        (result,) = json.loads(render_drift([self.RECORD], fmt="sarif"))["results"]
+        assert result["message"]["text"] == (
+            "drift (modified): .claude/apm-hooks.json (record unreadable: "
+            "APM cannot verify its hook entries in .claude/settings.json)"
+        )
+
+
 class TestRenderDriftJson:
     def test_returns_dict_with_drift_key(self) -> None:
         findings = [DriftFinding(path="x.md", kind="modified", package="pkg")]

@@ -153,6 +153,15 @@ def _differs_from_recorded(path: Path, resolved_root: Path, recorded: str) -> bo
         return None
 
 
+def is_local_edit(finding: DriftFinding) -> bool:
+    """Whether *finding* is an edit to a managed file.
+
+    Not one: APM entries an executables decision retired (RA-028), or a hook
+    ownership record APM cannot read (#7233), which is never package content.
+    """
+    return finding.kind == "modified" and not (finding.owned_entries_only or finding.lost_record)
+
+
 def unedited_modified_paths(
     findings: Iterable[DriftFinding], lockfile: LockFile | None, project_root: Path | None
 ) -> frozenset[str]:
@@ -201,8 +210,7 @@ def exportable_edit_paths(
     return [
         finding.path
         for finding in findings
-        if finding.kind == "modified"
-        and not finding.owned_entries_only
+        if is_local_edit(finding)
         and finding.path not in unedited
         and is_upstream_package(finding.package, lockfile)
     ]
