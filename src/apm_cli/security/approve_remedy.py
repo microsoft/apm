@@ -9,6 +9,7 @@ scope. A key a deny keeps out is reported with the layer that denies it.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +65,10 @@ def approve_blockers(
         ctx = exec_trust_context_for_project(manifest, policy=policy, migrate_user_legacy=False)
     found = _installed_declarations(manifest, keys)
     denied = (
-        approval_policy_denials(manifest, list(found.values()), policy)
+        # Only real declarations reach the policy check (5054966304).
+        approval_policy_denials(
+            manifest, [d for d in found.values() if not isinstance(d, _Unmatched)], policy
+        )
         if policy is not None
         else {}
     )
@@ -78,45 +82,72 @@ def _installed_declarations(manifest: Path, keys: list[str]) -> dict[str, Any]:
     return match_declarations(scan_installed_executable_packages(manifest), keys)
 
 
-def match_declarations(declarations: Iterable[Any], keys: Iterable[str]) -> dict[str, Any]:
-    """Each of *keys* mapped to the one declaration it names (5045313896).
+def find_declaration(declarations: Iterable[Any], pkg: str) -> Any:
+    """The one installed declaration ``apm approve <pkg>`` selects (5054966324, 5054966356).
 
-    An exact package key or replaced identity wins, port included; the port-blind
-    match is the fallback only when it names one package. A key it matches to more
-    than one maps to :data:`_AMBIGUOUS`; a key it matches to none is left out.
+    The single selection approve and every printed approve remedy share: lockfile names
+    (the approval key, or the locked identity a ``replace:`` rule redirected) first, then
+    the package's own name, then a versioned form; a partial or port-less name never
+    matches. Rows sharing one approval key are one package. Returns the declaration,
+    an :class:`_Unmatched` when *pkg* names more than one package, else ``None``.
+    """
+    declarations = list(declarations)
+
+    def _original_versioned(decl: Any) -> bool:
+        original = decl.original_identity
+        return bool(original) and (original.startswith(pkg + "#") or pkg.startswith(original + "#"))
+
+    tiers = (
+        lambda d: pkg in (d.package_key, d.original_identity),
+        lambda d: pkg == getattr(d, "package_name", None),
+        lambda d: d.package_key.startswith(pkg + "#") or _original_versioned(d),
+    )
+    for matches in tiers:
+        found = list({id(d): d for d in declarations if matches(d)}.values())
+        keys = sorted({d.package_key for d in found})
+        if len(keys) > 1:
+            return _Unmatched("more than one installed package matches it; name one", keys)
+        if found:
+            return found[0]
+    return None
+
+
+def match_declarations(declarations: Iterable[Any], keys: Iterable[str]) -> dict[str, Any]:
+    """Each of *keys* mapped to what ``apm approve <key>`` selects (:func:`find_declaration`).
+
+    A key that selects nothing is left out, unless it names an installed package
+    without that package's port: approve refuses it, so it maps to an
+    :class:`_Unmatched` naming the ported keys (5045313896, 5054966324).
     """
     declarations = list(declarations)
     found: dict[str, Any] = {}
     for key in keys:
-        wanted = _strip_version(key)
-        exact = _distinct(
-            d
-            for d in declarations
-            for name in (d.package_key, d.original_identity)
-            if name and _strip_version(name) == wanted
-        )
-        if len(exact) == 1:
-            found[key] = exact[0]
-            continue
-        loose = _distinct(
-            d
-            for d in declarations
-            for name in (d.package_key, d.original_identity)
-            if name
-            and canonical_exec_identity(_strip_version(name)) == canonical_exec_identity(wanted)
-        )
-        if exact or len(loose) > 1:
-            found[key] = _AMBIGUOUS
-        elif loose:
-            found[key] = loose[0]
+        decl = find_declaration(declarations, key)
+        if decl is None:
+            wanted = canonical_exec_identity(_strip_version(key))
+            ported = sorted(
+                {
+                    d.package_key
+                    for d in declarations
+                    for name in (d.package_key, d.original_identity)
+                    if name and canonical_exec_identity(_strip_version(name)) == wanted
+                }
+            )
+            if ported:
+                decl = _Unmatched(
+                    "approve takes it only with its port; name it with its port", ported
+                )
+        if decl is not None:
+            found[key] = decl
     return found
 
 
-_AMBIGUOUS = object()
+@dataclass(frozen=True)
+class _Unmatched:
+    """A key ``apm approve`` refuses to resolve to one package: why, and the candidates."""
 
-
-def _distinct(declarations: Iterable[Any]) -> list[Any]:
-    return list({id(d): d for d in declarations}.values())
+    reason: str
+    keys: list[str]
 
 
 def approve_blocker(
@@ -139,8 +170,8 @@ def approve_blocker(
     if decl is None:
         layer = unliftable_deny(ctx, (key,), ALL_EXEC_TYPES)
         return deny_cause(layer) if layer else None
-    if decl is _AMBIGUOUS:
-        return "more than one installed package matches it; name it with its port"
+    if isinstance(decl, _Unmatched):
+        return f"{decl.reason} ({', '.join(decl.keys)})"
     if not decl.content_verified:
         from apm_cli.core.remediation import INSTALLED_FILES_DIFFER
 
@@ -208,15 +239,26 @@ def native_pin_refusal(install_path: Path) -> str | None:
     return pin_refusal(root)
 
 
-def parked_trust_remedy(blocked: list[Any], recommend: Iterable[str], *, user_scope: bool) -> str:
+def parked_trust_remedy(
+    blocked: list[Any], recommend: Iterable[str], *, user_scope: bool, ctx: Any = None
+) -> str:
     """The parked install summary's next step: ``Trust one:`` names the first parked
-    package approve can pin (:func:`pin_refusal`), else why none can be (#7566)."""
+    package approve can pin (:func:`pin_refusal`) and no deny it cannot lift keeps out
+    (:func:`unliftable_deny`, under the install's trust context *ctx*), else why none
+    can be (#7566, 5054966385)."""
     from .executables_support import trust_remedy
 
+    def blocker(decl: Any) -> str | None:
+        refusal = pin_refusal(decl)
+        if refusal is not None or ctx is None:
+            return refusal
+        layer = unliftable_deny(ctx, (decl.package_key,), decl.exec_types)
+        return deny_cause(layer) if layer else None
+
     for decl in blocked:
-        if pin_refusal(decl) is None:
+        if blocker(decl) is None:
             return trust_remedy(decl.package_name, tuple(recommend), user_scope=user_scope)
-    return f"{blocked[0].package_name}: {pin_refusal(blocked[0])}"
+    return f"{blocked[0].package_name}: {blocker(blocked[0])}"
 
 
 def item_states(ctx: Any, decl: Any, pins: list) -> dict[tuple[str, str], str]:
