@@ -46,14 +46,17 @@ may change.
 2. **Ignore every destination.** In the team checkout, after `apm install` has
    run, tell git to ignore your skill folder *in each skill folder the team's
    install deploys to*. A team that deploys through more than one harness
-   writes the same skill to more than one folder — `apm list` names them, and
-   `apm profile apply` refuses any destination that Git does not ignore. APM
-   never writes ignore rules for you:
+   writes the same skill to more than one folder — `apm profile apply review
+   --dry-run` names every destination it would write, and `apm profile apply`
+   refuses any that Git does not ignore. APM never writes ignore rules for you:
 
    ```bash frame="terminal"
-   echo '.claude/skills/my-review/' >> .git/info/exclude
-   echo '.agents/skills/my-review/' >> .git/info/exclude
+   printf '.claude/skills/my-review/\n' >> "$(git rev-parse --git-path info/exclude)"
+   printf '.agents/skills/my-review/\n' >> "$(git rev-parse --git-path info/exclude)"
    ```
+
+   `git rev-parse --git-path info/exclude` resolves the file in a linked Git
+   worktree too, where `.git` is a file rather than a folder.
 
    A Claude-only team needs the first line only; the second is what a
    `copilot,claude` team (the [quickstart](../../quickstart/) default) needs.
@@ -85,8 +88,12 @@ may change.
    [i] Undo with: apm profile reset review
    ```
 
-5. **Check.** `apm list` shows your copies next to the team's, in every folder
-   the team deploys to, and `git status` stays clean:
+5. **Check.** `apm list` shows your copies next to the team's, and `git status`
+   stays clean. It groups them by the folders that hold a copy, so a destination
+   your profile does not write to has no section there even when the team
+   deploys to it; the dry run in step 3 is the authoritative list of
+   destinations this profile uses. Several harnesses can share one folder, so
+   the number of sections is not the number of harnesses:
 
    ```text frame="none"
    Harnesses: claude, copilot; profile: personal:review
@@ -116,8 +123,9 @@ apm profile reset review
 ```
 
 ```text frame="none"
+  .agents/skills/my-review/SKILL.md
   .claude/skills/my-review/SKILL.md
-[+] Reset review: removed 1 file(s), kept 0.
+[+] Reset review: removed 2 file(s), kept 0.
 ```
 
 Reset removes only files you have not edited since the apply, names any file
