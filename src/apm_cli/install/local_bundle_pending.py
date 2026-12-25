@@ -589,6 +589,25 @@ class BundleRecordStage:
         )
 
 
+def write_ahead(
+    record: BundleRecordStage | None,
+    before_deploy: Callable[[], None],
+    logger: Any,
+    *,
+    user_scope: bool,
+) -> Callable[[], None]:
+    """*before_deploy*, preceded by :meth:`BundleRecordStage.forget_replaced_source`
+    (#7277, #7860): the replaced bundle's kept source goes before any deploy write."""
+    if record is None:
+        return before_deploy
+
+    def forget_then_check() -> None:
+        record.forget_replaced_source(logger, user_scope=user_scope)
+        before_deploy()
+
+    return forget_then_check
+
+
 def _recorded(scope_dir: Path) -> list[PendingBundle]:
     found: list[PendingBundle] = []
     for slug, entry in sorted(_read(scope_dir).items()):
