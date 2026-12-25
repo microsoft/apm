@@ -255,11 +255,15 @@ class CommandLogger:
         """
         _rich_echo(message, err=err)
 
-    def error_tip(self, message: str):
+    def error_tip(self, message: str, *, soft_wrap: bool = False):
         """Log a tip that belongs to an error, on stderr with that error.
 
         Keeps the info styling the tip had on stdout; only the stream moves.
         """
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_echo(message, color="blue", symbol="info", err=True, soft_wrap=True)
+            return
         _rich_echo(message, color="blue", symbol="info", err=True)
 
     def exception(self, message: str):

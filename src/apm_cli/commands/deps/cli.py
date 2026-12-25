@@ -1185,7 +1185,7 @@ def clean(dry_run: bool, yes: bool) -> None:
         else:
             message = f"apm_modules is a symlink to {target!a}."
         logger.refusal(message, soft_wrap=True)
-        logger.info(apm_modules_symlink_remedy(), soft_wrap=True)
+        logger.error_tip(apm_modules_symlink_remedy(), soft_wrap=True)  # with its refusal (#7899)
         sys.exit(1)
 
     if not apm_modules_path.exists():
