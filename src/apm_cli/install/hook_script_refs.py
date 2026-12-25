@@ -29,9 +29,23 @@ _NOT_PLAIN = re.compile(r"[$`*?\[\]{}~=;&|()<>'\"\\\n]")
 # Words that change the working directory relative paths resolve from.
 _DIRECTORY_CHANGES = frozenset({"cd", "pushd", "popd"})
 # Left after anchor substitution, these may spell a name the text never shows:
-# expansion, command substitution, globbing, brace lists or ranges, escapes,
-# and cmd.exe ``%NAME%`` or delayed ``!NAME!`` expansion (``+%Y`` is no name).
-_HIDES_A_NAME = re.compile(r"[$`*?\[\\]|\{[^{}]*(?:,|\.\.)[^{}]*\}|%[A-Za-z_]\w*%|![A-Za-z_]\w*!")
+# expansion, command substitution, globbing, a line continuation, brace lists or
+# ranges, and cmd.exe ``%NAME%`` or delayed ``!NAME!`` expansion (``+%Y`` is no name).
+_HIDES_A_NAME = re.compile(
+    r"[$`*?\[]|\\\n|\{[^{}]*(?:,|\.\.)[^{}]*\}|%[A-Za-z_]\w*%|![A-Za-z_]\w*!"
+)
+# In a command with a backslash, what leaves a script's folder uncertain (#7681): a path
+# that starts with one (a network share, a device or the current drive) or with ``..``, a
+# short name (``JOHNDO~1``), a drive as WSL or Cygwin mounts it (``/mnt/c/``), a loop
+# variable (``%i\``), a directory change in cmd.exe or PowerShell, and ``#``, where the
+# word lexer stops reading.
+_UNCERTAIN_FOLDER = re.compile(
+    r"(?:^|[\s\"';&|(<>])\\|(?<![\\/])\.\.[\\/]|~\d|/(?:mnt|cygdrive)/[a-z]/|%~?\w+[\\/]|#"
+    r"|\b(?:cd|chdir|pushd|popd|sl|(?:set|push|pop)-location)\b",
+    re.IGNORECASE,
+)
+# Git Bash spells the drive ``C:/`` as ``/c/``.
+_GIT_BASH_DRIVE = re.compile(r"^/([A-Za-z])(?=/)")
 _QUOTING = re.compile(r"[\"'\\]")
 _HANDS_TO_SHELL = re.compile(r"^(?:-.*|/[A-Za-z]|eval|exec|source|\.|<+)$")
 # A POSIX shell run on a script file with only options that take no command
@@ -85,11 +99,12 @@ def _name_pattern(names: Collection[str]) -> re.Pattern[str]:
 def _mentions(command: str, pattern: re.Pattern[str]) -> bool:
     """Whether *command* names a script, as written or as the shell decodes its quoting.
 
-    ``./'x'.sh`` and ``"x"".sh"`` run ``x.sh``.
+    ``./'x'.sh`` and ``"x"".sh"`` run ``x.sh``. A backslash is an escape here, so the
+    raw text of ``tools\\x.sh`` names nothing.
     """
     folded = caseless(command)
     return bool(
-        pattern.search(folded)
+        ("\\" not in command and pattern.search(folded))
         or pattern.search(_QUOTING.sub("", folded))
         or any(pattern.search(caseless(word)) for word in _words(command) or ())
     )
@@ -113,6 +128,7 @@ def runs_script(
     count as plain anchors unless the command assigns them. With *from_cwd*
     the bases are the handler's declared working directory, so ``./name``
     resolves from it (#5332); otherwise a bare name may be any directory's.
+    A backslash is read both as a path separator and as a shell escape (#7681).
     """
     names, paths = refs
     pattern = _name_pattern(names)
@@ -129,9 +145,90 @@ def runs_script(
     # even beside a literal path to another file of that name.
     if _HIDES_A_NAME.search(text):
         return True
-    if not _mentions(command, pattern):
+    if "\\" not in text and not _mentions(command, pattern):
         return False
-    return _runs(text, pattern, paths, tuple(bases), moved=False, from_cwd=from_cwd)
+    return _may_run(text, pattern, paths, tuple(bases), moved=False, from_cwd=from_cwd)
+
+
+def _may_run(
+    text: str,
+    pattern: re.Pattern[str],
+    paths: frozenset,
+    bases: tuple,
+    *,
+    moved: bool,
+    from_cwd: bool,
+) -> bool:
+    """Whether *text* may run a script under any reading of its backslashes (#7681).
+
+    cmd.exe and PowerShell read a backslash as a path separator, a POSIX shell
+    (Git Bash included) as an escape. The command does not say which shell runs
+    it, so a script either reading reaches is in use.
+    """
+    if "\\" not in text:
+        return _runs(text, pattern, paths, bases, moved=moved, from_cwd=from_cwd)
+    # cmd.exe drops ``^``, its escape. A backslash before a quote escapes it
+    # (``sh -c "sh \\"a\\""``) or separates two quoted parts (``"a"\\"b"``).
+    raw = text.replace("^", "")
+    windows = re.sub(r"\\(?=[\"'])", "", raw)
+    uncertain = bool(_UNCERTAIN_FOLDER.search(windows))
+    separated = windows.replace("\\", "/")
+    # Where the folder is uncertain the name decides, elsewhere the file a path opens.
+    for reading in {separated, raw.replace("\\", "/")}:
+        if _spells_a_script(reading, paths, bases, anywhere=uncertain) or (
+            _mentions(reading, pattern)
+            if uncertain
+            else _names_the_same_file(reading, paths, bases)
+        ):
+            return True
+    return any(
+        _mentions(reading, pattern)
+        and _runs(reading, pattern, paths, bases, moved=moved, from_cwd=from_cwd)
+        for reading in (separated, text)
+    )
+
+
+def _spells_a_script(command: str, paths: frozenset, bases: tuple, *, anywhere: bool) -> bool:
+    """Whether *command* spells a script's folder, or the script's path in steps (#7681).
+
+    The text is searched, not its words: cmd.exe and PowerShell split them by other
+    rules than the lexer (``cmd /c"a\\x.cmd"``, ``a\\x.cmd,arg``). The folder is enough
+    where no other file's name follows it, and the name counts without its extension, as
+    cmd.exe runs it. A directory change or an option cuts the path into steps:
+    ``cd a && b\\x``, ``start /d a b\\x.cmd``. A path counts from its root, from a base
+    or after ``..``; with *anywhere*, also below any other folder.
+    """
+
+    def names(value: str) -> list[str]:
+        return re.sub(r"/(?:\.?/)+", "/", re.sub(r"[\"'^]", "", caseless(value))).split("/")
+
+    text = "/".join(names(command))
+    start = "" if anywhere else r"(?:(?<!/)(?:[.~]/)*|(?<=\.\./))"
+
+    def stands(step: list[str], end: str = r"(?![\w.-])") -> bool:
+        path = "/".join(step)
+        return path != "" and bool(path in text and re.search(start + re.escape(path) + end, text))
+
+    roots = [names(base.as_posix().rstrip("/")) for base in bases]
+    for path in paths:
+        stem, extension = posixpath.splitext(path)
+        script = names(stem)
+        reached = {0, *(len(root) for root in roots if script[: len(root)] == root)}
+        if any(stands(script[at:-1], r"(?!/?[\w.-])") for at in reached):
+            return True
+        for end in range(1, len(script)):
+            if any(stands(script[at:end]) for at in reached if at < end):
+                reached.add(end)
+        name_end = rf"(?:{re.escape(extension)})?(?![\w.-])"
+        if any(stands(script[at:], name_end) for at in reached):
+            return True
+    return False
+
+
+def _names_the_same_file(command: str, paths: frozenset, bases: tuple) -> bool:
+    """Whether a word of *command* is a script by another path: a link, a ``subst`` drive (#7681)."""
+    identities = {_identity(Path(path)) for path in paths} - {None}
+    return bool(identities) and _names_identity(_words(command) or (), identities, bases)
 
 
 def resolves_to_script(command: str, scripts: Collection[Path], bases: Collection[Path]) -> bool:
@@ -273,22 +370,28 @@ def _runs(
     # An option, ``eval`` or a redirection may hand a quoted word to a shell
     # (``sh -c``, ``cmd /c``, ``pwsh -Command``, ``bash <<<``): rescan it.
     nested = any(_HANDS_TO_SHELL.match(w) for i, w in enumerate(words) if i not in options)
-    named = [(i, word) for i, word in enumerate(words) if pattern.search(caseless(word))]
+    named = [
+        (i, word)
+        for i, word in enumerate(words)
+        if pattern.search(caseless(word)) or ("\\" in word and _mentions(word, pattern))
+    ]
     if not named:
         return True  # the name sits in syntax the words lost: fail closed
     for index, word in named:
+        # A backslash the shell left in the word was quoted: a path separator.
+        path = word.replace("\\", "/")
         if index in operands:
             # A shell's script operand is one path, judged whole (#5210), from
             # the handler's cwd when it declares one (#5332).
-            if not _certainly_elsewhere(word, paths, bases, moved, from_cwd):
+            if not _certainly_elsewhere(path, paths, bases, moved, from_cwd):
                 return True
-        elif nested and any(space in word for space in " \t"):
+        elif nested and any(mark in word for mark in " \t\\"):
             # The intact word may itself be a script path with a space in it.
-            if _names_a_script(word, paths, bases, moved) or _runs(
+            if _names_a_script(path, paths, bases, moved) or _may_run(
                 word, pattern, paths, bases, moved=moved, from_cwd=from_cwd
             ):
                 return True
-        elif not _certainly_elsewhere(word, paths, bases, moved, from_cwd):
+        elif not _certainly_elsewhere(path, paths, bases, moved, from_cwd):
             return True
     return False
 
@@ -327,10 +430,17 @@ def _script_operands(words: list[str]) -> tuple[set[int], set[int]]:
     return operands, options
 
 
+def _absolute_paths(word: str) -> tuple[str, ...]:
+    """The absolute paths *word* may name: none, itself, or for ``/c/x`` also ``c:/x`` (#7681)."""
+    if _GIT_BASH_DRIVE.match(word):
+        return word, _GIT_BASH_DRIVE.sub(r"\1:", word)
+    return (word,) if word.startswith("/") or _DRIVE.match(word) else ()
+
+
 def _names_a_script(word: str, paths: frozenset, bases: tuple, moved: bool) -> bool:
     """Whether *word*, read whole as a path, resolves to a recorded script."""
-    if word.startswith("/") or _DRIVE.match(word):
-        return _normalized(word) in paths
+    if absolute := _absolute_paths(word):
+        return any(_normalized(path) in paths for path in absolute)
     relative = posixpath.normpath(word)
     return not moved and any(
         _normalized(f"{base.as_posix()}/{relative}") in paths for base in bases
@@ -343,10 +453,10 @@ def _certainly_elsewhere(
     """Whether *word* is a plain path that resolves, with certainty, to no script."""
     if _NOT_PLAIN.search(word.replace(" ", "")):
         return False
-    if word.startswith("/") or _DRIVE.match(word):
-        if _linked_below(Path(Path(word).anchor or "/"), word):
+    if absolute := _absolute_paths(word):
+        if any(_linked_below(Path(Path(path).anchor or "/"), path) for path in absolute):
             return False  # a link may alias the bundle script: identity is not certain
-        return _normalized(word) not in paths
+        return all(_normalized(path) not in paths for path in absolute)
     relative = posixpath.normpath(word)
     qualified = "/" in relative or (from_cwd and word.startswith("./"))
     if moved or not qualified or relative.startswith(".."):
