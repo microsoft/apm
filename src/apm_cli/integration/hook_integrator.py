@@ -70,10 +70,16 @@ from apm_cli.integration.hook_command_paths import (
 from apm_cli.integration.hook_command_warnings import warn_empty_hook_source as _warn_empty
 from apm_cli.integration.hook_command_warnings import warn_unresolved_plugin_root
 from apm_cli.integration.hook_config_io import read_per_file_hook
+from apm_cli.integration.hook_config_ownership import read_merge_record
 from apm_cli.integration.hook_cursor_preflight import preflight_cursor_hooks
 from apm_cli.integration.hook_event_casing import _emit_hook_event_diagnostics
 from apm_cli.integration.hook_file_routing import hook_package_label
-from apm_cli.integration.hook_merge_keeps import merge_edited_keeps, name_merge_kept_entries
+from apm_cli.integration.hook_merge_keeps import (
+    merge_edited_keeps,
+    name_merge_kept_entries,
+    owned_contents,
+    without_yielded,
+)
 from apm_cli.integration.hook_native_formats import (
     _legacy_hook_entries,
     _to_antigravity_hook_entries,
@@ -101,7 +107,6 @@ from apm_cli.integration.hook_ownership import (
     legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     read_cleanup_hook_configs,
-    read_merge_sidecar,
     read_merged_hook_config,
     remove_emptied_hook_file,
     remove_hook_sidecar,
@@ -1287,8 +1292,8 @@ class HookIntegrator(BaseIntegrator):
         # Load external ownership metadata before reconciling native entries.
         sidecar_path = target_dir / _APM_HOOKS_SIDECAR
         sidecar_data: dict = {}
-        if config.schema_strict and sidecar_path.exists():
-            sidecar_data = read_merge_sidecar(sidecar_path)
+        if config.schema_strict and os.path.lexists(sidecar_path):  # a dead link too
+            sidecar_data = read_merge_record(sidecar_path, project_root, user_scope=user_scope)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:
@@ -1302,6 +1307,7 @@ class HookIntegrator(BaseIntegrator):
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
         owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
+        proven = owned_contents(json_config[container], owned_markers)  # #7843
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
@@ -1495,10 +1501,12 @@ class HookIntegrator(BaseIntegrator):
             scripts_adopted += copy_result.files_adopted
 
         drop_source_entries(json_config[container], owned_markers, cleared_events, keeps)
-        name_merge_kept_entries(  # adopt an exact twin, name the rest once (#5642)
+        yielded = name_merge_kept_entries(  # adopt an exact twin or give way to it (#5642, #7843)
             json_config[container], source_marker, owned_markers, package_name, config,
-            target, project_root, managed_files, target_paths, user_scope, diagnostics,
+            target, project_root, managed_files, target_paths, user_scope, diagnostics, proven,
         )  # fmt: skip
+        pending_display = without_yielded(pending_display, yielded)
+        hooks_integrated = len(pending_display)
         canonical_hook_order(json_config[container])
         owned_after = still_owned(owned_before, json_config[container], owned_markers)
         if empty_hook_write_suppressed(hooks_integrated, owned_before, sidecar_data, owned_markers):

@@ -874,7 +874,8 @@ _RETIRED_RENDER_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         (
             "findings = _group_vcs_findings(mark_stale(_without_pre037_renders(findings, "
             "lockfile, deployment_root), scratch, deployment_root, lockfile, resolved_targets, "
-            "user_scope=user_scope))",
+            "user_scope=user_scope, pinned_modules=prepared_replay.modules_root if "
+            "prepared_replay is not None else None))",
             "drift, _stale = split_stale(findings)",
         ),
     ),

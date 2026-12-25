@@ -22,7 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
-# The unmanaged-files gate lives in its sibling; re-exported for existing callers.
+# The unmanaged-files gate lives in its sibling; used here and re-exported.
 from .unmanaged_files_gate import (
     judges_unmanaged_files,
     refuse_unmanaged_files,

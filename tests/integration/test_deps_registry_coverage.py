@@ -326,6 +326,11 @@ class TestVersionEntryFromDict:
         with pytest.raises(RegistryError, match="missing 'published_at'"):
             VersionEntry.from_dict({"version": "1.0.0", "digest": "sha256:abc"})
 
+    @pytest.mark.parametrize("row", [None, "1.0.0", ["1.0.0"]])
+    def test_a_row_that_is_no_object_raises(self, row: object) -> None:
+        with pytest.raises(RegistryError, match="not an object"):
+            VersionEntry.from_dict(row)
+
 
 class TestPublishResultFromDict:
     """Tests for PublishResult.from_dict() parsing."""
