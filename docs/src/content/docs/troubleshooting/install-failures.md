@@ -541,7 +541,7 @@ and publishes the package again. Then run `apm update -g` to take the new
 version; if your user `apm.yml` pins the package to a ref without the fix,
 raise that pin first.
 
-Until the package is fixed, you can edit the hook APM wrote. In `~/.copilot/hooks/<package>-hooks.json` (GitHub Copilot) or `~/.claude/settings.json` (Claude Code, the entry with `"shell": "powershell"`), change the command so it starts with the call operator and a quoted path, for example `& "C:\Users\John Doe\.copilot\hooks\scripts\my-hooks\check.ps1"` (Claude Code: `& "C:\Users\John Doe\.claude\hooks\my-hooks\check.ps1"`). APM keeps your edit. Undo it before you run `apm update -g` for the fixed package; while your edit is in place, that update stops with an error.
+Until the package is fixed, you can edit the hook APM wrote. In `~/.copilot/hooks/<package>-hooks.json` (GitHub Copilot) or `~/.claude/settings.json` (Claude Code, the entry with `"shell": "powershell"`), change the command so it starts with the call operator and a quoted path, for example `& "C:\Users\John Doe\.copilot\hooks\scripts\my-hooks\check.ps1"` (Claude Code: `& "C:\Users\John Doe\.claude\hooks\my-hooks\check.ps1"`). APM keeps your edit. Undo it before you run `apm update -g` for the fixed package. If you don't, for GitHub Copilot the update stops with an error, and for Claude Code APM keeps your edited entry, adds the package's entry next to it and prints a warning, so both run until you remove your edited entry.
 
 ### `apm uninstall -g` of a local bundle stops because of a hook of your own
 
