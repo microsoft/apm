@@ -883,9 +883,9 @@ def _check_audit_target_selection(provider: FactsProvider) -> Iterable[Violation
             )
         },
     }
-    required["src/apm_cli/policy/ci_checks.py"]["_resolve_deployed_file_path"] = (
-        "BaseIntegrator.validate_deploy_path",
-    )
+    required["src/apm_cli/policy/ci_checks_support.py"] = {
+        "_resolve_deployed_file_path": ("BaseIntegrator.validate_deploy_path",),
+    }
     for path, scopes in required.items():
         facts, failures = checked_facts(provider, path, rule_id)
         findings.extend(failures)

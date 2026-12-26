@@ -866,15 +866,27 @@ def test_context_protection_cannot_regress_to_root_only(
         ),
         pytest.param(
             "src/apm_cli/install/frozen_retirement.py",
-            "missing, _gitignored = find_missing_deployed_files(deploy_root, committed, targets)",
-            "missing, _gitignored = [], False",
+            "missing, _gitignored, _pairs = find_missing_deployed_files(deploy_root, committed, targets)",
+            "missing, _gitignored, _pairs = [], False, []",
             id="frozen-skips-presence-verification",
         ),
         pytest.param(
             "src/apm_cli/policy/ci_checks.py",
-            "missing, gitignored_skipped = find_missing_deployed_files(project_root, lock, targets)",
-            "missing, gitignored_skipped = _local_presence_loop(project_root, lock, targets)",
+            "missing, gitignored_skipped, skill_pairs = find_missing_deployed_files(",
+            "missing, gitignored_skipped, skill_pairs = _local_presence_loop(",
             id="audit-bypasses-shared-presence-verifier",
+        ),
+        pytest.param(
+            "src/apm_cli/policy/ci_checks.py",
+            "include_recorded_skill_files=True",
+            "include_recorded_skill_files=False",
+            id="audit-bypasses-shared-presence-verifier-opt-in",
+        ),
+        pytest.param(
+            "src/apm_cli/policy/ci_checks.py",
+            "skill_pairs = missing_skill_files(project_root, lock, targets)",
+            "skill_pairs = []",
+            id="audit-bypasses-ledger-presence-owner",
         ),
         pytest.param(
             "src/apm_cli/install/service.py",

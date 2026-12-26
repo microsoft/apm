@@ -54,6 +54,7 @@ from .ci_checks_support import (
     _filter_gitignored,
     _PolicyRouteBlocks,
     _recorded_skill_subset_mismatch,
+    _resolve_deployed_file_path,
     _without_pre037_renders,
     resolve_claim_targets,
 )
@@ -232,53 +233,22 @@ def _check_ref_consistency(
     )
 
 
-def _resolve_deployed_file_path(
-    value: str,
-    project_root: Path,
-    targets: Sequence[TargetProfile],
-) -> Path | None:
-    """Resolve a lock path only within the workspace or a live target root."""
-    from ..integration.base_integrator import BaseIntegrator
-    from ..utils.path_security import PathTraversalError, ensure_path_within
-
-    if "://" in value:
-        return None
-    candidate = Path(value.rstrip("/"))
-    if not candidate.is_absolute():
-        rel_path = candidate.as_posix()
-        # Historical claims remain verifiable after current replay intent changes.
-        allowed_prefixes = (
-            *BaseIntegrator._get_integration_prefixes(),
-            *BaseIntegrator._get_integration_prefixes(targets=targets),
-        )
-        if not BaseIntegrator.validate_deploy_path(
-            rel_path, project_root, allowed_prefixes=allowed_prefixes
-        ):
-            return None
-        return project_root / candidate
-    for target in targets:
-        deploy_root = getattr(target, "managed_deploy_root", None)
-        if deploy_root is None:
-            continue
-        try:
-            return ensure_path_within(candidate, deploy_root)
-        except PathTraversalError:
-            continue
-    return None
-
-
 def find_missing_deployed_files(
     project_root: Path,
     lock: LockFile,
     targets: Sequence[TargetProfile] = (),
-) -> tuple[list[str], bool]:
-    """Return the recorded deployed files absent from disk, and whether any were gitignored.
+    *,
+    include_recorded_skill_files: bool = False,
+) -> tuple[list[str], bool, list[tuple[str, str]]]:
+    """Return missing deployed files, gitignored flag, and classified skill pairs.
 
     Single owner shared by ``apm audit`` deployed-files-present and the
     ``apm install --frozen`` post-deploy check, so both give one answer.
     URI claims are skipped. Paths that are gitignored are absent by design
     (the repo owner chose not to commit them) and are not reported, which
     avoids false positives on fresh checkouts that gitignore a deploy directory.
+    Audit passes *include_recorded_skill_files* so the ledger read in
+    ``skill_presence_check`` joins (#7760); frozen keeps the default.
     """
     missing: list[str] = []
     for _dep_key, dep in lock.dependencies.items():
@@ -294,10 +264,27 @@ def find_missing_deployed_files(
                 or (Path(rel_path).is_absolute() and Path(rel_path.rstrip("/")).is_symlink())
             ):
                 missing.append(rel_path)
+    skill_pairs: list[tuple[str, str]] = []
+    if include_recorded_skill_files:
+        from .skill_presence_check import missing_skill_files
+
+        skill_pairs = missing_skill_files(project_root, lock, targets)
+        seen = {path.rstrip("/") for path in missing}
+        missing.extend(path for _skill, path in skill_pairs if path not in seen)
     if not missing:
-        return missing, False
-    filtered = _filter_gitignored(project_root, missing)
-    return filtered, len(filtered) < len(missing)
+        return missing, False, skill_pairs
+    # Skill pairs were already gitignore-judged at their resolved
+    # location in missing_skill_files; re-judging their recorded
+    # spelling here would let a repo ignore rule suppress an
+    # external target-relative file (#8057 review).
+    skill_paths = {path for _skill, path in skill_pairs}
+    filtered = _filter_gitignored(
+        project_root, [path for path in missing if path not in skill_paths]
+    )
+    kept = set(filtered) | skill_paths
+    kept_missing = [path for path in missing if path in kept]
+    kept_pairs = [pair for pair in skill_pairs if pair[1] in kept]
+    return kept_missing, len(kept_missing) < len(missing), kept_pairs
 
 
 def _check_deployed_files_present(
@@ -305,8 +292,10 @@ def _check_deployed_files_present(
     lock: LockFile,
     targets: Sequence[TargetProfile] = (),
 ) -> CheckResult:
-    """Verify all files listed in lockfile deployed_files exist on disk."""
-    missing, gitignored_skipped = find_missing_deployed_files(project_root, lock, targets)
+    """Verify recorded deployed files exist; a skill's shipped file is presence (#7760)."""
+    missing, gitignored_skipped, skill_pairs = find_missing_deployed_files(
+        project_root, lock, targets, include_recorded_skill_files=True
+    )
 
     if not missing:
         msg = (
@@ -321,10 +310,21 @@ def _check_deployed_files_present(
         )
     n = len(missing)
     noun = "file" if n == 1 else "files"
+    message = f"{n} deployed {noun} missing -- {DEPLOYED_FILES_MISSING.clause()}"
+    from .skill_presence_check import first_missing_skill_file
+
+    skill_path = first_missing_skill_file(missing, skill_pairs, targets)
+    if skill_path is not None:
+        skill, path = skill_path
+        more = f" (+{n - 1} more)" if n > 1 else ""
+        message = (
+            f"skill '{skill}' is missing shipped file {path}{more} -- "
+            f"{DEPLOYED_FILES_MISSING.clause()}"
+        )
     return CheckResult(
         name="deployed-files-present",
         passed=False,
-        message=f"{n} deployed {noun} missing -- {DEPLOYED_FILES_MISSING.clause()}",
+        message=message,
         details=missing,
         remediations=(DEPLOYED_FILES_MISSING,),
     )
