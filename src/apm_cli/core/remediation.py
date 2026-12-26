@@ -341,14 +341,20 @@ class Remediation:
 
         Its packages and options are not repeated, since their values can hold secrets, so
         it reads "run the same 'apm install' command again", never as the whole command.
+        Its scope is named: ``-g``, or the bound ``--root DIR`` (#7721, #8001).
         Under another command (``apm update``) there is none to repeat: the plain sentence.
         """
         if _COMMAND_NAME and self.command.split()[1:] != [_COMMAND_NAME[-1]]:
             return self.sentence()
         self._require_bound()
-        command = self.for_scope(user_scope=_render_user_scope()).command
-        again = f"run the same '{command}' command again to {self.fixes_promise}"
-        return _sentence(f"{self.before}, then {again}" if self.before else again)
+        command = _root_command(self.for_scope(user_scope=_render_user_scope()).command)
+        quote = delimiter(command)
+        again = f"run the same {quote}{command}{quote} command again to {self.fixes_promise}"
+        before = self.before
+        word, step = _COMMAND_ROOT[-1] if _COMMAND_ROOT else ("", None)
+        if step and word in command:  # the root word's own step first, as _scoped
+            before = f"{step}, then {before}" if before else step
+        return _sentence(f"{before}, then {again}" if before else again)
 
     def argv(self) -> tuple[str, ...]:
         """Return the command split into arguments (``argv[0]`` is ``apm``)."""

@@ -17,6 +17,7 @@ from apm_cli.core.remediation import (
     LOCKFILE_MISSING_LOCK,
     MCP_ADMITTED_UNAPPROVED,
     bind_remedy_scope,
+    bound_remedy_root,
     either,
     scoped_command,
 )
@@ -260,6 +261,44 @@ def test_a_remedy_that_repeats_the_command_names_only_the_command(
         "Move it aside, then run the same 'apm install' command again to finish the install.",
         "Move it aside, then run the same 'apm install -g' command again to finish the install.",
     ]
+
+
+_AGAIN = "command again to finish the install."
+
+
+@pytest.mark.parametrize(
+    ("word", "step", "expected"),
+    [
+        ("deploy", None, f"Move it aside, then run the same 'apm install --root deploy' {_AGAIN}"),
+        (
+            "'my dir'",
+            None,
+            f"Move it aside, then run the same \"apm install --root 'my dir'\" {_AGAIN}",
+        ),
+        (
+            "<deploy-root>",
+            "replace <deploy-root> with X",
+            "Replace <deploy-root> with X, then move it aside, then run the same "
+            f"'apm install --root <deploy-root>' {_AGAIN}",
+        ),
+    ],
+    ids=["plain", "quoted", "placeholder"],
+)
+def test_a_remedy_that_repeats_the_command_keeps_its_root(
+    word: str, step: str | None, expected: str
+) -> None:
+    """#8001: under --root DIR the same command names --root DIR, as every remedy (#7721)."""
+    seen: list[str] = []
+
+    @click.command("install")
+    def run() -> None:
+        bind_remedy_scope(user_scope=False)
+        with bound_remedy_root(word, step):
+            seen.append(DEPLOYED_PATH_NOT_REGULAR.same_command_sentence())
+
+    CliRunner().invoke(run, [], catch_exceptions=False)
+
+    assert seen == [expected]
 
 
 def test_another_command_has_no_same_install_to_run_again() -> None:

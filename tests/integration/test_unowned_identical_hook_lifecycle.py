@@ -196,7 +196,7 @@ def test_an_unreadable_record_refuses_and_the_printed_step_converges(
 
 
 _NOT_REGULAR = "Refusing to merge hooks into a config that is not a regular file: {record}."
-_STEP = re.compile(r"Replace it with a regular file or remove it, then run '(apm install[^']*)'")
+_STEP = re.compile(r"remove it, then run the same '(apm install[^']*)' command again")
 
 
 def _fifo_safe_tree(root: Path) -> dict[str, object]:
@@ -276,8 +276,8 @@ def test_a_first_install_meeting_a_record_that_is_no_regular_file_is_refused_by_
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """A FIFO .claude/apm-hooks.json met by the FIRST `apm install ../hookpkg`: the one
-    owner refuses it and names its step; nothing is installed. (Converging a first
-    install by its step is the follow-up to #7536's same-command wording.)"""
+    owner refuses it and names its step, the same command; nothing is installed. Run as
+    printed once the record is removed, it installs the package (#8001)."""
     world = _world(tmp_path, apm_binary_path, "claude")
     (world.root / "apm.yml").write_text(
         "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
@@ -287,13 +287,18 @@ def test_a_first_install_meeting_a_record_that_is_no_regular_file_is_refused_by_
     os.mkfifo(world.root / world.record)
     tree = _fifo_safe_tree(world.root)
 
-    refused = " ".join(world.run("install", "../hookpkg", "--target", "claude", code=1).split())
+    command = ("install", "../hookpkg", "--target", "claude")
+    refused = " ".join(world.run(*command, code=1).split())
 
     assert _NOT_REGULAR.format(record=world.record) in refused, refused
-    assert _STEP.search(refused), refused
+    assert _printed_step(refused) == ["install"], refused
     assert _fifo_safe_tree(world.root) == tree
     assert (world.root / "apm.yml").read_bytes() == manifest
     assert not (world.root / world.config).exists()
+    (world.root / world.record).unlink()  # the step: remove it, then the same command
+    world.run(*command)
+    assert world.copies() == 1 and world.owned()
+    assert "../hookpkg" in (world.root / "apm.yml").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symbolic links need a privilege on Windows")

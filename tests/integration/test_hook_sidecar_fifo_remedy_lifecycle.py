@@ -4,8 +4,9 @@ PROMISE: P-INV-I3 / P-INV-I7 -- when ``.claude/apm-hooks.json`` (the ownership r
 keeps beside a merged hook config) is a named pipe, ``apm install`` refuses it at the
 deployment snapshot without opening it and prints the hook-config remedy (the
 ``hook-config-not-regular`` catalog entry): "Replace it with a regular file or remove it,
-then run 'apm install' ...". Following ``apm audit --ci``'s printed ``apm install``, then that
-remedy, then ``apm install`` again ends at ``apm audit --ci`` exit 0 (project); at -g the
+then run the same 'apm install' command again ..." (#8001). Following ``apm audit --ci``'s
+printed ``apm install``, then that remedy, then ``apm install`` again ends at
+``apm audit --ci`` exit 0 (project); at -g the
 same refusal and remedy end at a converged ``apm install -g``
 (source: #7338 record 7891235122).
 CELL: OP=audit,install SRC=local-path PRIM=hook SCOPE=project|user TGT=claude
@@ -37,8 +38,10 @@ pytestmark = [
     pytest.mark.promise("P-INV-I3", "P-INV-I7"),
 ]
 
-_REMEDY = "Replace it with a regular file or remove it, then run 'apm install'"
-_REMEDY_G = "Replace it with a regular file or remove it, then run 'apm install -g'"
+_REMEDY = "Replace it with a regular file or remove it, then run the same 'apm install' command"
+_REMEDY_G = (
+    "Replace it with a regular file or remove it, then run the same 'apm install -g' command"
+)
 # Enforcement on: a blocking org policy (denying an unrelated package) every run is under.
 _POLICY = {
     "name": "block-policy",
