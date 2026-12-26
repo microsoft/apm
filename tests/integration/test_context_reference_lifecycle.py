@@ -10,6 +10,7 @@ resolves correctly today compiles byte for byte as before.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -17,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._policy_scope_kit import tree_snapshot
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
@@ -570,14 +573,10 @@ def test_a_link_compile_resolves_is_never_reported_missing(
 
 
 @pytest.mark.parametrize("suffix", ["", "#intro", "?v=1"], ids=["path", "fragment", "query"])
-def test_install_points_a_path_link_at_a_same_named_registered_context_file(
+def test_install_prefers_an_existing_explicit_package_context_link(
     tmp_path: Path, apm_binary_path: Path, suffix: str
 ) -> None:
-    """#7208 (documented; #7207 tracks changing it): a dependency's instruction links
-    ``../../standards/arch.context.md`` and the package also registers
-    ``.apm/context/arch.context.md``. Install points the deployed copy's link at the
-    registered copy, and compile, which reads that deployed copy, follows it. A link
-    with a ``#fragment`` or ``?query`` keeps the file the author linked."""
+    """Install prefers the explicit path, and consumer compile follows the deployed link."""
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     project = packages.create("consumer", targets=("copilot",))
@@ -596,11 +595,7 @@ def test_install_points_a_path_link_at_a_same_named_registered_context_file(
     compiled = runner.run(("compile", "--force-instructions"), cwd=project.root, env=env)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
 
-    expected = (
-        "/shared/.apm/context/arch.context.md"
-        if not suffix
-        else "/shared/standards/arch.context.md"
-    )
+    expected = "/shared/standards/arch.context.md"
     deployed = project.root / ".github" / "instructions" / "shared-rules.instructions.md"
     link = _link(deployed.read_text(encoding="utf-8"), "Shared")
     assert link.endswith(f"arch.context.md{suffix}"), link
@@ -609,6 +604,272 @@ def test_install_points_a_path_link_at_a_same_named_registered_context_file(
         agents = project.root / "AGENTS.md"
         link = _link(agents.read_text(encoding="utf-8"), "Shared")
         assert _target(project.root, link, agents).endswith(expected), link
+
+
+_CONTEXT_RULE = "---\ndescription: architecture rules\napplyTo: '**'\n---\n"
+_SHARED_DEPLOYED = ".github/instructions/shared-rules.instructions.md"
+_CONTROL_DEPLOYED = ".github/instructions/control-rules.instructions.md"
+_SHARED_REGISTERED = "../../apm_modules/_local/shared/.apm/context/arch.context.md"
+_SHARED_EXPLICIT = "../../apm_modules/_local/shared/standards/arch.context.md"
+_AUTHORED_EXPLICIT = "../../standards/arch.context.md"
+
+
+def _arch_rule(*links: str) -> str:
+    """Build an instruction with one Markdown link per line."""
+    return _CONTEXT_RULE + "".join(f"- [arch]({link})\n" for link in links)
+
+
+def _standards_arch(package: LocalPackage) -> None:
+    """Add the explicitly linked file, distinct from any registered copy."""
+    standards = package.root / "standards"
+    standards.mkdir()
+    (standards / "arch.context.md").write_text("# Linked architecture\n", encoding="ascii")
+
+
+@pytest.mark.parametrize(
+    ("case", "authored", "deployed"),
+    [
+        ("bare", ("arch.context.md",), (_SHARED_REGISTERED,)),
+        ("ambiguous", ("arch.context.md",), (_SHARED_REGISTERED,)),
+        (
+            "escaping",
+            ("../../../outside/arch.context.md", "../../alias/arch.context.md"),
+            ("../../.apm/context/arch.context.md",) * 2,
+        ),
+        ("missing-registered", ("../../missing/arch.context.md",), (_SHARED_REGISTERED,)),
+        (
+            "missing-unregistered",
+            ("../../missing/gone.context.md",),
+            ("../../missing/gone.context.md",),
+        ),
+        (
+            "suffixed",
+            (
+                f"{_AUTHORED_EXPLICIT}#intro",
+                f"{_AUTHORED_EXPLICIT}?v=1",
+                "../../missing/arch.context.md#intro",
+                "../../missing/arch.context.md?v=1",
+            ),
+            (
+                f"{_SHARED_EXPLICIT}#intro",
+                f"{_SHARED_EXPLICIT}?v=1",
+                "../../missing/arch.context.md#intro",
+                "../../missing/arch.context.md?v=1",
+            ),
+        ),
+    ],
+    ids=["bare", "ambiguous", "escaping", "missing-registered", "missing-unregistered", "suffixed"],
+)
+def test_install_preserves_context_link_fallback_bytes(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    case: str,
+    authored: tuple[str, ...],
+    deployed: tuple[str, ...],
+) -> None:
+    """Install's original fallback and suffix outputs stay byte-identical."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = packages.create("consumer", targets=("copilot",))
+    if case == "escaping":
+        # A project primitive lets install reach the resolver without the dependency
+        # copy guard rejecting the symlink first.
+        outside = project.root.parent / "outside"
+        outside.mkdir()
+        (outside / "arch.context.md").write_text("# Outside architecture\n", encoding="ascii")
+        try:
+            (project.root / "alias").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if os.name != "nt":
+                raise
+            authored, deployed = authored[:1], deployed[:1]
+        shared = project
+    else:
+        shared = packages.create("shared")
+        packages.add_relative_dependency(project, shared)
+    if case == "ambiguous":
+        other = packages.create("other")
+        _context(other, "arch", "# Other architecture\n")
+        packages.add_relative_dependency(project, other)
+    _context(shared, "arch", "# Registered architecture\n")
+    _standards_arch(shared)
+    source = packages.add_instruction(shared, "shared-rules", _arch_rule(*authored))
+
+    result = runner.run(("install",), cwd=project.root, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (project.root / _SHARED_DEPLOYED).read_bytes() == _arch_rule(*deployed).encode("ascii")
+    assert source.read_bytes() == _arch_rule(*authored).encode("ascii")
+
+
+def test_compile_from_source_keeps_context_resolution_and_reporting(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Without install, compile keeps its path-first rendering and reference summary."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    project = packages.create("consumer", targets=("codex",))
+    _context(project, "arch", "# Registered architecture\n")
+    _standards_arch(project)
+    source = packages.add_instruction(project, "shared-rules", _arch_rule(_AUTHORED_EXPLICIT))
+
+    result = runner.run(("compile", "--single-agents"), cwd=project.root, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    rendered = (project.root / "AGENTS.md").read_text(encoding="utf-8")
+    rendered = re.sub(r"Build ID: [0-9a-f]+", "Build ID: ID", rendered)
+    rendered = re.sub(r"APM Version: [^ ]+", "APM Version: VERSION", rendered)
+    expected = _SINGLE_GOLDEN.replace("local-rules", "shared-rules").replace(
+        "Local rules: **arch**:\n\n# Local architecture.\n",
+        "- **arch**:\n\n# Linked architecture\n",
+    )
+    assert rendered == expected
+    assert re.findall(r"\|\s*Contexts\s*\|\s*(\d+)\s*\|", result.stdout) == ["1"]
+    assert "Referenced file not found" not in result.stderr
+
+    # The reference report still counts the one registered file, even though
+    # compile renders the two explicit links to different files.
+    source.write_bytes(_arch_rule(_AUTHORED_EXPLICIT, "../context/arch.context.md").encode("ascii"))
+    verbose = runner.run(
+        ("compile", "--force-instructions", "--verbose"), cwd=project.root, env=env
+    )
+    assert verbose.returncode == 0, verbose.stdout + verbose.stderr
+    assert set(
+        re.findall(r"Found (\d+) referenced context files", verbose.stdout + verbose.stderr)
+    ) == {"1"}
+    assert re.findall(
+        r"- \[arch\]\(([^)]+)\)", (project.root / "AGENTS.md").read_text("utf-8")
+    ) == [
+        "standards/arch.context.md",
+        ".apm/context/arch.context.md",
+    ]
+    assert not (project.root / "apm.lock.yaml").exists()
+
+
+def _seed_old_context_render(
+    tmp_path: Path, binary: Path
+) -> tuple[Path, ApmLifecycleRunner, dict[str, str]]:
+    """Warm a local dependency install and restore its pre-fix deployment and lock hash."""
+    packages, env = _world(tmp_path)
+    runner = ApmLifecycleRunner((str(binary),))
+    project = packages.create("consumer", targets=("copilot",))
+    shared = packages.create("shared")
+    _context(shared, "arch", "# Registered architecture\n")
+    _standards_arch(shared)
+    packages.add_instruction(shared, "shared-rules", _arch_rule(_AUTHORED_EXPLICIT))
+    packages.add_instruction(shared, "control-rules", _arch_rule("arch.context.md"))
+    packages.add_relative_dependency(project, shared)
+    root = project.root
+    result = runner.run(("install",), cwd=root, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    # The bare control renders to exactly the old explicit-link output on both versions.
+    old_bytes = (root / _CONTROL_DEPLOYED).read_bytes()
+    assert old_bytes == _arch_rule(_SHARED_REGISTERED).encode("ascii")
+    lock_path = root / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    hashes = lock["dependencies"][0]["deployed_file_hashes"]
+    old_hash = hashes[_CONTROL_DEPLOYED]
+    shared_row = next(row for row in lock["deployments"] if row["value"] == _SHARED_DEPLOYED)
+    if (root / _SHARED_DEPLOYED).read_bytes() == old_bytes:
+        assert hashes[_SHARED_DEPLOYED] == shared_row["content_hash"] == old_hash
+    else:
+        (root / _SHARED_DEPLOYED).write_bytes(old_bytes)
+        hashes[_SHARED_DEPLOYED] = old_hash
+        shared_row["content_hash"] = old_hash
+        dump_yaml(lock, lock_path)
+        # Keep the original write evidence consistent with the locked baseline.
+        (receipt,) = (Path(env["APM_HOME"]) / "deployment-receipts").glob("*.json")
+        evidence = json.loads(receipt.read_text(encoding="utf-8"))
+        row = next(row for row in evidence["records"] if row["value"] == _SHARED_DEPLOYED)
+        row["content_hash"] = old_hash
+        receipt.write_text(json.dumps(evidence), encoding="utf-8")
+    return root, runner, env
+
+
+def _context_render_state(root: Path) -> tuple[bytes, dict[str, str]]:
+    """Read the changed and control lock rows alongside the control's deployed bytes."""
+    lock = load_yaml(root / "apm.lock.yaml")
+    hashes = {row["value"]: row["content_hash"] for row in lock["deployments"]}
+    assert lock["dependencies"][0]["deployed_file_hashes"] == hashes
+    return (root / _CONTROL_DEPLOYED).read_bytes(), hashes
+
+
+def _assert_context_refresh(root: Path, before: tuple[bytes, dict[str, str]]) -> None:
+    """Only the explicit link's bytes and corresponding deployed hash should change."""
+    control, hashes = _context_render_state(root)
+    assert (root / _SHARED_DEPLOYED).read_bytes() == _arch_rule(_SHARED_EXPLICIT).encode("ascii")
+    assert control == before[0]
+    assert hashes.keys() == before[1].keys()
+    assert {path for path, digest in hashes.items() if digest != before[1][path]} == {
+        _SHARED_DEPLOYED
+    }
+
+
+def test_audit_flags_7207_old_link_render_until_reinstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Audit replays the new link from unchanged sources and reports only that drift."""
+    root, runner, env = _seed_old_context_render(tmp_path, apm_binary_path)
+    before = tree_snapshot(root)
+    old = _context_render_state(root)
+    advisory = runner.run(("audit",), cwd=root, env=env)
+    ci = runner.run(("audit", "--ci", "--format", "json"), cwd=root, env=env)
+
+    assert tree_snapshot(root) == before
+    assert advisory.returncode == 0, advisory.stdout + advisory.stderr
+    payload = json.loads(ci.stdout)
+    assert "[!] Drift detected: 1 file(s)" in advisory.stdout.splitlines() and (
+        f"    - {_SHARED_DEPLOYED}  [../shared]" in advisory.stdout.splitlines()
+    ), (advisory.stdout + advisory.stderr, ci.returncode, payload["drift"])
+    assert ci.returncode == 1, payload
+    assert [(row["kind"], row["path"]) for row in payload["drift"]["drift"]] == [
+        ("modified", _SHARED_DEPLOYED)
+    ]
+    assert {check["name"] for check in payload["checks"] if not check["passed"]} == {"drift"}
+
+    refresh = runner.run(("install",), cwd=root, env=env)
+    assert refresh.returncode == 0, refresh.stdout + refresh.stderr
+    _assert_context_refresh(root, old)
+    assert {path for path, digest in tree_snapshot(root).items() if before.get(path) != digest} <= {
+        _SHARED_DEPLOYED,
+        "apm.lock.yaml",
+    }
+    clean = runner.run(("audit", "--ci", "--format", "json"), cwd=root, env=env)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    checks = {check["name"]: check for check in json.loads(clean.stdout)["checks"]}
+    assert checks["drift"]["message"] == "no drift detected against lockfile"
+
+
+def test_frozen_7207_upgrade_respects_locked_link_hash(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Frozen install refuses the stale hash and succeeds once normal install refreshes it."""
+    root, runner, env = _seed_old_context_render(tmp_path, apm_binary_path)
+    lock_path = root / "apm.lock.yaml"
+    stale = lock_path.read_bytes()
+    old = _context_render_state(root)
+
+    result = runner.run(("install", "--frozen"), cwd=root, env=env)
+
+    assert lock_path.read_bytes() == stale
+    assert (root / _CONTROL_DEPLOYED).read_bytes() == old[0]
+    assert result.returncode == 1, result.stdout + result.stderr
+    diagnostic = " ".join(result.stderr.split())
+    assert (
+        "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml." in diagnostic
+    ), diagnostic
+    assert (
+        f"{_SHARED_DEPLOYED}: expected {old[1][_SHARED_DEPLOYED]}, observed sha256:" in diagnostic
+    ), diagnostic
+    assert "run 'apm install --no-frozen' to restore the locked content" in diagnostic
+
+    refresh = runner.run(("install", "--no-frozen"), cwd=root, env=env)
+    assert refresh.returncode == 0, refresh.stdout + refresh.stderr
+    _assert_context_refresh(root, old)
+    refreshed = tree_snapshot(root)
+    verified = runner.run(("install", "--frozen"), cwd=root, env=env)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert tree_snapshot(root) == refreshed
 
 
 _SUFFIXED_LINKS = (
@@ -656,20 +917,17 @@ _KIT_LINKS = (
     "Kit: [style](../../standards/style.context.md#naming) and "
     "[plain](../../standards/style.context.md).\n"
 )
-# Captured from main e9848120: what install deploys for both links.
 _KIT_DEPLOYED = (
     "---\napplyTo: '**'\n---\n"
     "Kit: [style](../../apm_modules/_local/kit/standards/style.context.md#naming) and "
-    "[plain](../../apm_modules/_local/kit/.apm/context/style.context.md).\n"
+    "[plain](../../apm_modules/_local/kit/standards/style.context.md).\n"
 )
 
 
 def test_install_keeps_its_link_choice_for_a_suffixed_context_link(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#7162 changes compile only: ``apm install`` rewrites a dependency's context link,
-    with or without a #fragment, exactly as before, even where the explicit path and a
-    registered context file of the same name both exist."""
+    """Install keeps the fragment and links the explicit file in both cases."""
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     kit = packages.create("kit")
@@ -1030,11 +1288,9 @@ _PLAIN_RULES = (
     "---\ndescription: rules\napplyTo: '**'\n---\n"
     "- [plain](../context/other.context.md)\n- [same-name](../../standards/arch.context.md)\n"
 )
-# Captured from main edcf0b0b: the body every target deploys for the links without a
-# suffix (the same-name link takes the registered file, #7208).
-_PLAIN_DEPLOYED_ON_MAIN = (
+_PLAIN_DEPLOYED = (
     "- [plain](../../apm_modules/_local/shared/.apm/context/other.context.md)\n"
-    "- [same-name](../../apm_modules/_local/shared/.apm/context/arch.context.md)\n"
+    "- [same-name](../../apm_modules/_local/shared/standards/arch.context.md)\n"
 )
 
 
@@ -1045,7 +1301,7 @@ def test_install_never_lets_a_fragment_select_a_context_file(
     ``other.context.md#sub/other.context.md``. Main takes ``other.context.md`` for both
     and drops the fragment. Install, under a block policy, resolves only the path part,
     for every target that deploys instructions: the missing link stays as written, the
-    other keeps its fragment, and links without a suffix deploy byte-equal to main. The
+    other keeps its fragment, and links without a suffix name the linked files. The
     printed ``apm compile`` hint runs and treats the same links the same way (#7162):
     the same file, the same fragment, the missing link named missing."""
     packages, env = _world(tmp_path)
@@ -1075,7 +1331,7 @@ def test_install_never_lets_a_fragment_select_a_context_file(
     for path, text in fragment_copies.items():
         assert text.endswith(_FRAGMENT_DEPLOYED), (path, text)
     for path, text in plain_copies.items():
-        assert text.endswith(_PLAIN_DEPLOYED_ON_MAIN), (path, text)
+        assert text.endswith(_PLAIN_DEPLOYED), (path, text)
 
     hint = "Run 'apm compile' to update AGENTS.md / CLAUDE.md."
     assert hint in said, said

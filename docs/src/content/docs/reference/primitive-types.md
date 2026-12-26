@@ -12,12 +12,14 @@ Context files (`*.context.md`, `*.memory.md`) are reference files that instructi
 
 `apm compile` resolves each link from the instruction that holds it, in every generated `AGENTS.md` and `CLAUDE.md`:
 
-- A path relative to the instruction wins. A project instruction links the project's file and a dependency's instruction links its own package's copy, even when another package ships the same file name. One exception comes from install: when a package's instruction links a context file by path and the package also registers a context file with the same file name (`.apm/context/` or `.apm/memory/`), install points the deployed copy's link at the registered copy. In a consumer project, `apm compile` reads the deployed copy of a dependency's instruction when there is one, so its link points where install pointed it; without a deployed copy, compile reads the package's own file and an existing relative path wins.
+- A path relative to the instruction wins. A project instruction links the project's file and a dependency's instruction links its own package's copy, even when another package ships the same file name. In a consumer project, `apm compile` reads the deployed copy of a dependency's instruction when there is one, so its link points where install pointed it; without a deployed copy, compile reads the package's own file.
 - A bare file name such as `arch.context.md` resolves only when exactly one package ships that name. Otherwise the link stays as written and compile prints one warning naming every candidate.
 - A path that names no file falls back only to a same-name file in the instruction's own package, never to another package's copy.
 - `--single-agents` still inlines each linked file, and finds it the same way.
 - A link must stay inside its own package (the project root for project instructions, however deep their `.apm` folder sits). A `../` path or a symlink that leads out of the package is left as written and named once.
 - Qualified names (`package:file.context.md`) are not supported.
+
+At install, an explicit relative path to an existing file inside the authoring package takes precedence over a registered file of the same name. Bare names and paths that do not match use install's existing lookup, which checks the registered name before trying relative paths. Links with a `#fragment` or `?query` use relative asset lookup and keep their suffix.
 
 For content used only by a skill, put it in that skill's `references/` folder and link it from `SKILL.md` as `references/<file>.md`.
 

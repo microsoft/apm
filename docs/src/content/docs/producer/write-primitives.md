@@ -237,11 +237,10 @@ When APM copies a primitive into a consumer's harness folder, it rewrites the
 link so it still points at the file, now inside `apm_modules/`. Links inside
 one skill folder are not rewritten, because the folder is copied whole.
 
-One exception: when a link names a context file by path and your package also
-registers a context file with the same file name (in `.apm/context/` or
-`.apm/memory/`), install points the link at that registered copy instead of
-the file you linked. A link with a `#fragment` or `?query` keeps the file you
-linked.
+For a context link, install prefers an explicit relative path to an existing
+file inside your package. If there is no match, or the link is a bare file
+name, install checks for a registered context file before trying relative
+paths. Links with a `#fragment` or `?query` use relative asset lookup instead.
 
 A link to a file in one of your skills, such as `../skills/review/SKILL.md`,
 points at the deployed copy instead (for example

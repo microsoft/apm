@@ -1,0 +1,19 @@
+{
+  "issue": 7207,
+  "pr": 8052,
+  "fixed_in": "Unreleased",
+  "summary": "Install prefers an existing explicit context link within its authoring package over a registered file with the same name. Old renders report audit drift and require a non-frozen refresh before their hashes pass frozen install.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_context_reference_lifecycle.py::test_install_prefers_an_existing_explicit_package_context_link",
+    "tests/integration/test_context_reference_lifecycle.py::test_audit_flags_7207_old_link_render_until_reinstall",
+    "tests/integration/test_context_reference_lifecycle.py::test_frozen_7207_upgrade_respects_locked_link_hash"
+  ],
+  "why_missed": "The earlier install regression pinned registry precedence rather than the author's explicit target, and did not exercise audit replay or frozen verification against the old deployed bytes and lock hash.",
+  "negative_control": "On main the unsuffixed link points at the registered copy, advisory audit replay reports no drift, and frozen install accepts the old hash. The suffixed, fallback and direct-from-source compile controls pass."
+}

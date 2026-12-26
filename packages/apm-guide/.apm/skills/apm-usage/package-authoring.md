@@ -620,9 +620,12 @@ Reference files that instructions link to, kept in `.apm/context/` (or
 `.apm/memory/`). Link them by a path relative to the instruction, for example
 `[architecture](../context/arch.context.md)`. `apm compile` resolves each link
 from its own instruction: the instruction's own package wins over a same-name
-file elsewhere. Exception: if a package links a context file by path and also
-registers one with the same file name, install points the link at the
-registered copy (a link with a `#fragment` or `?query` keeps the linked file).
+file elsewhere. Install prefers an explicit relative path to an existing
+file inside the authoring package. If there is no match, or the link is a
+bare file name, install checks the registered name before trying relative
+paths. Links with a `#fragment` or `?query` use relative asset lookup and
+keep their suffix. Consumer compile reads the deployed instruction when
+there is one and follows that link.
 A bare name resolves only when exactly one package ships it;
 otherwise compile warns and leaves the link as written. A path that names no
 file never falls back to another package's copy. A link that leaves its
