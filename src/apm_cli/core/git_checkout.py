@@ -96,6 +96,19 @@ def _unread_config(config: Path, include: str | None) -> UnreadGitConfigError:
     )
 
 
+def _denied_config(config: Path, error: OSError) -> UnreadGitConfigError:
+    """*config* exists but cannot be opened or read, and the step that settles it."""
+    from apm_cli.policy._remote import command_path_argument
+
+    quoted = command_path_argument(str(config))
+    step = f"run `chmod u+r {quoted}`" if quoted and os.name != "nt" else "make it readable"
+    return UnreadGitConfigError(
+        f"the Git config {config} cannot be read ({error.strerror or error}), so APM "
+        f"cannot tell whether its Git directory is this checkout's; {_PERSONAL_OFF}",
+        f"to use personal settings here, {step}, then rerun",
+    )
+
+
 @dataclass(frozen=True)
 class GitCheckout:
     """One working tree: the project, its own Git directory and the folder holding ``.git``."""
@@ -238,8 +251,10 @@ def _is_own_git_dir(git_dir: Path, root: Path) -> bool:
     config = git_dir / "config"
     try:
         text = _read_whole_small(config)
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError as exc:  # unread is unproven, never "not its own" (#7798)
+        raise _denied_config(config, exc) from exc
     core = None if text is None else _core_settings(text)
     if not isinstance(core, dict):
         raise _unread_config(config, core)
@@ -265,7 +280,9 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
     """The Git directory a ``.git`` file names: one without ``commondir`` that is
     *candidate*'s own (a submodule's or a ``--separate-git-dir`` one) taken as it is,
     any other (a linked worktree's) proven to point back at *marker*; one with neither
-    proof and no ``commondir`` is not this checkout's (:class:`ForeignGitDirError`)."""
+    proof and no ``commondir`` is not this checkout's (:class:`ForeignGitDirError`),
+    and one without ``commondir`` whose config is unread is refused first
+    (:class:`UnreadGitConfigError`), whatever ``gitdir`` file it holds."""
     try:
         text = read_small(marker)
     except OSError as exc:
@@ -279,20 +296,16 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
     if _linked_marker(target) or not target.is_dir():
         raise CheckoutError(f"The Git directory {target} of this checkout is a link or missing.")
     linked = os.path.lexists(target / "commondir")
-    unread = None
-    try:
-        if not linked and _is_own_git_dir(target, candidate):
-            return Path(os.path.realpath(target))
-    except UnreadGitConfigError as exc:
-        unread = exc
+    # An unread config is refused before the back-pointer: Git writes one only
+    # beside commondir, so a non-linked Git directory's is hand-made (#7798).
+    if not linked and _is_own_git_dir(target, candidate):
+        return Path(os.path.realpath(target))
     try:
         back = norm_path(Path(read_small(target / "gitdir").strip()))
     except (OSError, ValueError):
         back = None
     if back == norm_path(marker):
         return Path(os.path.realpath(target))
-    if unread is not None:
-        raise unread
     if not linked:
         raise ForeignGitDirError(
             f"the .git file names {target}, which is not this checkout's Git directory"

@@ -2651,18 +2651,31 @@ _UNREAD_STEP = re.compile(
         step=r"keep (.+?) under 64 KiB with no line `(git config --file .+? --list)` rejects",
     )
 )
+_DENIED_STEP = re.compile(
+    _PERSONAL_OFF_LINE.format(cause=r"cannot be read \([^)]*\)", step=r"run `(chmod u\+r .+?)`")
+)
 _INCLUDED = "[user]\n\tname = included\n"
-# Each unread config shape: what is appended to the Git directory's config.
+# Each unread config shape: what is appended to the Git directory's config
+# ("permission" then takes away read access to it).
 _UNREAD_SHAPES = {
     "include": "[include]\n\tpath = extra.inc\n",
     "includeIf": '[includeIf "onbranch:main"]\n\tpath = extra.inc\n',
     "over-limit": "".join(f"# {n:05d} {'x' * 90}\n" for n in range(720)),
     "malformed-header": "[core ]\n\tbare = false\n",
+    "permission": "",
 }
+_CANNOT_DENY_READ = os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0)
 
 
 def _apply_printed_step(bob, said: str, config: Path, shape: str) -> None:
     """Run the one step the [!] line printed for *shape*, exactly as printed."""
+    if shape == "permission":
+        (found,) = _DENIED_STEP.findall(said)
+        named, command = found
+        assert Path(named).resolve() == config.resolve(), said
+        done = subprocess.run(command, shell=True, cwd=config.parent, env=bob.env, check=False)
+        assert done.returncode == 0 and os.access(config, os.R_OK), command
+        return
     if shape in ("include", "includeIf"):
         (found,) = _INCLUDED_STEP.findall(said)
         named, header, step_config = found
@@ -2697,8 +2710,23 @@ def _apply_printed_step(bob, said: str, config: Path, shape: str) -> None:
     assert run_as_printed().returncode == 0
 
 
-@pytest.mark.parametrize("shape", sorted(_UNREAD_SHAPES))
-@pytest.mark.parametrize("layout", ["separate-git-dir", "spaced-separate-git-dir", "submodule"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(
+            shape,
+            marks=pytest.mark.skipif(
+                shape == "permission" and _CANNOT_DENY_READ,
+                reason="file modes do not deny this user read access",
+            ),
+        )
+        for shape in sorted(_UNREAD_SHAPES)
+    ],
+)
+@pytest.mark.parametrize(
+    "layout",
+    ["separate-git-dir", "spaced-separate-git-dir", "back-pointer-separate-git-dir", "submodule"],
+)
 def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step(
     tmp_path: Path, layout: str, shape: str
 ) -> None:
@@ -2707,7 +2735,9 @@ def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed
     # personal layer, with one safe step. Run as printed, that step turns personal
     # settings back on and leaves the team files, the lock, the settings the included
     # file set and (for a submodule) the parent's index as they were. A Git directory
-    # path with a space proves the printed command runs as printed in a shell.
+    # path with a space proves the printed command runs as printed in a shell. A
+    # hand-made gitdir back-pointer to this checkout in a Git directory that is not
+    # linked (Git writes one only beside commondir) does not bypass the refusal (#7798).
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
     bob = world.dev("bob", harness="claude")
@@ -2715,6 +2745,8 @@ def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed
     if layout.endswith("separate-git-dir"):
         git_dir = tmp_path / ("bob git" if layout.startswith("spaced") else "bob-git")
         bob.git("init", "--quiet", f"--separate-git-dir={git_dir}")
+        if layout.startswith("back-pointer"):
+            (git_dir / "gitdir").write_text(f"{bob.project / '.git'}\n", encoding="utf-8")
     else:
         bob.git_in(tmp_path, "init", "--quiet", str(parent))
         add = ("-c", "protocol.file.allow=always", "submodule", "add", str(bob.project), "sub")
@@ -2724,6 +2756,8 @@ def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed
     config = git_dir / "config"
     (git_dir / "extra.inc").write_text(_INCLUDED, encoding="utf-8")
     config.write_text(config.read_text("utf-8") + _UNREAD_SHAPES[shape], encoding="utf-8")
+    if shape == "permission":
+        config.chmod(0)
     lock = (bob.project / "apm.lock.yaml").read_bytes()
     team = _tree_bytes(bob.project / ".claude")
     personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
@@ -2744,7 +2778,13 @@ def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed
     result = bob.apm("install", "--target", "cursor")
 
     args, said = _args(bob, result), result.stdout + result.stderr
-    steps = _INCLUDED_STEP if shape.startswith("include") else _UNREAD_STEP
+    steps = (
+        _INCLUDED_STEP
+        if shape.startswith("include")
+        else _DENIED_STEP
+        if shape == "permission"
+        else _UNREAD_STEP
+    )
     assert result.returncode == 0 and said.isascii() and len(steps.findall(said)) == 1, args
     assert ".git file" not in said and "git worktree repair" not in said, args
     assert not personal.exists(), args
