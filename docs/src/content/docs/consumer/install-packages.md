@@ -122,7 +122,10 @@ every install, update and prune, and retired once their approval is removed or
 org policy denies them. `apm uninstall <bundle>` (or the bundle name, once the
 bundle file is gone) removes the bundle's deployed hooks; its other files stay. With `-g`, bundle executable approvals are read from `~/.apm/apm.yml`, never the
 current directory's `apm.yml`. To build one, see
-[Build a plugin](../../producer/build-a-plugin/).
+[Build a plugin](../../producer/build-a-plugin/). A bundle whose MCP server
+runs from `${CLAUDE_PLUGIN_ROOT}` is refused instead of installed incomplete:
+extract the archive if needed, declare the folder under `dependencies.apm` in
+`apm.yml`, and run `apm install` to install the plugin whole.
 
 ## Transport selection
 

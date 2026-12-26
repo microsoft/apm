@@ -37,14 +37,14 @@ _POLICY = (
 )
 
 
-def _world(tmp_path: Path, binary: Path):
+def _world(tmp_path: Path, binary: Path, policy_text: str = _POLICY):
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     producer = isolated.work_root / "producer"
     consumer = isolated.work_root / "consumer"
     producer.mkdir()
     consumer.mkdir()
     policy = isolated.work_root / "org-policy.yml"
-    policy.write_text(_POLICY, encoding="ascii")
+    policy.write_text(policy_text, encoding="ascii")
     env = isolated.subprocess_env()
     env["APM_POLICY_SOURCE"] = str(policy)
     env.pop("CLAUDE_PLUGIN_ROOT", None)
@@ -142,8 +142,8 @@ def test_plugin_root_mcp_bundle_is_refused_with_working_steps(
     assert "Nothing was installed" in output, output
     assert _snapshot(watched) == before
 
-    # Run the printed steps exactly: extract an archive, declare the folder,
-    # then the printed apm install command.
+    # Run the printed steps exactly: extract an archive, restore the server's
+    # executable bit, declare the folder, then the printed apm install command.
     if archive:
         match = re.search(r"'(python3 -m zipfile -e [^']+)'", output)
         assert match, output
@@ -156,10 +156,21 @@ def test_plugin_root_mcp_bundle_is_refused_with_working_steps(
             check=False,
         )
         assert extracted.returncode == 0, extracted.stdout + extracted.stderr
-    declared = re.search(r"- path: ([^'\s]+)'", output)
+        chmod = re.search(r"'(chmod \+x [^']+)'", output)
+        assert chmod, output
+        made_executable = subprocess.run(
+            shlex.split(chmod.group(1)),
+            cwd=consumer,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert made_executable.returncode == 0, made_executable.stdout + made_executable.stderr
+    declared = re.search(r"- path: (\".*?\")'", output)
     assert declared, output
     document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-    document["dependencies"]["apm"] = [{"path": declared.group(1)}]
+    document["dependencies"]["apm"] = [{"path": json.loads(declared.group(1))}]
     manifest.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
     remedy = re.search(r"'(apm install [^']+)' to install the plugin whole", output)
     assert remedy, output
@@ -171,6 +182,8 @@ def test_plugin_root_mcp_bundle_is_refused_with_working_steps(
     assert "${CLAUDE_PLUGIN_ROOT}" not in command
     server_path = Path(command.replace("${CLAUDE_PROJECT_DIR:-.}", str(consumer)))
     assert server_path.is_file(), command
+    if os.name == "posix":
+        assert os.access(server_path, os.X_OK), command
 
 
 def test_bundle_without_plugin_root_mcp_installs_as_today(
@@ -186,3 +199,148 @@ def test_bundle_without_plugin_root_mcp_installs_as_today(
     assert result.returncode == 0, result.stdout + result.stderr
     servers = json.loads((consumer / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     assert servers["repro"]["url"] == "https://example.test/mcp"
+
+
+def test_policy_blocked_dry_run_shows_only_the_policy_refusal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Policy already prevents every MCP write, so its dry-run preview names
+    only the policy refusal, never the plugin-root recovery steps."""
+    runner, env, producer, consumer = _world(
+        tmp_path, apm_binary_path, _POLICY + "mcp:\n  deny:\n    - repro\n"
+    )
+    bundle = _pack(runner, producer, env, archive=False)
+    shutil.copytree(bundle, consumer / bundle.name)
+    manifest = consumer / "apm.yml"
+    manifest.write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    watched = (manifest, consumer / "apm.lock.yaml", consumer / ".mcp.json")
+    before = _snapshot(watched)
+
+    preview = runner.run(
+        ("install", "--target", "claude", f"./{bundle.name}", "--dry-run"),
+        cwd=consumer,
+        env=env,
+    )
+    output = preview.stdout + preview.stderr
+    assert preview.returncode == 0, output
+    assert "Would be blocked by policy: repro" in output, output
+    assert "${CLAUDE_PLUGIN_ROOT}" not in output, output
+    assert "- path:" not in output, output
+    assert _snapshot(watched) == before
+
+
+@pytest.mark.parametrize("plugin_root_server", [True, False], ids=["plugin-root", "http"])
+def test_no_mcp_capable_target_gets_no_plugin_root_refusal(
+    tmp_path: Path, apm_binary_path: Path, plugin_root_server: bool
+) -> None:
+    """grok-build never receives MCP config, so no plugin-root refusal fires:
+    the install ends exactly as a bundle with any MCP server ends today,
+    with the existing no-MCP-target warning."""
+    runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
+    bundle = _pack(runner, producer, env, archive=False, plugin_root_server=plugin_root_server)
+    shutil.copytree(bundle, consumer / bundle.name)
+    manifest = consumer / "apm.yml"
+    manifest.write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [grok-build]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    watched = (manifest, consumer / "apm.lock.yaml")
+    before = _snapshot(watched)
+    result = runner.run(
+        ("install", "--target", "grok-build", f"./{bundle.name}"), cwd=consumer, env=env
+    )
+    output = result.stdout + result.stderr
+    assert "No selected target supports MCP" in output, output
+    assert "packed Claude bundle" not in output, output
+    assert "- path:" not in output, output
+    assert result.returncode == 1, output
+    assert "no effective target can accept" in output, output
+    assert _snapshot(watched) == before
+
+
+def test_mixed_mcp_and_non_mcp_targets_still_refuse(tmp_path: Path, apm_binary_path: Path) -> None:
+    runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
+    bundle = _pack(runner, producer, env, archive=False)
+    shutil.copytree(bundle, consumer / bundle.name)
+    manifest = consumer / "apm.yml"
+    manifest.write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [grok-build, claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    watched = (manifest, consumer / "apm.lock.yaml", consumer / ".mcp.json")
+    before = _snapshot(watched)
+    result = runner.run(
+        ("install", "--target", "grok-build,claude", f"./{bundle.name}"),
+        cwd=consumer,
+        env=env,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "repro" in output and "${CLAUDE_PLUGIN_ROOT}" in output, output
+    assert _snapshot(watched) == before
+
+
+def test_flat_archive_steps_extract_into_the_declared_folder(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """plugin.json at the ZIP root: the printed steps extract into a folder
+    named after the archive and declare that folder, never a temporary name."""
+    import zipfile
+
+    runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
+    bundle = _pack(runner, producer, env, archive=False)
+    archive = consumer / "flat-plugin.zip"
+    with zipfile.ZipFile(archive, "w") as packed:
+        for path in sorted(bundle.rglob("*")):
+            if not path.is_file():
+                continue
+            info = zipfile.ZipInfo(path.relative_to(bundle).as_posix())
+            info.external_attr = (0o755 if path.name == "server" else 0o644) << 16
+            packed.writestr(info, path.read_bytes())
+    manifest = consumer / "apm.yml"
+    manifest.write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+
+    refused = runner.run(
+        ("install", "--target", "claude", "./flat-plugin.zip"), cwd=consumer, env=env
+    )
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert "apm-local-bundle-" not in output, output
+    extract = re.search(r"'(python3 -m zipfile -e [^']+)'", output)
+    assert extract and extract.group(1).endswith(" flat-plugin"), output
+    chmod = re.search(r"'(chmod \+x [^']+)'", output)
+    assert chmod, output
+    declared = re.search(r"- path: (\".*?\")'", output)
+    assert declared and json.loads(declared.group(1)) == "./flat-plugin", output
+
+    for command in (extract.group(1), chmod.group(1)):
+        ran = subprocess.run(
+            shlex.split(command),
+            cwd=consumer,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+    server = consumer / "flat-plugin" / "skills" / "hello" / "server"
+    assert server.is_file(), output
+    if os.name == "posix":
+        assert os.access(server, os.X_OK), output
+
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    document["dependencies"]["apm"] = [{"path": json.loads(declared.group(1))}]
+    manifest.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    remedy = re.search(r"'(apm install [^']+)' to install the plugin whole", output)
+    assert remedy, output
+    installed = runner.run(tuple(shlex.split(remedy.group(1))[1:]), cwd=consumer, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (consumer / ".claude" / "skills" / "hello" / "SKILL.md").is_file()
+    servers = json.loads((consumer / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    assert "${CLAUDE_PLUGIN_ROOT}" not in servers["repro"]["command"]
