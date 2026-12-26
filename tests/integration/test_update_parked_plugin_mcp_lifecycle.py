@@ -771,6 +771,10 @@ def test_a_plugin_parked_for_changed_content_keeps_its_servers_out_of_copilot(
     approved, installed = _approve_then_change(world)
 
     assert _PARKED not in approved.stdout + approved.stderr, _evidence(approved)
+    assert _every_harness_server(world.home) == (
+        (set(), {_SERVER}),
+        (set(), {_LSP_SERVER}),
+    ), _evidence(approved)
     assert "content changed since approval" in installed.stdout + installed.stderr, _evidence(
         installed
     )
