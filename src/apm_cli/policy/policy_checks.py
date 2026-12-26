@@ -891,23 +891,17 @@ def mcp_policy_checks(
     Claude plugin route (which vets the servers a plugin declares) both use it.
     *registry_evidence* is the lockfile's ``mcp_registries``: audit judges the
     registry each server was installed from, not the one this shell resolves.
-    The registry check runs only when the policy sets ``mcp.registry.allow``, so
-    a policy without the key reports exactly the checks it reported before (#7668).
     """
-    from .mcp_registry_allow import check_mcp_registry_allow
+    from .mcp_registry_allow import mcp_registry_checks
 
-    checks = [
+    return [
         _check_mcp_allowlist(mcp_list, policy.mcp),
         _check_mcp_denylist(mcp_list, policy.mcp),
         _check_mcp_transport(_effective_mcp_transports(mcp_list, policy.mcp), policy.mcp),
-    ]
-    if policy.mcp.registry.allow is not None:
-        checks.append(check_mcp_registry_allow(mcp_list, policy.mcp, evidence=registry_evidence))
-    checks += [
+        *mcp_registry_checks(mcp_list, policy.mcp, registry_evidence),
         _check_mcp_self_defined(mcp_list, policy.mcp),
         _check_mcp_trust_transitive(mcp_list, policy.mcp),
     ]
-    return checks
 
 
 def mcp_policy_restricts(policy: ApmPolicy) -> bool:

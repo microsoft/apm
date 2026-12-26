@@ -45,6 +45,7 @@ _POLICY_SOURCE = "dev.azure.com/contoso/apm/apm-policy"
 _POLICY_REMOTE = "https://dev.azure.com/contoso/project/_git/registry-policy"
 _CHECK = "mcp-registry"
 _SERVER = "io.example/registry-served"
+_SECOND = "io.example/second-served"
 _HOST = "registry-served.example.test"
 _ENDPOINT = (_HOST, None)
 _URL = re.compile(r"https?://[^\s\"'<>,\]}]+")
@@ -59,10 +60,10 @@ def _allow(*urls: str) -> dict[str, object]:
     return {"allow": list(urls)}
 
 
-def _server_document() -> dict[str, object]:
+def _server_document(name: str) -> dict[str, object]:
     return {
-        "name": _SERVER,
-        "description": _SERVER,
+        "name": name,
+        "description": name,
         "version": "1.0.0",
         "remotes": [{"type": "streamable-http", "url": f"https://{_HOST}/mcp"}],
     }
@@ -121,8 +122,8 @@ class _Project:
             body["mcp"] = leaf_mcp
         dump_yaml(body, self.leaf)
 
-    def write_manifest(self, mcp: list[object]) -> bytes:
-        manifest = {"name": "consumer", "version": "1.0.0", "targets": ["copilot"]}
+    def write_manifest(self, mcp: list[object], targets: tuple[str, ...] = ("copilot",)) -> bytes:
+        manifest = {"name": "consumer", "version": "1.0.0", "targets": list(targets)}
         manifest["dependencies"] = {"mcp": mcp}
         dump_yaml(manifest, self.root / "apm.yml")
         return (self.root / "apm.yml").read_bytes()
@@ -171,7 +172,8 @@ class _Project:
 @pytest.fixture
 def registries(tmp_path: Path):
     factory = LocalMcpRegistryFactory(tmp_path / "registries")
-    with factory.start(_server_document()) as first, factory.start(_server_document()) as second:
+    documents = (_server_document(_SERVER), _server_document(_SECOND))
+    with factory.start(*documents) as first, factory.start(*documents) as second:
         yield first, second
 
 
@@ -279,6 +281,14 @@ def test_audit_fails_a_server_whose_registry_the_lock_does_not_record(
         "the registry each MCP server comes from"
     ]
 
+    # enforcement: warn reports the same gap without failing the audit.
+    project.set_policy(_policy("warn", registry=_allow(served.url)))
+    warned, check = project.audit("registry-evidence-missing-warn")
+    assert check["passed"] is True, warned.stdout
+    assert check["message"] == "1 MCP server(s) with no recorded registry (enforcement: warn)"
+    project.set_policy(_policy(registry=_allow(served.url)))
+    project.audit("registry-evidence-reseed")
+
     # The printed remedy clears the state it reported.
     remedied = project.run("install", scenario="registry-evidence-remedy")
     assert remedied.returncode == 0, remedied.stdout + remedied.stderr
@@ -286,6 +296,72 @@ def test_audit_fails_a_server_whose_registry_the_lock_does_not_record(
     cleared, check = project.audit("registry-evidence-cleared")
     assert cleared.returncode == 0, cleared.stdout + cleared.stderr
     assert check["passed"] is True
+
+
+def test_rows_an_older_apm_carried_over_are_not_evidence(
+    tmp_path: Path, apm_binary_path: Path, registries
+) -> None:
+    served, _other = registries
+    project = _Project(tmp_path, apm_binary_path, served)
+    project.write_manifest([_SERVER])
+    project.set_policy(_policy(registry=_allow(served.url)))
+    project.audit("registry-older-writer-seed")
+    assert project.run("install", scenario="registry-older-writer-install").returncode == 0
+
+    lock = project.lock()
+    lock["apm_version"] = "1.0.0"
+    dump_yaml(lock, project.lock_path)
+    audited, check = project.audit("registry-older-writer-audit")
+    assert audited.returncode == 1, audited.stdout + audited.stderr
+    assert "no registry recorded in apm.lock.yaml" in check["details"][0]
+
+    remedied = project.run("install", scenario="registry-older-writer-remedy")
+    assert remedied.returncode == 0, remedied.stdout + remedied.stderr
+    cleared, check = project.audit("registry-older-writer-cleared")
+    assert check["passed"] is True, cleared.stdout
+
+
+def test_an_unchanged_project_refuses_a_switch_to_a_registry_the_policy_does_not_allow(
+    tmp_path: Path, apm_binary_path: Path, registries
+) -> None:
+    served, other = registries
+    project = _Project(tmp_path, apm_binary_path, served)
+    project.write_manifest([_SERVER])
+    project.set_policy(_policy(registry=_allow(served.url)))
+    project.audit("registry-switch-seed")
+    assert project.run("install", scenario="registry-switch-install").returncode == 0
+    unchanged = project.run("install", scenario="registry-switch-noop")
+    assert "No changes" in unchanged.stdout, unchanged.stdout + unchanged.stderr
+    before = project.lock_path.read_bytes()
+
+    project.use_registry(other)
+    project.env["APM_INSTALL_FAST_PATH"] = "trace"
+    refused = project.run("install", scenario="registry-switch-refused")
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode != 0, output
+    assert "No changes" not in output
+    assert "install fast path: full run (policy checks)" in output
+    assert f"registry '{other.url}' (from MCP_REGISTRY_URL) not in allowed" in output
+    assert project.lock_path.read_bytes() == before
+
+
+def test_a_server_another_run_installed_keeps_its_recorded_registry(
+    tmp_path: Path, apm_binary_path: Path, registries
+) -> None:
+    served, other = registries
+    project = _Project(tmp_path, apm_binary_path, served)
+    first = {"name": _SERVER, "targets": ["copilot"]}
+    project.write_manifest([first], targets=("copilot", "claude"))
+    installed = project.run("install", scenario="registry-rows-install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert project.lock()["mcp_registries"] == {_SERVER: served.url}
+
+    second = {"name": _SECOND, "targets": ["claude"]}
+    project.write_manifest([first, second], targets=("copilot", "claude"))
+    project.use_registry(other)
+    narrowed = project.run("install", "--target", "claude", scenario="registry-rows-narrowed")
+    assert narrowed.returncode == 0, narrowed.stdout + narrowed.stderr
+    assert project.lock()["mcp_registries"] == {_SECOND: other.url, _SERVER: served.url}
 
 
 def test_frozen_install_refuses_a_changed_registry_without_writing_the_lock(

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import textwrap
+from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
-import apm_cli.config as apm_config
-from apm_cli.deps.lockfile import LockFile
-from apm_cli.install.frozen_mcp_drift import _registry_reasons
+from apm_cli.cli import cli
+from apm_cli.deps.lockfile import LockFile, installed_apm_version
+from apm_cli.deps.lockfile_support import prune_mcp_registries
+from apm_cli.install.frozen_mcp_drift import registry_reasons
 from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.policy.inheritance import merge_policies
 from apm_cli.policy.mcp_registry_allow import (
@@ -28,10 +32,12 @@ CORP = "https://mcp.corp.example"
 
 
 @pytest.fixture(autouse=True)
-def _no_registry_overrides(monkeypatch):
-    """Resolve against the default registry unless a test sets a layer."""
+def home(monkeypatch, tmp_path: Path) -> Path:
+    """An empty home: servers resolve against the default registry unless a test sets a layer."""
     monkeypatch.delenv("MCP_REGISTRY_URL", raising=False)
-    monkeypatch.setattr(apm_config, "get_mcp_registry_url", lambda *a, **k: None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    return tmp_path
 
 
 def _policy(allow) -> McpPolicy:
@@ -93,6 +99,33 @@ class TestParse:
     def test_invalid_entries_are_rejected(self, entry):
         with pytest.raises(PolicyValidationError, match=r"mcp\.registry\.allow"):
             _load(f"mcp:\n  registry:\n    allow: ['{entry}']\n")
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "https://user:s3cret@registry.example",
+            "https://user:s3cret@registry.example:notaport",
+            "https://user:s3cret@[registry.example",
+            "ftp://user:s3cret@registry.example",
+            "user:s3cret@registry.example",
+            "https://registry.example/?token=s3cret",
+            "https://registry.example/#s3cret",
+        ],
+    )
+    def test_a_rejected_entry_is_never_quoted(self, entry, home):
+        source = f"mcp:\n  registry:\n    allow: ['{CORP}', '{entry}']\n"
+        with pytest.raises(PolicyValidationError) as rejected:
+            _load(source)
+        assert "s3cret" not in str(rejected.value)
+        assert "mcp.registry.allow: entry 2 " in str(rejected.value)
+
+        policy = home / "apm-policy.yml"
+        policy.write_text(source, encoding="utf-8")
+        status = CliRunner().invoke(
+            cli, ["policy", "status", "--policy-source", str(policy), "--json"]
+        )
+        assert "s3cret" not in status.output
+        assert "mcp.registry.allow: entry 2 " in status.output
 
     def test_canonical_registry_url_rejects_non_urls(self):
         assert canonical_registry_url("not a url") is None
@@ -156,8 +189,10 @@ class TestCheck:
         assert not result.passed
         assert "from MCP_REGISTRY_URL" in result.details[0]
 
-    def test_config_override_is_judged(self, monkeypatch):
-        monkeypatch.setattr(apm_config, "get_mcp_registry_url", lambda *a, **k: CORP)
+    def test_config_override_is_judged(self, home):
+        config = home / ".apm" / "config.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"mcp_registry_url": CORP}), encoding="utf-8")
         result = check_mcp_registry_allow([_registry("io.github.a/b")], _policy((CORP,)))
         assert result.passed
 
@@ -202,6 +237,18 @@ class TestEvidence:
         )
         assert not result.passed
         assert "no registry recorded in apm.lock.yaml" in result.details[0]
+        assert result.message == "1 MCP server(s) with no recorded registry"
+
+    def test_the_summary_tells_missing_evidence_from_a_disallowed_registry(self):
+        result = check_mcp_registry_allow(
+            [_registry("io.github.a/b"), _registry("io.github.c/d")],
+            _policy((CORP,)),
+            evidence={"io.github.a/b": DEFAULT},
+        )
+        assert result.message == (
+            "1 MCP server(s) from a registry the policy does not allow, "
+            "1 MCP server(s) with no recorded registry"
+        )
 
     def test_missing_evidence_is_fine_without_the_rule(self):
         assert check_mcp_registry_allow(
@@ -226,8 +273,31 @@ class TestLockfile:
         )
         assert registries == {"io.github.a/b": DEFAULT, "io.github.c/d": CORP}
 
+    def test_only_the_servers_a_run_installed_are_recorded(self):
+        servers = [_registry("io.github.a/b"), _registry("io.github.c/d", CORP)]
+        assert registries_by_server(servers, {"io.github.c/d"}) == {"io.github.c/d": CORP}
+
+    @pytest.mark.parametrize(
+        ("generator", "trusted"),
+        [
+            (None, False),
+            ("unknown", False),
+            ("1.0.0", False),
+            ("1.0.2a1", True),
+            ("1.0.2", True),
+            ("1.1.0", True),
+        ],
+    )
+    def test_rows_count_only_when_the_generator_supports_them(self, generator, trusted):
+        """An older APM keeps the rows while it installs servers from elsewhere."""
+        lock = LockFile(apm_version=generator)
+        lock.mcp_servers = ["a"]
+        lock.mcp_registries = {"a": DEFAULT}
+        loaded = LockFile.from_yaml(lock.to_yaml())
+        assert loaded.mcp_registries == ({"a": DEFAULT} if trusted else {})
+
     def test_round_trip_is_sorted_and_additive(self):
-        lock = LockFile()
+        lock = LockFile(apm_version=installed_apm_version())
         lock.mcp_servers = ["b", "a"]
         lock.mcp_registries = {"b": CORP, "a": DEFAULT}
         text = lock.to_yaml()
@@ -241,14 +311,12 @@ class TestLockfile:
         lock.mcp_servers = ["kept", "now-local"]
         lock.mcp_configs = {"kept": {"name": "kept"}, "now-local": {"registry": False}}
         lock.mcp_registries = {"kept": DEFAULT, "now-local": DEFAULT, "gone": DEFAULT}
-        lock.prune_mcp_registries()
+        prune_mcp_registries(lock)
         assert lock.mcp_registries == {"kept": DEFAULT}
 
     def test_malformed_field_is_rejected(self):
-        from apm_cli.deps.lockfile_support import _parse_mcp_registries
-
         with pytest.raises(ValueError, match="mcp_registries"):
-            _parse_mcp_registries(["not", "a", "map"])
+            LockFile.from_yaml("lockfile_version: '1'\nmcp_registries: [not, a, map]\n")
 
 
 # -- --frozen ---------------------------------------------------------------------------
@@ -264,14 +332,14 @@ class TestFrozen:
         monkeypatch.setenv("MCP_REGISTRY_URL", CORP)
         lock = LockFile()
         lock.mcp_registries = {"io.github.a/b": DEFAULT}
-        reasons = _registry_reasons(_View([_registry("io.github.a/b")]), lock)
+        reasons = registry_reasons(_View([_registry("io.github.a/b")]), lock)
         assert len(reasons) == 1
         assert CORP in reasons[0] and DEFAULT in reasons[0]
 
     def test_same_registry_is_no_reason(self):
         lock = LockFile()
         lock.mcp_registries = {"io.github.a/b": DEFAULT}
-        assert _registry_reasons(_View([_registry("io.github.a/b")]), lock) == []
+        assert registry_reasons(_View([_registry("io.github.a/b")]), lock) == []
 
     def test_lock_without_record_is_no_reason(self):
-        assert _registry_reasons(_View([_registry("io.github.a/b")]), LockFile()) == []
+        assert registry_reasons(_View([_registry("io.github.a/b")]), LockFile()) == []

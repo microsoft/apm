@@ -87,7 +87,12 @@ class TestRunMcpIntegrationInstallBranch:
     def test_installs_and_updates_lockfile(self, mock_mcp, tmp_path: Path):
         dep = MCPDependency(name="io.github.acme/server", transport="stdio")
         mock_mcp.deduplicate.side_effect = lambda x: x
-        mock_mcp.install.return_value = 1
+
+        def install(_deps, *_args, resolved_servers, **_kwargs):
+            resolved_servers.add("io.github.acme/server")
+            return 1
+
+        mock_mcp.install.side_effect = install
         mock_mcp.get_server_names.return_value = {"io.github.acme/server"}
         dep.resolved_by = "io.github.acme/package"
 

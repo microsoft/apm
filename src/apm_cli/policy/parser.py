@@ -1021,10 +1021,10 @@ def _check_mcp_registry_urls(registry: Any, errors: list[str]) -> None:
 
     if not isinstance(registry, dict) or not isinstance(registry.get("allow"), list):
         return
-    for item in registry["allow"]:
+    for position, item in enumerate(registry["allow"], start=1):
         problem = registry_url_problem(item)
         if problem is not None:
-            errors.append(f"mcp.registry.allow: {problem}")
+            errors.append(f"mcp.registry.allow: entry {position} {problem}")
 
 
 def _ignored_hint(path: str) -> str:

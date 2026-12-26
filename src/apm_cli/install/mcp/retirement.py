@@ -12,7 +12,7 @@ earlier claim the run did not actually remove, then the refusal propagates.
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +170,29 @@ def _kept_refusal(error: Exception, *, user_scope: bool) -> Exception:
     if RECONCILE_MANUALLY not in message:
         return error
     return RequiredIntegrationError(message.replace(RECONCILE_MANUALLY, fix.sentence()))
+
+
+def keep_retained_claims(
+    retained: Collection[str],
+    managed: dict[str, builtins.set],
+    old_managed: Mapping[str, Collection[str]],
+    receipts: tuple[dict[str, dict[str, str]], Mapping[str, Mapping[str, str]]],
+) -> None:
+    """Keep the claims and receipts of *retained* servers on every selected target (#3955).
+
+    *receipts* is ``(this run's, recorded)``; *managed* and this run's receipts
+    are updated in place.
+    """
+    hashes, old_hashes = receipts
+    for target, owned in old_managed.items():
+        kept = builtins.set(owned) & builtins.set(retained)
+        if not kept or target not in managed:
+            continue
+        managed[target] |= kept
+        for name in kept:
+            receipt = old_hashes.get(target, {}).get(name)
+            if receipt is not None:
+                hashes.setdefault(target, {}).setdefault(name, receipt)
 
 
 def record_refused_retirement(

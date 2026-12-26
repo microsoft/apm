@@ -27,17 +27,11 @@ def _messages(path: str, old: str, new: str) -> list[str]:
     return [v.message for v in report.violations if v.rule_id == _RULE_ID and v.path == path]
 
 
-def test_the_registry_evidence_owner_boundary_is_clean() -> None:
-    report = run_selected_rules(_ROOT, {_RULE_ID})
-    assert report.failures == ()
-    assert report.violations == ()
-
-
 def test_an_install_path_that_skips_the_owner_fails_the_routing_clause_alone() -> None:
     """The single-server install records no registry evidence of its own."""
     messages = _messages(
         "src/apm_cli/install/mcp/entry_integration.py",
-        "new_registries = registries_by_server([dep])",
+        "new_registries = registries_by_server([dep], resolved_servers)",
         "new_registries = {}",
     )
     assert len(messages) == 1

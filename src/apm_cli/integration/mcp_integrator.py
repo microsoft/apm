@@ -38,6 +38,7 @@ from apm_cli.deps.lockfile import (
     get_lockfile_path,
     installed_apm_version,
 )
+from apm_cli.deps.lockfile_support import prune_mcp_registries
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration.mcp_config_view import (
     _collect_transitive_compat,
@@ -1578,7 +1579,7 @@ class MCPIntegrator:
                 lockfile.mcp_config_provenance = mcp_config_provenance
             if mcp_registries is not None:
                 lockfile.mcp_registries = {**lockfile.mcp_registries, **mcp_registries}
-            lockfile.prune_mcp_registries()
+            prune_mcp_registries(lockfile)
             # Invariant: provenance only carries entries that still have a live
             # config. Prune dangling keys unconditionally so a caller that
             # rewrites mcp_configs without an explicit provenance argument (e.g.
@@ -2031,6 +2032,7 @@ class MCPIntegrator:
         fail_on_write_error: bool = False,
         native_hashes: builtins.dict[str, builtins.dict[str, str]] | None = None,
         resolved_targets: ResolvedMcpTargets | None = None,
+        resolved_servers: builtins.set | None = None,
     ) -> int:
         """Install MCP dependencies.
 
@@ -2054,6 +2056,8 @@ class MCPIntegrator:
             managed_target_servers: Mutable per-target ownership state. Existing
                 entries are reconciled to active targets and successful writes
                 are recorded in place.
+            resolved_servers: Receives the registry servers this run resolved
+                and wrote, or found already matching.
 
         Returns:
             Number of MCP servers newly configured or updated.
@@ -2084,4 +2088,5 @@ class MCPIntegrator:
                 fail_on_write_error=fail_on_write_error,
                 native_hashes=native_hashes,
                 resolved_targets=resolved_targets,
+                resolved_servers=resolved_servers,
             )

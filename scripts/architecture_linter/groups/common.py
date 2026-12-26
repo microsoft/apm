@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import PurePosixPath
 
 from scripts.architecture_linter.facts import FactsProvider
@@ -49,6 +49,33 @@ def checked_facts(
             violation(rule_id, path, f"Python syntax analysis failed: {facts.parse_error}")
         )
     return facts, tuple(failures)
+
+
+def leaf(name: str) -> str:
+    """The last part of a dotted name."""
+    return name.rsplit(".", 1)[-1]
+
+
+def unrouted_functions(
+    provider: FactsProvider,
+    routes: Mapping[str, Mapping[str, str]],
+    rule_id: str,
+    message: str,
+) -> Iterable[Violation]:
+    """Report each function of *routes* that does not call its callee.
+
+    *routes* maps a path to ``{function: callee}``; *message* is formatted with
+    both names. An unreadable file fails closed.
+    """
+    for path, functions in routes.items():
+        facts, failures = checked_facts(provider, path, rule_id, require_python=True)
+        yield from failures
+        if failures:
+            continue
+        calls = {(leaf(call.scope), leaf(call.qualname)) for call in facts.calls}
+        for function, callee in functions.items():
+            if (function, callee) not in calls:
+                yield violation(rule_id, path, message.format(function=function, callee=callee))
 
 
 def source_text(facts: FileFacts) -> str:

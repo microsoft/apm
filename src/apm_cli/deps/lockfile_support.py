@@ -140,15 +140,60 @@ def _normalized_mcp_provenance(
     }
 
 
-def _parse_mcp_registries(raw: Any) -> dict[str, str]:
-    """Validate ``mcp_registries``: server name -> registry base URL."""
+def mcp_origin_fields(lock: Any) -> dict[str, Any]:
+    """The fields that say where a lock's MCP servers come from, as written; empty ones are left out."""
+    fields: dict[str, Any] = {}
+    if lock.mcp_config_provenance:
+        fields["mcp_config_provenance"] = _normalized_mcp_provenance(lock.mcp_config_provenance)
+    if lock.mcp_registries:
+        fields["mcp_registries"] = dict(sorted(lock.mcp_registries.items()))
+    return fields
+
+
+def prune_mcp_registries(lock: Any) -> None:
+    """Drop ``mcp_registries`` rows for servers no longer recorded or now self-defined."""
+    live = set(lock.mcp_servers)
+    lock.mcp_registries = {
+        name: url
+        for name, url in lock.mcp_registries.items()
+        if name in live and (lock.mcp_configs.get(name) or {}).get("registry") is not False
+    }
+
+
+# The last release that does not write ``mcp_registries``.
+_LAST_RELEASE_WITHOUT_MCP_REGISTRIES = "1.0.1"
+
+
+def _writes_mcp_registries(generator: object) -> bool:
+    """Whether the APM named *generator* maintains ``mcp_registries``.
+
+    The running APM always does: a development build still carries the version
+    of the last release.
+    """
+    from ..utils.version_checker import is_newer_version
+    from .lockfile import installed_apm_version
+
+    if not isinstance(generator, str) or generator == "unknown":
+        return False
+    return generator == installed_apm_version() or is_newer_version(
+        _LAST_RELEASE_WITHOUT_MCP_REGISTRIES, generator
+    )
+
+
+def recorded_mcp_registries(data: Mapping[str, Any]) -> dict[str, str]:
+    """The ``mcp_registries`` evidence a parsed lockfile holds: server name -> registry base URL.
+
+    An older APM carries the rows over unchanged while it installs servers from
+    elsewhere, so rows in a lockfile it wrote count as missing.
+    """
+    raw = data.get("mcp_registries")
     if raw is None:
         return {}
     if not isinstance(raw, dict) or not all(
         isinstance(name, str) and isinstance(url, str) for name, url in raw.items()
     ):
         raise ValueError("lockfile mcp_registries must map MCP server names to registry URLs")
-    return dict(raw)
+    return dict(raw) if _writes_mcp_registries(recorded_generator(data)) else {}
 
 
 def _normalize_exec_allowed_types(raw: Any) -> tuple[str, ...]:

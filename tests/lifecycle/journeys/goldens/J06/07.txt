@@ -36,7 +36,7 @@ $ apm audit --ci --policy ./apm-policy.yml
 | [+]      | mcp-allowlist                 | No MCP allow list configured                                    |
 | [+]      | mcp-denylist                  | No MCP deny list configured                                     |
 | [+]      | mcp-transport                 | No MCP transport restrictions configured                        |
-| [x]      | mcp-registry                  | 1 MCP server(s) from a registry the policy does not allow       |
+| [x]      | mcp-registry                  | 1 MCP server(s) with no recorded registry                       |
 | [+]      | drift                         | no drift detected against lockfile                              |
 +------------------------------------------------------------------------------------------------------------+
 --- stderr

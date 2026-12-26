@@ -17,7 +17,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from scripts.architecture_linter.facts import FactsProvider
-from scripts.architecture_linter.groups.common import checked_facts, violation
+from scripts.architecture_linter.groups.common import (
+    checked_facts,
+    leaf,
+    unrouted_functions,
+    violation,
+)
 from scripts.architecture_linter.models import Violation
 
 RULE_POLICY_MCP_PIN_ROOTS = "install-deployment-policy-mcp-pin-roots"
@@ -51,10 +56,6 @@ _ROUTES: dict[str, dict[str, str]] = {
 }
 
 
-def _leaf(name: str) -> str:
-    return name.rsplit(".", 1)[-1]
-
-
 def check_policy_mcp_pin_roots(provider: FactsProvider) -> Iterable[Violation]:
     """Every MCP policy entry takes its pin roots from the one owner."""
     rule_id = RULE_POLICY_MCP_PIN_ROOTS
@@ -64,21 +65,12 @@ def check_policy_mcp_pin_roots(provider: FactsProvider) -> Iterable[Violation]:
         defined = {d.name for d in owner.definitions if d.kind != "class"}
         for name in sorted({_OWNER_CALL, _SUBJECTS_CALL, _BUNDLE_CALL, "pin_roots"} - defined):
             yield violation(rule_id, _OWNER, f"{_OWNER} must define {name}")
-    for path, functions in _ROUTES.items():
-        facts, failures = checked_facts(provider, path, rule_id, require_python=True)
-        yield from failures
-        if failures:
-            continue
-        for function, callee in functions.items():
-            if not any(
-                _leaf(call.scope) == function and _leaf(call.qualname) == callee
-                for call in facts.calls
-            ):
-                yield violation(
-                    rule_id,
-                    path,
-                    f"{function} must route the MCP pin roots through {callee} ({_OWNER})",
-                )
+    yield from unrouted_functions(
+        provider,
+        _ROUTES,
+        rule_id,
+        "{function} must route the MCP pin roots through {callee} (" + _OWNER + ")",
+    )
     for path in provider.inventory:
         if not (path.startswith(_SRC_TREE) and path.endswith(".py")) or path == _OWNER:
             continue
@@ -88,7 +80,7 @@ def check_policy_mcp_pin_roots(provider: FactsProvider) -> Iterable[Violation]:
         facts, failures = checked_facts(provider, path, rule_id, require_python=True)
         yield from failures
         for call in () if failures else facts.calls:
-            callee = _leaf(call.qualname)
+            callee = leaf(call.qualname)
             if callee == _SUBJECTS_TYPE:
                 yield violation(
                     rule_id,
@@ -97,7 +89,7 @@ def check_policy_mcp_pin_roots(provider: FactsProvider) -> Iterable[Violation]:
                     line=call.line,
                 )
             elif callee == _PIN_CHECK and not (
-                path == _CHECKS and _leaf(call.scope) == "run_dependency_policy_checks"
+                path == _CHECKS and leaf(call.scope) == "run_dependency_policy_checks"
             ):
                 yield violation(
                     rule_id,

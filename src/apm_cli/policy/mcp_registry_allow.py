@@ -15,7 +15,7 @@ opinion. Self-defined servers (``registry: false``) are judged only by
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -31,22 +31,24 @@ _RULE = "mcp.registry.allow"
 
 
 def registry_url_problem(value: object) -> str | None:
-    """Why *value* cannot be an ``mcp.registry.allow`` entry, or ``None`` when it can."""
+    """Why *value* cannot be an ``mcp.registry.allow`` entry, or ``None`` when it can.
+
+    The reason never quotes *value*: a rejected entry may hold a credential.
+    """
     if not isinstance(value, str) or not value.strip():
-        return f"{value!r} is not a registry URL"
-    text = value.strip()
+        return "is not a registry URL"
     try:
-        parsed = urlparse(text)
+        parsed = urlparse(value.strip())
         hostname = parsed.hostname
         parsed.port  # noqa: B018 - raises ValueError on a malformed port
     except (TypeError, ValueError):
-        return f"'{text}' is not a valid URL"
+        return "is not a valid URL"
     if parsed.scheme.lower() not in {"http", "https"} or not hostname:
-        return f"'{text}' must be an http or https URL with a host"
+        return "must be an http or https URL with a host"
     if parsed.username is not None or parsed.password is not None:
-        return f"'{text}' must not contain credentials"
+        return "must not contain credentials"
     if parsed.query or parsed.fragment:
-        return f"'{text}' must be a base URL without a query or fragment"
+        return "must be a base URL without a query or fragment"
     return None
 
 
@@ -83,12 +85,15 @@ def _without_secrets(url: str) -> str:
     return strip_url_userinfo_for_storage(url.strip()).partition("#")[0].partition("?")[0]
 
 
-def registries_by_server(mcp_deps: Sequence[object]) -> dict[str, str]:
+def registries_by_server(
+    mcp_deps: Sequence[object], installed: Collection[str] | None = None
+) -> dict[str, str]:
     """``{server name: canonical registry URL}`` for the registry servers in *mcp_deps*.
 
-    What an install records as the lockfile's ``mcp_registries`` evidence.
-    Self-defined servers are left out; the first declaration of a name wins,
-    as it does for the server itself.
+    What an install records as the lockfile's ``mcp_registries`` evidence. It
+    passes the servers it *installed*, so a server this run left alone keeps the
+    row of the install that wrote it. Self-defined servers are left out; the
+    first declaration of a name wins, as it does for the server itself.
     """
     registries: dict[str, str] = {}
     seen: set[str] = set()
@@ -97,10 +102,24 @@ def registries_by_server(mcp_deps: Sequence[object]) -> dict[str, str]:
         if not isinstance(name, str) or not name or name in seen:
             continue
         seen.add(name)
+        if installed is not None and name not in installed:
+            continue
         resolved = resolved_registry(server)
         if resolved is not None:
             registries[name] = resolved[0]
     return registries
+
+
+def mcp_registry_checks(
+    mcp_deps: Sequence[object], policy: McpPolicy, evidence: Mapping[str, str] | None
+) -> list[CheckResult]:
+    """The registry check, or nothing when the policy does not set ``mcp.registry.allow``.
+
+    A policy without the key reports exactly the checks it reported before.
+    """
+    if policy.registry.allow is None:
+        return []
+    return [check_mcp_registry_allow(mcp_deps, policy, evidence=evidence)]
 
 
 _SOURCE_LABELS = {
@@ -110,6 +129,16 @@ _SOURCE_LABELS = {
     "default": "the default registry",
     "lockfile": "recorded in apm.lock.yaml",
 }
+
+
+def _violation_message(disallowed: int, unrecorded: int) -> str:
+    """Name a server without evidence apart from one whose registry is not allowed."""
+    parts = []
+    if disallowed:
+        parts.append(f"{disallowed} MCP server(s) from a registry the policy does not allow")
+    if unrecorded:
+        parts.append(f"{unrecorded} MCP server(s) with no recorded registry")
+    return ", ".join(parts)
 
 
 def check_mcp_registry_allow(
@@ -133,6 +162,7 @@ def check_mcp_registry_allow(
     allowed_label = f"[{', '.join(allowed)}]" if allowed else "[] (no registry allowed)"
     subjects: list[PolicySubject] = []
     hits = []
+    unrecorded = 0
     seen: set[str] = set()
     for server in mcp_deps:
         name = getattr(server, "name", None)
@@ -146,6 +176,7 @@ def check_mcp_registry_allow(
         if evidence is not None:
             recorded = evidence.get(name)
             if recorded is None:
+                unrecorded += 1
                 hits.append(allow_hit(len(subjects), _RULE, lambda _allow: True))
                 subjects.append(
                     PolicySubject(
@@ -175,7 +206,7 @@ def check_mcp_registry_allow(
     return CheckResult(
         name=CHECK_NAME,
         passed=False,
-        message=f"{len(subjects)} MCP server(s) from a registry the policy does not allow",
+        message=_violation_message(len(subjects) - unrecorded, unrecorded),
         details=[f"{s.ref}: {s.reason}" for s in subjects],
         subjects=tuple(subjects),
         rule_hits=tuple(hits),

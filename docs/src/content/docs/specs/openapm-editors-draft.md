@@ -179,8 +179,10 @@ Security considerations:
 Proposed amendment 0.1.109 restricts where registry metadata comes from; it
 does not bind the content a registry returns, and it does not judge the
 endpoints a returned server definition points to. Recorded registry URLs are
-stored without credentials. Because the key is nested under `mcp`, an
-implementation that predates it may ignore it without a diagnostic
+stored without credentials. `mcp_registries` is evidence only when the lock's
+generator supports it; an unsupported writer that changes the lock voids it.
+Because the key is nested under `mcp`, an implementation that predates it may
+ignore it without a diagnostic
 ([req-pl-009](/apm/specs/openapm-v01/#req-pl-009) covers only top-level keys).
 
 ### 0.1.89: an empty `targets:` list declares no team harness (proposed)

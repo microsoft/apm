@@ -19,6 +19,7 @@ is evaluated live on each run:
   current, skill subsets, MCP config consistency, native MCP ownership,
   deployed content hashes, local-bundle hooks, hook approval pins and the
   executables gate (approvals and denylist) against the live policy;
+- every MCP server still resolves against the registry the lockfile records;
 - when a policy is in force, its dependency and disk checks all pass.
 
 Anything outside that set (local, registry or marketplace sources, LSP
@@ -108,7 +109,29 @@ def _audit_passes(project_root: Path, fetch: Any) -> bool:
     return result.passed and not any(getattr(c, "warned", False) for c in result.checks)
 
 
+def _registries_unchanged(project_root: Path) -> bool:
+    """Whether every MCP server still resolves against the registry ``apm.lock.yaml`` records.
+
+    The checks here judge the recorded registry, a full install the one it
+    resolves now. When the two differ, only the full install may decide.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.frozen_mcp_drift import registry_reasons
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.ci_checks import audit_mcp_view
+
+    lock = LockFile.read(get_lockfile_path(project_root))
+    if lock is None or not lock.mcp_registries:
+        return True
+    manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    view, _admission = audit_mcp_view(manifest, lock)
+    return not registry_reasons(view, lock)
+
+
 def _policy_checks_pass(project_root: Path, fetch: Any) -> bool:
+    if not _registries_unchanged(project_root):
+        return False
     policy = getattr(fetch, "policy", None) if fetch is not None and fetch.found else None
     if policy is None or getattr(policy, "enforcement", None) == "off":
         return True
