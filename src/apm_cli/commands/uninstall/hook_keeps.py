@@ -9,6 +9,7 @@ from pathlib import Path
 from ...core.remediation import kept_note
 
 _KEPT_HOOK_PATHS = "uninstall-kept-hook-paths"
+_ENTRY = object()  # marks a kept line about an entry in a shared config, not a file
 
 
 def note_kept_hook_path(path) -> None:
@@ -100,7 +101,8 @@ def _subject(exc):
 
 def _unrecorded_hook_keeps(lockfile, keys, paths, user_scope):
     """``(package folder, file, line, subject)`` per unrecorded file at a removed package's
-    hook path; *subject* is the file an unchecked line's parse refusal names, else None."""
+    hook path; *subject* is the file an unchecked line's parse refusal names, else None,
+    or ``_ENTRY`` for an entry kept in a shared config."""
     from ...core.deployment_ledger import DeploymentLedgerCodec
     from ...install.drift import _build_package_info
     from ...install.package_resolution import effective_dependency_selection
@@ -159,7 +161,7 @@ def _unrecorded_hook_keeps(lockfile, keys, paths, user_scope):
         except (OSError, ValueError) as exc:
             keeps.append((install_path, None, _unchecked_line(key, exc), _subject(exc)))
             continue
-        keeps.extend((install_path, path, line, None) for path, line in twins)
+        keeps.extend((install_path, path, line, _ENTRY) for path, line in twins)
     return keeps
 
 
@@ -187,11 +189,12 @@ def _print_unrecorded_hook_keeps(keeps, folders, logger) -> None:
     """Print each line once removal changed its package folder, while the file is still there."""
     started = {folder: _removal_started(folder, entries) for folder, entries in folders.items()}
     for package_folder, path, line, subject in keeps:
-        if not started[package_folder] or _named_by_cleanup(subject):
+        entry = subject is _ENTRY
+        if not started[package_folder] or (not entry and _named_by_cleanup(subject)):
             continue  # one line per file per command: the cleanup's kept note stands
         try:
             there = path is None or path.exists()
         except (OSError, ValueError) as exc:
-            there, line = True, _unchecked_line(path, exc)
-        if there:
-            logger.warning(line)
+            there, line, entry = True, _unchecked_line(path, exc), False
+        if there:  # an entry that may be the user's own is no warning (#7843)
+            (logger.info if entry else logger.warning)(line)

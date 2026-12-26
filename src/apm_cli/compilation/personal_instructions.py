@@ -68,30 +68,35 @@ def compile_personal_instructions(
     exclude: Iterable[str] = (),
     resolve_links: bool = True,
     with_constitution: bool = True,
-    withheld: Iterable[str] = (),
     harnesses: tuple[str, ...] | None = None,
+    notices=None,
 ) -> list[str]:
     """Write the team's instructions for each personal harness; returns the paths written.
 
-    *withheld* are the personal harnesses org policy refuses (named by the caller's
-    check, #7468): no file is written for them.
+    *harnesses* are the personal harnesses to write for, less those org policy refuses
+    (named by the caller's check, #7468); None takes the project's own.
+    *notices* (``UnreadNotices``, shared with the team compile of this run) names each
+    dependency with instructions discovery does not read (#7574), on a dry run too.
 
     *redirected* (``apm compile --root``) writes nothing: the personal file belongs
     to this clone, not to the output folder. *local_only*, *exclude* and
     *resolve_links* (``--no-links``) select and render the instructions as the team
     compile does.
     """
-    if dry_run or not personal_compile_applies(project_root):
+    if not personal_compile_applies(project_root):
+        return []
+    if dry_run:
+        if notices is not None and harnesses and not (redirected or local_only):
+            notices.name_all(project_root)
         return []
     from apm_cli.install.overlay_state_file import name_unreadable, unreadable_state
 
     if (unreadable := unreadable_state(project_root)) is not None:
         name_unreadable(unreadable, warn)  # nothing personal is written until it reads
         return []
-    refused = set(withheld)
     if harnesses is None:  # else the split the compile froze before its scripts (#7520)
         harnesses = _personal_harnesses(project_root, explicit_target)
-    personal = tuple(h for h in harnesses if h not in refused)
+    personal = tuple(harnesses)
     if not personal:
         return []
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -109,6 +114,7 @@ def compile_personal_instructions(
         resolve_links=resolve_links,
         with_constitution=with_constitution,
         warn=warn,
+        notices=notices,
     )
     if not section:
         # No instruction left to render: an old section must not stay active.
@@ -279,6 +285,7 @@ def _render(
     resolve_links: bool,
     with_constitution: bool,
     warn,
+    notices,
 ) -> str:
     """The team's instructions as compile renders them for a root context file: each
     instruction's links resolve from its own file, unless ``--no-links``, and the
@@ -292,8 +299,13 @@ def _render(
         discover_primitives_with_dependencies,
     )
 
-    discover = discover_primitives if local_only else discover_primitives_with_dependencies
-    primitives = discover(str(project_root), exclude_patterns=list(exclude) or None)
+    root, patterns = str(project_root), list(exclude) or None
+    if local_only:
+        primitives = discover_primitives(root, exclude_patterns=patterns)
+    else:
+        primitives = discover_primitives_with_dependencies(
+            root, exclude_patterns=patterns, notices=notices
+        )
     constitution = read_constitution(project_root) if with_constitution else None
     lead = render_block(constitution).rstrip() + "\n\n" if constitution else ""
     if not primitives.instructions:

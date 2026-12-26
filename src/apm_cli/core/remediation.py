@@ -33,6 +33,8 @@ _RENDER_USER_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar("apm_r
 # The same binding for threads the command starts: a worker thread begins with an empty
 # context, so a remedy rendered there reads the running command's scope here (#7400).
 _COMMAND_USER_SCOPE: list[bool] = []
+# The running command's own name, bound with its scope (#7554).
+_COMMAND_NAME: list[str | None] = []
 # The command prefix that takes -g: the verbs whose -g selects the user installation, and
 # the subcommands that own their -g (``apm lock export``, ``apm deps list|tree|update``).
 _SCOPED_PREFIX = re.compile(
@@ -67,10 +69,12 @@ def bind_remedy_scope(*, user_scope: bool) -> None:
         return
     # Recorded only where the command's close removes it again: nothing outlives it.
     _COMMAND_USER_SCOPE.append(user_scope)
+    _COMMAND_NAME.append(ctx.command.name)
 
     def _unbind() -> None:
         _RENDER_USER_SCOPE.reset(token)
         _COMMAND_USER_SCOPE.pop()
+        _COMMAND_NAME.pop()
 
     ctx.call_on_close(_unbind)
 
@@ -81,6 +85,11 @@ def _render_user_scope() -> bool:
     if bound is not None:
         return bound
     return bool(_COMMAND_USER_SCOPE) and _COMMAND_USER_SCOPE[-1]
+
+
+def bound_user_scope() -> bool:
+    """Whether the running command is bound to user scope (``-g``)."""
+    return _render_user_scope()
 
 
 @contextmanager
@@ -96,6 +105,12 @@ def bound_remedy_root(root_word: str, before: str | None = None) -> Iterator[Non
         yield
     finally:
         _COMMAND_ROOT.pop()
+
+
+def bound_root_word() -> str | None:
+    """The ``--root`` word the running redirect bound (a shell-safe word, or a placeholder
+    whose substitution step the remedy prints first), or ``None`` outside one (#7721)."""
+    return _COMMAND_ROOT[-1][0] if _COMMAND_ROOT else None
 
 
 def _names_scope(command: str) -> bool:
@@ -123,8 +138,8 @@ def _root_command(command: str) -> str:
 
 # ``apm install`` options that take a value: the word after one is not a package.
 _INSTALL_VALUE_OPTIONS = frozenset(
-    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as"}
-    | {"--parallel-downloads", "--mcp-version", "--registry"}
+    {"--root", "--target", "-t", "--runtime", "--exclude", "--only", "--as", "--policy"}
+    | {"--audit", "--allow-insecure-host", "--parallel-downloads", "--mcp-version", "--registry"}
 )
 # An install that resolves, or names its frozen mode, is never frozen by CI.
 _INSTALL_RESOLVES = frozenset({"--update", "--refresh", "--mcp", "--frozen", "--no-frozen"})
@@ -321,6 +336,20 @@ class Remediation:
         """Render the clause as a capitalized sentence ending in a period."""
         return _sentence(self.clause())
 
+    def same_command_sentence(self) -> str:
+        """Render :meth:`sentence` for a refused command the user should run again (#7554).
+
+        Its packages and options are not repeated, since their values can hold secrets, so
+        it reads "run the same 'apm install' command again", never as the whole command.
+        Under another command (``apm update``) there is none to repeat: the plain sentence.
+        """
+        if _COMMAND_NAME and self.command.split()[1:] != [_COMMAND_NAME[-1]]:
+            return self.sentence()
+        self._require_bound()
+        command = self.for_scope(user_scope=_render_user_scope()).command
+        again = f"run the same '{command}' command again to {self.fixes_promise}"
+        return _sentence(f"{self.before}, then {again}" if self.before else again)
+
     def argv(self) -> tuple[str, ...]:
         """Return the command split into arguments (``argv[0]`` is ``apm``)."""
         self._require_bound()
@@ -459,188 +488,6 @@ def catalog() -> Mapping[str, Remediation]:
     """Return every remediation APM can advise, keyed by id."""
     return MappingProxyType(_CATALOG)
 
-
-# -- Lockfile and deployed state (apm audit, apm install) --------------------
-
-# The one SSH key remedy: it loads the key, so running it converges (#7307 B5).
-SSH_KEY_REMEDY = (
-    "Verify that the key is available to SSH. For a passphrase-protected key, "
-    "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
-    "In CI, load a dedicated deploy key non-interactively, or switch the "
-    "dependency to token-backed HTTPS. APM does not open an interactive "
-    "passphrase prompt during clone."
-)
-
-LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
-DEPLOYED_FILES_MISSING = _entry(
-    "deployed-files-missing", "apm install", "restore the missing deployed files"
-)
-ORPHANED_PACKAGES = _entry(
-    "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
-)
-RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
-# apm audit's ref-consistency: a newly declared dependency locks on install; a
-# rewritten identity re-resolves everything (#7471).
-REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")
-REF_MISMATCH_UPDATE = _entry("ref-mismatch-update", "apm update", "update lockfile")
-TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
-    "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
-)
-# Sharing a harness converges only once the lock records it: install, then commit both.
-TEAM_HARNESS_SHARE = _entry(
-    "team-harness-share",
-    "apm targets add {harnesses}",
-    "record the team's harnesses in apm.yml",
-    then="run 'apm install' and commit apm.yml and apm.lock.yaml",
-    project_only=True,  # sharing with a team is a project step
-)
-# User scope has no team to declare: the run's own selection must hold the enforced one.
-USER_TARGETS_SELECT = _entry(
-    "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
-)
-# Outside git, an auto-detected compile renders more than the policy allows (#7520).
-COMPILE_TARGETS_ALLOWED = _entry(
-    "compile-targets-allowed",
-    "apm compile --target <harness>",
-    "compile only the targets the policy allows",
-)
-LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
-# With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
-LOCK_MIRROR_REWRITE_FROZEN = _entry(
-    "lock-mirror-frozen",
-    "apm install --no-frozen",
-    "rewrite the lockfile mirror",
-    then="commit apm.lock.yaml",
-)
-# At user scope (an audit run in APM_HOME) the rewrite is the user installation's (#6609).
-LOCK_MIRROR_REWRITE_GLOBAL = _entry(
-    "lock-mirror-global", "apm install --global", "rewrite the lockfile mirror"
-)
-LOCK_MIRROR_REWRITE_FROZEN_GLOBAL = _entry(
-    "lock-mirror-frozen-global", "apm install --global --no-frozen", "rewrite the lockfile mirror"
-)
-# A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
-LOCKFILE_LOCAL_UNRESOLVED = _entry(
-    "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
-)
-# A file an older apm rendered in a shape this release retired (#6382).
-STALE_RENDER_REFRESH = _entry(
-    "stale-render-refresh", "apm install", "render it in the current shape"
-)
-# Adopt the current shape where a frozen install keeps a stale render (#6382).
-STALE_RENDER_ADOPT = _entry(
-    "stale-render-adopt",
-    "apm install --no-frozen",
-    "render it in the current shape",
-    then="commit the result",
-)
-# A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
-KEPT_HOOK_ENTRY_REMOVE = _entry(
-    "kept-hook-entry-remove",
-    "apm install",
-    "retire its record",
-    before="remove that hook entry from {config} by hand",
-)
-KEPT_HOOK_ENTRIES_REMOVE = _entry(
-    "kept-hook-entries-remove",
-    "apm install",
-    "retire their records",
-    before="remove those {count} hook entries from {config} by hand",
-)
-# The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
-# The record's own retry: it repeats the killed command's scope options (--global,
-# --root DIR), never the reader's (#7721).
-INTERRUPTED_ADD_RETRY = _entry(
-    "interrupted-add-retry", "apm install {packages}", "add it again", project_only=True
-)
-# ... and the apm.yml a killed migrating ``apm update`` left (#5676).
-INTERRUPTED_UPDATE_RETRY = _entry(
-    "interrupted-update-retry", "apm update", "apply it again", project_only=True
-)
-# ... or kept it because it changed after the kill.
-INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
-# ... or could not be restored because its source directory is gone.
-INTERRUPTED_ADD_ORPHANED = _entry("interrupted-add-orphaned", "apm install", "continue")
-# ... or is still pending for another source that shares the --root workspace.
-INTERRUPTED_ADD_PENDING = _entry(
-    "interrupted-add-pending",
-    "apm install",
-    "restore that apm.yml first",
-    before="change to {source}",
-)
-CLAUDE_MARKETPLACE_TRUST = _entry(
-    "claude-marketplace-trust",
-    "apm install",
-    "list the project's marketplace for Claude Code",
-    before="open the folder in Claude and accept the trust prompt",
-)
-CLAUDE_SHARED_MARKETPLACE = _entry(
-    "claude-shared-marketplace",
-    "apm install",
-    "have Claude Code resolve the marketplace from this checkout",
-    before="{remove}",
-)
-RESYNC_UNRECORDED = _entry(
-    "drift-unrecorded",
-    "apm install",
-    "record the deployed files in apm.lock.yaml",
-    then="commit apm.lock.yaml to restore content-integrity coverage",
-)
-# An edited managed file is restored without destroying the edit (RA-044): the
-# same move-aside step as the Kept line, never a delete.
-RESTORE_EDITED = _entry(
-    "drift-restore-edited",
-    "apm install",
-    "restore the locked content",
-    before="move {subject} aside",
-)
-# One local package directory locked under two keys after the #5418 re-key.
-LOCAL_IDENTITY_DUPLICATE = _entry(
-    "local-identity-duplicate",
-    "apm install",
-    "record the package once",
-    before="remove the duplicate entry from apm.yml",
-)
-# An apm_modules copy a rolled-back #5418 re-key could not move back.
-LOCAL_SLOT_RESTORE = _entry(
-    "local-slot-restore",
-    "apm install",
-    "rebuild apm_modules",
-    before="close programs using it",
-)
-# A managed file install kept because it may hold local edits (#4360, #4504).
-# Never 'apm install --force': it also deploys despite critical findings (RA-008).
-KEPT_FILE_RESTORE = _entry("kept-file-restore", "apm install", "restore it", before="move it aside")
-# A managed config entry (an LSP server) install kept the same way (#4626).
-KEPT_ENTRY_RESTORE = _entry(
-    "kept-entry-restore", "apm install", "restore it", before="remove the entry"
-)
-# A skill copy a --target-narrowed install kept stale in an inactive target (#4692).
-KEPT_SKILL_REFRESH = _entry("kept-skill-refresh", "apm install --target {targets}", "refresh it")
-# Files an APM before 0.37 rendered, kept as committed by a frozen replay (#4398).
-LEGACY_RENDER_MIGRATE = _entry(
-    "legacy-render-migrate",
-    "apm install",
-    "re-render them for this version",
-)
-RESTORE_BUNDLE_EDITED = _entry(
-    "drift-restore-bundle-edited",
-    "apm install <bundle-path>",
-    "reinstall the bundle that deployed them",
-    before="move {subject} aside",
-    then="commit the result",
-)
-RESYNC_AFTER_UNMANAGED_CONFLICT = _entry(
-    "drift-resync-after-conflict",
-    "apm install",
-    "re-sync the other findings",
-    before="resolve the ownership conflicts",
-)
-HOOK_RETIREMENTS_NOT_PREVIEWED = _entry(
-    "dry-run-hook-retirements-not-previewed",
-    "apm install",
-    "apply it and see the hook entries it retires",
-)
 
 # -- W2 (integration/, marketplace/, bundle/) --------------------------------
 # -- W2 integration --
@@ -1099,12 +946,19 @@ AGENT_PLUGIN_MCP_UNPORTABLE = _entry(
     "apm pack --claude-plugin",
     "pack the MCP server in the legacy Claude plugin format",
 )
+# For the bundle's author; everyone else gets BUNDLE_COPY_CHANGED (#7593).
 BUNDLE_INTEGRITY_FAILED = _entry(
     "bundle-integrity-failed",
     "apm pack",
     "rebuild the bundle from its source",
     before="discard this copy",
     then="install the rebuilt bundle",
+)
+BUNDLE_COPY_CHANGED = _entry(
+    "bundle-copy-changed",
+    "apm install {bundle}",
+    "install the unchanged bundle",
+    before="delete this copy and get the bundle again from where you got it",
 )
 BUNDLE_PACKAGES_UNRECORDED = _entry(
     "bundle-packages-unrecorded",
@@ -1119,21 +973,6 @@ UNPACK_CRITICAL_FINDINGS = _entry(
 )
 # -- end W2 bundle --
 # -- end W2 -------------------------------------------------------------------
-
-# Drift finding kind -> the remediation that clears it. A plain 'apm install'
-# keeps a local edit to a managed file, so an edited ("modified") finding is
-# restored only by moving it aside first (#3994, RA-044); re-sync covers the kinds that a
-# plain install repairs. Unmanaged conflicts belong to the user: APM cannot
-# repair them, so they map to no command.
-DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
-    {
-        "unmanaged-conflict": None,
-        "modified": RESTORE_EDITED,
-        "unintegrated": RESYNC_DEPLOYED,
-        "orphaned": RESYNC_DEPLOYED,
-        "unrecorded": RESYNC_UNRECORDED,
-    }
-)
 
 
 # -- commands/** (W1) ---------------------------------------------------------
@@ -1229,6 +1068,17 @@ DEPENDENCY_UNPLACED = _entry(
 ORPHANED_PACKAGES_PRUNE = _entry(
     "orphaned-packages-prune", "apm prune", "remove the orphaned packages"
 )
+
+
+def apm_modules_symlink_remedy() -> str:
+    command = "rm -- apm_modules"
+    if os.name == "nt":
+        # Delete() is non-recursive for a Windows directory link as well as a file link.
+        delete_link = "(Get-Item -LiteralPath apm_modules -Force).Delete()"
+        command = f'powershell -NoProfile -Command "{delete_link}"'
+    return Remediation("apm-modules-symlink", command, "remove only the link").sentence()
+
+
 # apm list: APM-recorded items whose deployed files are absent (fresh clone).
 LIST_MISSING_ITEMS = _entry("list-missing-items", "apm install", "deploy {count}")
 LOCKFILE_MISSING_LOCK = _entry("lockfile-missing-lock", "apm lock", "generate apm.lock.yaml")
@@ -1540,15 +1390,6 @@ PROJECT_MANIFEST_BOOTSTRAP = _entry(
     "project-manifest-bootstrap", "apm install <org/repo>", "create apm.yml with that package"
 )
 UPDATE_UNDECLARED_PACKAGE = _entry("update-undeclared-package", "apm install {package}", "add it")
-BUNDLE_EXECUTABLES_ALLOW = _entry(
-    "bundle-executables-allow",
-    "apm install <bundle>",
-    "deploy its executables",
-    before=(
-        "review each bundle, run its approve command (the same grant as its key under "
-        "executables.allow in {manifest})"
-    ),
-)
 LOCKFILE_UNMANAGED_PATHS = _entry(
     "lockfile-unmanaged-paths", "apm install", "repair it", then="retry"
 )
@@ -1957,8 +1798,8 @@ def runnable_compile(
     return entry.with_command(" ".join([*words[:2], "--target", harness, *words[2:]]))
 
 
-# -- install/policy (W4): catalog entries in remediation_install_policy.py --
-# Imported last so registration order is unchanged; re-exported as remediation.NAME.
+# -- Lockfile and deployed state, install/policy (W4): catalog entries in
+# remediation_install_policy.py. Imported last; re-exported as remediation.NAME.
 from .remediation_install_policy import (  # noqa: E402, F401 -- imported last on purpose; re-exported
     _KEEP_SCOPE,
     ABSENCE_UNCONFIRMED,
@@ -1970,6 +1811,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     BIN_EXECUTABLES_NOT_RETRUSTED,
     BIN_EXECUTABLES_UNAPPROVED,
     BIN_EXECUTABLES_UNTRUSTED,
+    BUNDLE_EDITS_RESTORE,
     BUNDLE_HOOK_CONFIG_RESTORE,
     BUNDLE_HOOKS_APPROVED,
     BUNDLE_HOOKS_RETIRED,
@@ -1978,12 +1820,15 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     CACHED_CHECKOUT_TAMPERED,
     CANVAS_SKIPPED_UNAPPROVED,
     CASING_MIGRATION_SOURCE_MISSING,
+    CLAUDE_MARKETPLACE_TRUST,
     CLAUDE_NATIVE_SWITCH_LOOSE_HOOKS,
     CLAUDE_NATIVE_SWITCH_LOOSE_HOOKS_PROJECT,
     CLAUDE_PLUGIN_CACHE_INVALID,
+    CLAUDE_SHARED_MARKETPLACE,
     CODEX_ADMISSION_STALE,
     CODEX_NATIVE_LOOSE_FILES,
     COMPILE_DEPENDENCY_DENIED,
+    COMPILE_TARGETS_ALLOWED,
     CONTENT_HASH_CACHE_CLEAN,
     CONTENT_HASH_LOCK_RESTORE,
     CONTENT_HASH_LOCK_RESTORE_GLOBAL,
@@ -1996,6 +1841,8 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     COWORK_TARGET_USER_SCOPE,
     DEPENDENCY_NOT_ALLOWED,
     DEPENDENCY_SELECTION_CHANGED,
+    DEPLOYED_FILES_MISSING,
+    DEPLOYED_PATH_NOT_REGULAR,
     DEPLOYMENT_OWNERSHIP_MISSING,
     DRIFT_CACHE_UNPOPULATED,
     EXECUTABLES_PARKED,
@@ -2005,6 +1852,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     FROZEN_KEPT_EDITED,
     FROZEN_KEPT_UNREMOVABLE,
     FROZEN_LOCAL_CONTENT_CHANGED,
+    FROZEN_LOCAL_SPECIAL_FILE,
     FROZEN_LOCK_STATE_DRIFT,
     FROZEN_LOCKFILE_STILL_REPORTED,
     FROZEN_LOCKFILE_WITHHELD,
@@ -2014,22 +1862,47 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     FROZEN_TARGET_DROPPED,
     FROZEN_VCS_METADATA_DEPLOYED,
     HOOK_RECONCILE_INCOMPLETE,
+    HOOK_RETIREMENTS_NOT_PREVIEWED,
     HOOKS_SKIPPED_UNAPPROVED,
     HOOKS_UNAPPROVED,
+    INTERRUPTED_ADD_KEPT,
+    INTERRUPTED_ADD_ORPHANED,
+    INTERRUPTED_ADD_PENDING,
+    INTERRUPTED_ADD_RETRY,
+    INTERRUPTED_UPDATE_RETRY,
+    KEPT_ENTRY_RESTORE,
+    KEPT_FILE_RESTORE,
+    KEPT_HOOK_ENTRIES_REMOVE,
+    KEPT_HOOK_ENTRY_REMOVE,
     KEPT_MCP_CLAIM_STALE,
     KEPT_MCP_ENTRIES,
     KEPT_MCP_ENTRY_UNPROVEN,
+    KEPT_SKILL_REFRESH,
+    LEGACY_RENDER_MIGRATE,
+    LINKED_FILE_NOT_REGULAR,
     LOCAL_BUNDLE_EXECUTABLES_DENIED,
     LOCAL_BUNDLE_EXECUTABLES_PARKED,
     LOCAL_BUNDLE_EXECUTABLES_UNAPPROVED,
     LOCAL_BUNDLE_UNINSTALL_APART,
     LOCAL_BUNDLE_UNINSTALL_BY_NAME,
+    LOCAL_BUNDLE_UNINSTALL_SLOT,
+    LOCAL_BUNDLE_UNINSTALL_SLOT_FROM,
+    LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE,
     LOCAL_BUNDLE_UPDATE,
+    LOCAL_BUNDLE_WITHOUT_FLAGS,
     LOCAL_DEPENDENCY_GRAPH_CORRUPT,
     LOCAL_EDITS_EXPORT,
+    LOCAL_IDENTITY_DUPLICATE,
     LOCAL_PACKAGE_CONTENT_INVALID,
     LOCAL_PACKAGE_PATH_MISSING,
     LOCAL_PACKAGE_UNREADABLE,
+    LOCAL_SLOT_RESTORE,
+    LOCK_MIRROR_REWRITE,
+    LOCK_MIRROR_REWRITE_FROZEN,
+    LOCK_MIRROR_REWRITE_FROZEN_GLOBAL,
+    LOCK_MIRROR_REWRITE_GLOBAL,
+    LOCKFILE_LOCAL_UNRESOLVED,
+    LOCKFILE_MISSING,
     MANAGED_PATHS_UNRESOLVED,
     MATERIALIZED_MANIFEST_INVALID,
     MCP_REGISTRY_URL_INVALID,
@@ -2042,8 +1915,12 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     NATIVE_PLUGIN_CACHE_DIFFERS,
     NATIVE_PLUGIN_HASH_MISSING,
     NATIVE_PLUGIN_UPDATE_HELD,
+    ORPHANED_PACKAGES,
     PACKAGE_FILE_NOT_REGULAR,
+    PERSONAL_KEPT_REPLACE,
     POLICY_FETCH_FAILURE_BLOCKED,
+    REF_MISMATCH_INSTALL,
+    REF_MISMATCH_UPDATE,
     REMOTE_DEPENDENCY_UNPINNED,
     RENDERING_CHANGED,
     REPLACEMENT_RULES_PARTIAL_INSTALL,
@@ -2053,6 +1930,10 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     REPLAY_CACHE_STALE,
     REPOSITORY_NOT_FOUND,
     REQUIRED_PACKAGE_UNLOCKED,
+    RESTORE_EDITED,
+    RESYNC_AFTER_UNMANAGED_CONFLICT,
+    RESYNC_DEPLOYED,
+    RESYNC_UNRECORDED,
     ROOT_CONTEXT_COMPILE,
     RUN_DEPENDENCY_DENIED,
     SEALED_IMAGE_CHANGED,
@@ -2061,16 +1942,38 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     SHARED_MCP_ENTRY_MISSING,
     SKILL_PATH_MIGRATION_CONFLICT,
     SKILL_PATH_MIGRATION_LEGACY,
+    SSH_KEY_REMEDY,
+    STALE_RENDER_ADOPT,
+    STALE_RENDER_REFRESH,
+    TEAM_HARNESS_SHARE,
+    TEAM_TARGETS_DECLARE,
     UNMANAGED_FILE_TRACK,
     USER_PACKAGE_COPIES_STALE,
     USER_PACKAGE_MATERIALIZATION_MISSING,
     USER_POLICY_SOURCE_UNSET,
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
+    USER_TARGETS_SELECT,
     WITHHELD_HOOK_ENTRY_UNRECORDED,
     WITHHELD_HOOK_FILE_UNRECORDED,
     WITHHELD_HOOK_PATHS_UNCHECKED,
     claude_native_switch_loose_hooks,
+    personal_kept_notice,
+)
+
+# Drift finding kind -> the remediation that clears it. A plain 'apm install'
+# keeps a local edit to a managed file, so an edited ("modified") finding is
+# restored only by moving it aside first (#3994, RA-044); re-sync covers the kinds that a
+# plain install repairs. Unmanaged conflicts belong to the user: APM cannot
+# repair them, so they map to no command.
+DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
+    {
+        "unmanaged-conflict": None,
+        "modified": RESTORE_EDITED,
+        "unintegrated": RESYNC_DEPLOYED,
+        "orphaned": RESYNC_DEPLOYED,
+        "unrecorded": RESYNC_UNRECORDED,
+    }
 )
 
 __all__ = [

@@ -1,14 +1,211 @@
-"""Remediation catalog entries for install and policy (W4).
+"""Remediation catalog entries for lockfile and deployed state, install and policy (W4).
 
 Part of the single remediation owner, ``core/remediation.py``: that module
-imports this one at its end and re-exports every name, so the catalog order
-and every ``remediation.NAME`` are unchanged. Import these names from
+imports this one at its end and re-exports every name, so every
+``remediation.NAME`` is unchanged. Import these names from
 ``apm_cli.core.remediation``, never from here.
 """
 
 from __future__ import annotations
 
 from .remediation import Remediation, _entry
+
+# -- Lockfile and deployed state (apm audit, apm install) --------------------
+
+# The one SSH key remedy: it loads the key, so running it converges (#7307 B5).
+SSH_KEY_REMEDY = (
+    "Verify that the key is available to SSH. For a passphrase-protected key, "
+    "unlock it before running APM (for example, with 'ssh-add <key-file>'). "
+    "In CI, load a dedicated deploy key non-interactively, or switch the "
+    "dependency to token-backed HTTPS. APM does not open an interactive "
+    "passphrase prompt during clone."
+)
+# Files a local bundle deployed are restored only by reinstalling that bundle (#3994),
+# and APM records no install arguments for a bundle: the step names the command the
+# user ran, never a command that cannot restore the file or a placeholder (#7522).
+BUNDLE_EDITS_RESTORE = (
+    "move the edited bundle files aside, then rerun the install command you used for "
+    "that bundle to restore them (APM keeps no record of the bundle's path)"
+)
+
+LOCKFILE_MISSING = _entry("lockfile-missing", "apm install", "generate apm.lock.yaml")
+DEPLOYED_FILES_MISSING = _entry(
+    "deployed-files-missing", "apm install", "restore the missing deployed files"
+)
+ORPHANED_PACKAGES = _entry(
+    "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
+)
+RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A named pipe, socket or device at a path install reads or writes (#7554).
+DEPLOYED_PATH_NOT_REGULAR = _entry(
+    "deployed-path-not-regular",
+    "apm install",
+    "finish the install",
+    before="move it aside",
+)
+# The same, where links in the package lead to it: moved aside, it leaves them dangling (#7554).
+LINKED_FILE_NOT_REGULAR = _entry(
+    "linked-file-not-regular",
+    "apm install",
+    "finish the install",
+    before="replace {path} with a regular file",
+)
+# apm audit's ref-consistency: a newly declared dependency locks on install; a
+# rewritten identity re-resolves everything (#7471).
+REF_MISMATCH_INSTALL = _entry("ref-mismatch-install", "apm install", "update lockfile")
+REF_MISMATCH_UPDATE = _entry("ref-mismatch-update", "apm update", "update lockfile")
+TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
+    "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
+# Sharing a harness converges only once the lock records it: install, then commit both.
+TEAM_HARNESS_SHARE = _entry(
+    "team-harness-share",
+    "apm targets add {harnesses}",
+    "record the team's harnesses in apm.yml",
+    then="run 'apm install' and commit apm.yml and apm.lock.yaml",
+    project_only=True,  # sharing with a team is a project step
+)
+# User scope has no team to declare: the run's own selection must hold the enforced one.
+USER_TARGETS_SELECT = _entry(
+    "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
+)
+# Outside git, an auto-detected compile renders more than the policy allows (#7520).
+COMPILE_TARGETS_ALLOWED = _entry(
+    "compile-targets-allowed",
+    "apm compile --target <harness>",
+    "compile only the targets the policy allows",
+)
+LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
+# With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
+LOCK_MIRROR_REWRITE_FROZEN = _entry(
+    "lock-mirror-frozen",
+    "apm install --no-frozen",
+    "rewrite the lockfile mirror",
+    then="commit apm.lock.yaml",
+)
+# At user scope (an audit run in APM_HOME) the rewrite is the user installation's (#6609).
+LOCK_MIRROR_REWRITE_GLOBAL = _entry(
+    "lock-mirror-global", "apm install --global", "rewrite the lockfile mirror"
+)
+LOCK_MIRROR_REWRITE_FROZEN_GLOBAL = _entry(
+    "lock-mirror-frozen-global", "apm install --global --no-frozen", "rewrite the lockfile mirror"
+)
+# A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
+LOCKFILE_LOCAL_UNRESOLVED = _entry(
+    "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
+)
+# A file an older apm rendered in a shape this release retired (#6382).
+STALE_RENDER_REFRESH = _entry(
+    "stale-render-refresh", "apm install", "render it in the current shape"
+)
+# Adopt the current shape where a frozen install keeps a stale render (#6382).
+STALE_RENDER_ADOPT = _entry(
+    "stale-render-adopt",
+    "apm install --no-frozen",
+    "render it in the current shape",
+    then="commit the result",
+)
+# A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
+KEPT_HOOK_ENTRY_REMOVE = _entry(
+    "kept-hook-entry-remove",
+    "apm install",
+    "retire its record",
+    before="remove that hook entry from {config} by hand",
+)
+KEPT_HOOK_ENTRIES_REMOVE = _entry(
+    "kept-hook-entries-remove",
+    "apm install",
+    "retire their records",
+    before="remove those {count} hook entries from {config} by hand",
+)
+# The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
+# The record's own retry: it repeats the killed command's scope options (--global,
+# --root DIR), never the reader's (#7721).
+INTERRUPTED_ADD_RETRY = _entry(
+    "interrupted-add-retry", "apm install {packages}", "add it again", project_only=True
+)
+# ... and the apm.yml a killed migrating ``apm update`` left (#5676).
+INTERRUPTED_UPDATE_RETRY = _entry(
+    "interrupted-update-retry", "apm update", "apply it again", project_only=True
+)
+# ... or kept it because it changed after the kill.
+INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
+# ... or could not be restored because its source directory is gone.
+INTERRUPTED_ADD_ORPHANED = _entry("interrupted-add-orphaned", "apm install", "continue")
+# ... or is still pending for another source that shares the --root workspace.
+INTERRUPTED_ADD_PENDING = _entry(
+    "interrupted-add-pending",
+    "apm install",
+    "restore that apm.yml first",
+    before="change to {source}",
+)
+CLAUDE_MARKETPLACE_TRUST = _entry(
+    "claude-marketplace-trust",
+    "apm install",
+    "list the project's marketplace for Claude Code",
+    before="open the folder in Claude and accept the trust prompt",
+)
+CLAUDE_SHARED_MARKETPLACE = _entry(
+    "claude-shared-marketplace",
+    "apm install",
+    "have Claude Code resolve the marketplace from this checkout",
+    before="{remove}",
+)
+RESYNC_UNRECORDED = _entry(
+    "drift-unrecorded",
+    "apm install",
+    "record the deployed files in apm.lock.yaml",
+    then="commit apm.lock.yaml to restore content-integrity coverage",
+)
+# An edited managed file is restored without destroying the edit (RA-044): the
+# same move-aside step as the Kept line, never a delete.
+RESTORE_EDITED = _entry(
+    "drift-restore-edited",
+    "apm install",
+    "restore the locked content",
+    before="move {subject} aside",
+)
+# One local package directory locked under two keys after the #5418 re-key.
+LOCAL_IDENTITY_DUPLICATE = _entry(
+    "local-identity-duplicate",
+    "apm install",
+    "record the package once",
+    before="remove the duplicate entry from apm.yml",
+)
+# An apm_modules copy a rolled-back #5418 re-key could not move back.
+LOCAL_SLOT_RESTORE = _entry(
+    "local-slot-restore",
+    "apm install",
+    "rebuild apm_modules",
+    before="close programs using it",
+)
+# A managed file install kept because it may hold local edits (#4360, #4504).
+# Never 'apm install --force': it also deploys despite critical findings (RA-008).
+KEPT_FILE_RESTORE = _entry("kept-file-restore", "apm install", "restore it", before="move it aside")
+# A managed config entry (an LSP server) install kept the same way (#4626).
+KEPT_ENTRY_RESTORE = _entry(
+    "kept-entry-restore", "apm install", "restore it", before="remove the entry"
+)
+# A skill copy a --target-narrowed install kept stale in an inactive target (#4692).
+KEPT_SKILL_REFRESH = _entry("kept-skill-refresh", "apm install --target {targets}", "refresh it")
+# Files an APM before 0.37 rendered, kept as committed by a frozen replay (#4398).
+LEGACY_RENDER_MIGRATE = _entry(
+    "legacy-render-migrate",
+    "apm install",
+    "re-render them for this version",
+)
+RESYNC_AFTER_UNMANAGED_CONFLICT = _entry(
+    "drift-resync-after-conflict",
+    "apm install",
+    "re-sync the other findings",
+    before="resolve the ownership conflicts",
+)
+HOOK_RETIREMENTS_NOT_PREVIEWED = _entry(
+    "dry-run-hook-retirements-not-previewed",
+    "apm install",
+    "apply it and see the hook entries it retires",
+)
+
 
 # -- install/policy (W4) -------------------------------------------------------
 # -- W4 frozen-policy --
@@ -44,6 +241,14 @@ FROZEN_LOCAL_CONTENT_CHANGED = _entry(
     "frozen-local-content-changed",
     "apm install --no-frozen",
     "accept and record the local content change",
+)
+# A frozen install meets a special file in a local package's source: moved aside or
+# replaced, it leaves content the same frozen check refuses again (#7554).
+FROZEN_LOCAL_SPECIAL_FILE = _entry(
+    "frozen-local-special-file",
+    "apm install",
+    "finish the install",
+    before="restore the locked local content",
 )
 FROZEN_TARGET_DROPPED = _entry(
     "frozen-target-dropped",
@@ -598,12 +803,95 @@ LOCAL_BUNDLE_UNINSTALL_BY_NAME = _entry(
     "apm uninstall <installed-name>",
     "remove one installed local bundle's hooks",
 )
+# A bundle path whose slot another bundle now holds (#7243, #7261): uninstall it by name.
+LOCAL_BUNDLE_UNINSTALL_SLOT = _entry(
+    "local-bundle-uninstall-slot",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' instead",
+)
+# The name step when a bundle-shaped ./<name> would be selected as a path first (#7277).
+LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE = _entry(
+    "local-bundle-uninstall-slot-move",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' instead",
+    before="rename or move ./{name}",
+)
+# The same step when the slot's source is known but no longer on disk: it names the
+# bundle the step removes.
+LOCAL_BUNDLE_UNINSTALL_SLOT_FROM = _entry(
+    "local-bundle-uninstall-slot-from",
+    "apm uninstall {name}",
+    "uninstall the bundle installed as '{name}' (from {source}) instead",
+)
 NATIVE_PLUGIN_UPDATE_HELD = _entry(
     "native-plugin-update-held", "apm install", "update it", before="drop --target"
 )
 # A FIFO, socket or device in an installed package copy is never read (#6397).
 PACKAGE_FILE_NOT_REGULAR = _entry(
     "package-file-not-regular", "apm install", "finish the install", before="remove it"
+)
+# A personal harness kept files APM cannot prove it wrote (#7712): the way past them for
+# that harness alone, never 'apm targets add' (it changes the team's targets) and never
+# --force (it also deploys despite critical findings, RA-008). {aside} names each skill
+# folder (a skill installs only into a folder APM owns); {flags} repeats the install's
+# '--legacy-skill-paths' and '--root DIR', so the command deploys where it kept them.
+PERSONAL_KEPT_REPLACE = _entry(
+    "personal-kept-replace",
+    "apm install --target {harness}{flags}",
+    "replace {them} with the package's copy for {harness} only",
+    before="move {aside} aside",
+    project_only=True,  # a personal harness is a project overlay
+)
+# The kept-file notice names this many files and folders; --verbose lists every one.
+_KEPT_SHOWN = 5
+
+
+def _kept_list(items: list[str]) -> str:
+    more = len(items) - _KEPT_SHOWN
+    return ", ".join(items[:_KEPT_SHOWN] + [f"and {more} more (--verbose lists them)"] * (more > 0))
+
+
+def personal_kept_notice(
+    harness: str, entries: list[tuple[str, str | None]], *, team: str, legacy: bool = False
+) -> tuple[str, list[str]]:
+    """The one line for personal *harness* withheld over files APM did not write, and the
+    ``--verbose`` lines listing every file and folder that line shortens (#7712).
+
+    *entries* pairs each kept path with its skill folder (``None`` outside a skill). Under
+    ``apm install --root DIR`` the install runs in DIR, so the folders and the command
+    name DIR; *legacy* is the install's ``--legacy-skill-paths``.
+    """
+    from pathlib import Path
+
+    from apm_cli.core.remediation import bound_root_word
+    from apm_cli.core.scope import get_source_root_override
+
+    root = Path.cwd() if get_source_root_override() is not None else None
+    files = sorted({path for path, _ in entries})
+    aside = sorted({f"{folder.rstrip('/')}/" if folder else path for path, folder in entries})
+    if root is not None:
+        aside = [(root / a).as_posix() + ("/" if a.endswith("/") else "") for a in aside]
+    flags = " --legacy-skill-paths" if legacy else ""
+    # The redirect's bound word: one that survives the shell, or a placeholder and its step.
+    flags += f" --root {bound_root_word()}" if root is not None and bound_root_word() else ""
+    way = PERSONAL_KEPT_REPLACE.bind(
+        harness=harness,
+        them="it" if len(aside) == 1 else "them",
+        aside=_kept_list(aside),
+        flags=flags,
+    )
+    if len(files) == 1:
+        kept = f"{files[0]} already exists and APM did not write it, so it is kept"
+    else:
+        kept = f"{len(files)} files already exist and APM did not write them, so they are kept: {_kept_list(files)}"
+    details = [f"    kept: {path}" for path in files] if len(files) > _KEPT_SHOWN else []
+    details += [f"    move aside: {path}" for path in aside] if len(aside) > _KEPT_SHOWN else []
+    return f"Not deploying your {harness}: {kept}. {way.sentence()} {team}", details
+
+
+# A local bundle install refused for flags it does not take: the same line without them (#7538).
+LOCAL_BUNDLE_WITHOUT_FLAGS = _entry(
+    "local-bundle-without-flags", "apm install {args}", "install the bundle without {flags}"
 )
 # -- end W4 phases-targets --
 # -- end install/policy (W4) ---------------------------------------------------

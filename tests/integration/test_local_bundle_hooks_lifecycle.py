@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -30,19 +31,27 @@ from tests.integration._marketplace_pack_kit import (
 )
 
 pytestmark = [
+    pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
     pytest.mark.lifecycle_smoke,
 ]
 
 
-def _hooked_package(root: Path, name: str, matcher: str, skill: str) -> Path:
+def _hooked_package(
+    root: Path, name: str, matcher: str, skill: str | None, server: str | None = None
+) -> Path:
     write(
         root / "apm.yml",
         f"name: {name}\nversion: 1.0.0\ndescription: h\nlicense: MIT\ntargets: [claude, copilot]\n"
         "dependencies:\n  apm: []\n",
     )
-    write(root / ".apm" / "skills" / skill / "SKILL.md", skill_md(skill))
+    if skill is not None:
+        write(root / ".apm" / "skills" / skill / "SKILL.md", skill_md(skill))
+    if server is not None:
+        # An authored root .mcp.json is what pack ships (#3966).
+        config = {"type": "stdio", "command": "npx", "args": ["y"]}
+        write(root / ".mcp.json", json.dumps({"mcpServers": {server: config}}))
     hook = {
         "hooks": {
             "PreToolUse": [
@@ -57,9 +66,9 @@ def _hooked_package(root: Path, name: str, matcher: str, skill: str) -> Path:
     return root
 
 
-def _allow(project: Path, *keys: str) -> None:
+def _allow(project: Path, *keys: str, types: tuple[str, ...] = ("hooks",)) -> None:
     manifest = load_yaml(project / "apm.yml")
-    manifest["executables"] = {"allow": {key: {"hooks": True} for key in keys}}
+    manifest["executables"] = {"allow": {key: dict.fromkeys(types, True) for key in keys}}
     dump_yaml(manifest, project / "apm.yml")
 
 
@@ -174,7 +183,8 @@ def test_bundle_hooks_park_then_register_like_a_source_install(
     assert not (consumer / ".claude" / "hooks").exists()
 
     # Approved: registered through the same merge path as the source install.
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    installed = output(world.apm(consumer, "install", str(bundle)))
+    assert "1 hook(s) integrated -> .claude/settings.json, .claude/apm-hooks.json" in installed
     assert _hook_entries(consumer) == _hook_entries(source)
     assert _run_hook(world, consumer, "Bash") == _run_hook(world, source, "Bash") == "hookpkg\n"
     sidecar = json.loads((consumer / ".claude" / "apm-hooks.json").read_text())
@@ -186,7 +196,8 @@ def test_bundle_hooks_park_then_register_like_a_source_install(
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     # Reinstalling the same bundle replaces its entries instead of duplicating them.
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    repeat = output(world.apm(consumer, "install", str(bundle)))
+    assert ".claude/settings.json" not in repeat and ".claude/apm-hooks.json" not in repeat, repeat
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
 
     # A locally edited hook script survives a reinstall unless --force is passed.
@@ -264,13 +275,31 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
     # Copilot keeps the 'Bash' guard as a flat entry with Copilot's tool names
     # (#6530), by either path, and nothing is skipped.
     source = world.consumer("copilot-source", targets=("copilot",))
-    world.apm(source, "install", str(producer), "--no-policy")
+    package = output(world.apm(source, "install", str(producer)))
     world.apm(source, "approve", str(producer))
     world.apm(source, "install", "--no-policy")
     consumer = world.consumer("copilot-bundle", targets=("copilot",))
     _allow(consumer, key)
-    first = world.apm(consumer, "install", str(bundle), "--no-policy")
-    world.apm(consumer, "install", str(bundle), "--no-policy")
+    installed = world.apm(consumer, "install", str(bundle))
+    assert installed.stdout.isascii() and installed.stderr.isascii()
+    first = output(installed)
+    repeat = output(world.apm(consumer, "install", str(bundle)))
+
+    # The bundle also writes an approval record beside Copilot's per-package hooks (#7726).
+    line = "1 hook(s) integrated -> .github/hooks/"
+    assert line in package and _SIDECAR not in package, package
+    assert f"{line}, {_SIDECAR}" in first, first
+    assert first.count(_SIDECAR) == 1
+    assert "hook(s) integrated" not in repeat and _SIDECAR not in repeat, repeat
+
+    # Rewriting only the approval record does not reinstall the hook.
+    sidecar = consumer / _SIDECAR
+    original = sidecar.read_bytes()
+    sidecar.write_bytes(original + b"\n")
+    repaired = output(world.apm(consumer, "install", str(bundle)))
+    assert sidecar.read_bytes() == original
+    assert f"hook state updated -> {_SIDECAR}" in repaired, repaired
+    assert "hook(s) integrated" not in repaired, repaired
 
     def copilot_hooks(project: Path) -> dict[str, list[str]]:
         (hook_file,) = (project / ".github" / "hooks").glob("*.json")
@@ -278,8 +307,7 @@ def test_bundle_hooks_register_for_copilot_and_user_scope(
         return {event: [e["matcher"] for e in entries] for event, entries in data["hooks"].items()}
 
     assert copilot_hooks(consumer) == copilot_hooks(source) == {"preToolUse": ["bash|powershell"]}
-    output = " ".join((first.stdout + first.stderr).split())
-    assert "Hook group skipped for Copilot only" not in output, output
+    assert "Hook group skipped for Copilot only" not in first, first
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     # User scope registers once, with a cwd-independent command.
@@ -501,33 +529,192 @@ def test_approve_grants_the_printed_local_bundle_key(tmp_path: Path, apm_binary_
     assert _run_hook(world, consumer, "Bash") == "v2\n"
 
 
+def _printed_install(text: str) -> list[str]:
+    """The arguments of the printed install, whichever quote delimits the command."""
+    printed = re.search(r"then run (['\"])apm (install .+?)\1 to install", text)
+    assert printed, text
+    return shlex.split(printed.group(2))
+
+
+def _enforce_org_policy(world: MarketplacePackWorld, cwd: Path, *, user: bool = False) -> None:
+    """Govern the scope by a blocking policy that requires hashes, and show it does.
+
+    ``-g`` commands ignore ``APM_POLICY_SOURCE`` and read ``policy-source`` instead.
+    """
+    policy = world.isolated.work_root / "org-policy.yml"
+    write(
+        policy,
+        "name: org-policy\nversion: 1.0.0\nenforcement: block\n"
+        "security:\n  integrity:\n    require_hashes: true\n"
+        "dependencies:\n  deny: ['blocked-org/**']\n",
+    )
+    if user:
+        world.apm(cwd, "config", "set", "policy-source", str(policy))
+    else:
+        world.env = {**world.env, "APM_POLICY_SOURCE": str(policy)}
+    scope = ("-g",) if user else ()
+    denied = world.apm(cwd, "install", *scope, "blocked-org/tool", expect=1)
+    assert "blocked-org/**" in denied.stdout + denied.stderr, denied.stderr
+
+
 def test_tampered_bundle_refusal_names_the_reason_and_remedy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """RA-038: an integrity refusal names its reason and catalog remedy, never an empty error."""
-    from apm_cli.core.remediation import BUNDLE_INTEGRITY_FAILED
+    """RA-038: an integrity refusal names its reason and catalog remedy, never an empty error.
+
+    #7593: the consumer cannot rebuild the bundle, so the remedy is a fresh copy, and
+    the printed command then installs it.
+    """
+    from apm_cli.core.remediation import BUNDLE_COPY_CHANGED
+    from apm_cli.install.manifest_journal import shell_words
 
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _, bundle, _ = _packed_bundle(world, tmp_path)
     tampered = tmp_path / "tampered"
+    argument = tampered.as_posix()
     shutil.copytree(bundle, tampered)
     (tampered / "skills" / "hs" / "SKILL.md").write_text("# altered\n", encoding="utf-8")
     consumer = world.consumer("tamper-consumer", targets=("claude",))
+    _enforce_org_policy(world, consumer)
     before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "install", str(tampered), "--no-policy", expect=1)
+    result = world.apm(consumer, "install", argument, expect=1)
     # One refusal, one stream: headline, reason and remedy all on stderr.
     stderr = " ".join(result.stderr.split())
     refusal = (
         "Bundle integrity check failed:",
         "Hash mismatch for skills/hs/SKILL.md",
-        BUNDLE_INTEGRITY_FAILED.sentence(),
+        BUNDLE_COPY_CHANGED.bind(bundle=shell_words([argument])).sentence(),
     )
     for part in refusal:
         assert part in stderr, result.stderr
         assert part not in result.stdout, result.stdout
     assert "Error installing dependencies" not in result.stdout + result.stderr
+    assert "apm pack" not in result.stdout + result.stderr
     assert tree_bytes(consumer) == before
+
+    # Take the printed steps: a fresh copy in place of this one, then the command as shown.
+    shutil.rmtree(tampered)
+    shutil.copytree(bundle, tampered)
+    world.apm(consumer, *_printed_install(stderr))
+    assert (consumer / ".claude" / "skills" / "hs" / "SKILL.md").is_file()
+    world.apm(consumer, "audit", "--ci")
+
+
+def test_a_tampered_bundle_at_user_scope_converges_by_the_printed_steps(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: ``install -g`` prints the ``-g`` form; a fresh copy and that command install it."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _, bundle, _ = _packed_bundle(world, tmp_path)
+    tampered = tmp_path / "tampered"
+    shutil.copytree(bundle, tampered)
+    (tampered / "skills" / "hs" / "SKILL.md").write_text("# altered\n", encoding="utf-8")
+    apm_home, home = Path(world.env["APM_HOME"]), Path(world.env["HOME"])
+    write(apm_home / "apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    cwd = world.isolated.work_root
+    deployed = home / ".claude" / "skills" / "hs" / "SKILL.md"
+    _enforce_org_policy(world, cwd, user=True)
+
+    refused = world.apm(cwd, "install", "-g", tampered.as_posix(), expect=1)
+    stderr = " ".join(refused.stderr.split())
+    assert "Bundle integrity check failed:" in stderr, refused.stderr
+    assert "apm pack" not in refused.stdout + refused.stderr
+    assert not deployed.exists()
+
+    shutil.rmtree(tampered)
+    shutil.copytree(bundle, tampered)
+    printed = _printed_install(stderr)
+    assert printed[:2] == ["install", "-g"], refused.stderr
+    world.apm(cwd, *printed)
+    assert deployed.read_bytes() == (bundle / "skills" / "hs" / "SKILL.md").read_bytes()
+    world.apm(apm_home, "audit", "--ci")
+
+
+def test_a_tampered_declared_bundle_keeps_the_requested_target(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: the printed command repeats ``--target``, so it adds no other harness."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _skill_bundle(world, tmp_path)
+    consumer = world.consumer("declared-consumer", targets=("claude", "copilot"))
+    declared = consumer / "received"
+    shutil.copytree(bundle, declared)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["dependencies"] = {"apm": ["./received"]}
+    dump_yaml(manifest, consumer / "apm.yml")
+    skill = next(bundle.glob("skills/*/SKILL.md")).relative_to(bundle)
+    packed = (bundle / skill).read_bytes()
+    step = "then run 'apm install --target claude'"
+    _enforce_org_policy(world, consumer)
+
+    (declared / skill).write_text("# altered\n", encoding="utf-8")
+    refused = world.apm(consumer, "install", "--target", "claude", expect=1)
+    assert step in " ".join((refused.stdout + refused.stderr).split()), refused.stderr
+    (declared / skill).write_bytes(packed)
+    world.apm(consumer, "install", "--target", "claude")
+    assert (consumer / ".claude" / skill).read_bytes() == packed
+    assert not (consumer / ".agents" / skill).exists()
+
+    (declared / skill).write_text("# altered\n", encoding="utf-8")
+    frozen = world.apm(consumer, "install", "--frozen", "--target", "claude", expect=1)
+    assert step in " ".join((frozen.stdout + frozen.stderr).split()), frozen.stderr
+
+
+def test_a_tampered_bundle_step_keeps_the_requested_policy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: ``--policy`` lasts one command, so the printed step names it again."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _skill_bundle(world, tmp_path)
+    consumer = world.consumer("policy-consumer", targets=("claude",))
+    received = consumer / "received"
+    shutil.copytree(bundle, received)
+    skill = next(bundle.glob("skills/*/SKILL.md")).relative_to(bundle)
+    (received / skill).write_text("# altered\n", encoding="utf-8")
+    write(consumer / "strict policy.yml", "name: strict\nversion: 1.0.0\nenforcement: block\n")
+
+    refused = world.apm(
+        consumer, "install", "./received", "--policy", "./strict policy.yml", expect=1
+    )
+    printed = _printed_install(" ".join(refused.stderr.split()))
+    assert printed[:3] == ["install", "./received", "--policy"], refused.stderr
+    (received / skill).write_bytes((bundle / skill).read_bytes())
+    installed = world.apm(consumer, *printed)
+    assert "strict policy.yml" in installed.stdout + installed.stderr, installed.stdout
+    assert (consumer / ".claude" / skill).is_file()
+
+
+def test_a_tampered_bundle_step_keeps_the_name_and_the_layout(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7593: the printed step installs what the refused command would have installed."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle = _skill_bundle(world, tmp_path)
+    skill = next(bundle.glob("skills/*/SKILL.md")).relative_to(bundle)
+    typed = ("--target", "copilot", "--as", "team-kit", "--legacy-skill-paths")
+
+    def deployed_skills(name: str, *, tampered: bool) -> list[str]:
+        consumer = world.consumer(name, targets=("copilot",))
+        received = consumer / "received"
+        shutil.copytree(bundle, received)
+        arguments = ["install", "./received", *typed]
+        if tampered:
+            (received / skill).write_text("# altered\n", encoding="utf-8")
+            refused = world.apm(consumer, *arguments, expect=1)
+            assert _printed_install(" ".join(refused.stderr.split())) == arguments
+            (received / skill).write_bytes((bundle / skill).read_bytes())
+        world.apm(consumer, *arguments)
+        return sorted(
+            path.relative_to(consumer).as_posix()
+            for path in consumer.rglob("SKILL.md")
+            if received not in path.parents
+        )
+
+    direct = deployed_skills("direct-consumer", tampered=False)
+    assert direct
+    assert not any(path.startswith(".agents/") for path in direct)
+    assert deployed_skills("retry-consumer", tampered=True) == direct
 
 
 # -- the bundle's hook sidecar is in the config file records (#5039) -------------------
@@ -535,8 +722,20 @@ def test_tampered_bundle_refusal_names_the_reason_and_remedy(
 _SIDECAR = ".github/apm-hooks.json"
 
 
-def _named_bundle(world: MarketplacePackWorld, tmp_path: Path, name: str) -> tuple[Path, str]:
-    producer = _hooked_package(world.isolated.work_root / name, name, "Bash", f"{name}-skill")
+def _named_bundle(
+    world: MarketplacePackWorld,
+    tmp_path: Path,
+    name: str,
+    *,
+    server: str | None = None,
+    with_skill: bool = True,
+    with_canvas: bool = False,
+) -> tuple[Path, str]:
+    skill = f"{name}-skill" if with_skill else None
+    producer = _hooked_package(world.isolated.work_root / name, name, "Bash", skill, server)
+    if with_canvas:
+        world.apm(world.isolated.work_root, "experimental", "enable", "canvas")
+        write(producer / ".apm/extensions/board/extension.mjs", "export default {};\n")
     world.apm(producer, "install", "--no-policy")
     world.apm(producer, "pack", "-o", str(tmp_path / f"out-{name}"))
     bundle = tmp_path / f"out-{name}" / f"{name}-1.0.0"
@@ -577,6 +776,76 @@ def test_bundle_sidecar_writes_keep_the_config_file_records_current(
         assert row is not None, f"no record of {_SIDECAR} after installing {bundle.name}"
         digest = "sha256:" + hashlib.sha256(sidecar.read_bytes()).hexdigest()
         assert row["hash"] == digest, (row, sidecar.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("approve_hooks", [True, False])
+def test_bundle_canvas_names_changed_sidecar(
+    tmp_path: Path, apm_binary_path: Path, approve_hooks: bool
+) -> None:
+    """Canvas can write the shared record before hook registration sees it."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _named_bundle(world, tmp_path, "boardpkg", with_canvas=True)
+    consumer = world.consumer("board-consumer", targets=("copilot",))
+    _allow(consumer, key, types=("canvas", "hooks") if approve_hooks else ("canvas",))
+    sidecar = consumer / _SIDECAR
+    install = ("install", str(bundle))
+    text = output(world.apm(consumer, *install))
+    assert (consumer / ".github/extensions/board/extension.mjs").is_file()
+    original = sidecar.read_bytes()
+    if approve_hooks:
+        assert f"1 hook(s) integrated -> .github/hooks/, {_SIDECAR}" in text, text
+        assert text.count(_SIDECAR) == 1
+        sidecar.write_bytes(original + b"\n")
+        text = output(world.apm(consumer, *install))
+        assert sidecar.read_bytes() == original
+    assert f"hook state updated -> {_SIDECAR}" in text, text
+    assert text.count(_SIDECAR) == 1 and "hook(s) integrated" not in text, text
+    repeat = output(world.apm(consumer, *install))
+    assert _SIDECAR not in repeat, repeat
+    assert sidecar.read_bytes() == original
+
+
+@pytest.mark.parametrize("reason", ["unapproved-update", "approval-withdrawn", "restore-hook"])
+def test_bundle_hook_retirement_names_changed_sidecar(
+    tmp_path: Path, apm_binary_path: Path, reason: str
+) -> None:
+    """Retiring one bundle changes the shared Copilot sidecar with or without a fresh hook."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer, bundle, key = _packed_bundle(world, tmp_path)
+    sibling, sibling_key = _named_bundle(world, tmp_path, "sibling")
+    consumer = world.consumer("retirement", targets=("copilot",))
+    _allow(consumer, key, sibling_key)
+    sidecar = consumer / _SIDECAR
+    world.apm(consumer, "install", str(sibling))
+    retained = sidecar.read_bytes()
+    (sibling_hook,) = (consumer / ".github/hooks").glob("*.json")
+    world.apm(consumer, "install", str(bundle))
+    assert sidecar.read_bytes() != retained
+
+    if reason == "unapproved-update":
+        target, _ = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
+    else:
+        # Reinstalling the sibling rechecks the other bundle's approval before deploy.
+        _allow(consumer, sibling_key)
+        target = sibling
+        if reason == "restore-hook":
+            sibling_hook.unlink()
+
+    result = world.apm(consumer, "install", str(target))
+    assert sidecar.read_bytes() == retained
+    assert result.stdout.isascii() and result.stderr.isascii()
+    text = output(result)
+    if reason == "restore-hook":
+        assert sibling_hook.is_file()
+        assert f"1 hook(s) integrated -> .github/hooks/, {_SIDECAR}" in text, text
+        assert "hook state updated" not in text, text
+    else:
+        assert f"hook state updated -> {_SIDECAR}" in text, text
+        assert "hook(s) integrated" not in text, text
+    assert text.count(_SIDECAR) == 1, text
+    repeat = output(world.apm(consumer, "install", str(target)))
+    assert sidecar.read_bytes() == retained
+    assert _SIDECAR not in repeat, repeat
 
 
 @pytest.mark.parametrize("outside", ["dangling", "json"])
@@ -663,7 +932,7 @@ def test_uninstall_bundle_removes_its_hooks_and_claims(
     text = output(removed)
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     # R132a: exit 0; the bundle's other files are context with a docs pointer, not a kept item.
-    other = "1 other file(s) from local bundles stay installed"
+    other = "1 file(s) from local bundles stay installed (not tracked per bundle)"
     assert text.count(other) == 1, text
     assert "reference/cli/uninstall/#local-bundles" in text, text
     assert "Kept 1 other file(s)" not in text, text
@@ -737,7 +1006,9 @@ def test_uninstall_bundle_reaches_targets_outside_the_manifest(
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
     assert _copilot_hook_files(consumer), "copilot hooks were not deployed"
 
-    text = output(world.apm(consumer, "uninstall", str(bundle)))
+    result = world.apm(consumer, "uninstall", str(bundle), expect=None)
+    text = output(result)
+    assert result.returncode == 0, text
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _hook_entries(consumer) == {}
     assert _copilot_hook_files(consumer) == []
@@ -828,7 +1099,9 @@ def test_uninstall_bundle_path_without_dot_slash(tmp_path: Path, apm_binary_path
     world.apm(consumer, "install", rel)
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
 
-    text = output(world.apm(consumer, "uninstall", rel))
+    result = world.apm(consumer, "uninstall", rel, expect=None)
+    text = output(result)
+    assert result.returncode == 0, text
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _hook_entries(consumer) == {}
 
@@ -945,7 +1218,9 @@ def test_uninstall_user_bundle_ignores_an_unrelated_invalid_user_root(
     assert _hook_entries(home) == {"PreToolUse": ["Bash"]}
 
     world.env = {**world.env, "COPILOT_HOME": "relative-copilot-home"}
-    text = output(world.apm(world.isolated.work_root, "uninstall", "-g", "hookpkg"))
+    result = world.apm(world.isolated.work_root, "uninstall", "-g", "hookpkg", expect=None)
+    text = output(result)
+    assert result.returncode == 0, text
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
     assert _hook_entries(home) == {}
 
@@ -988,15 +1263,28 @@ def test_uninstall_bundle_path_with_the_gate_off_never_guesses_an_alias(
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash", "Bash"]}
     before = tree_bytes(consumer)
 
+    # Both copies recorded this path as their source (#7261): refused as ambiguous.
     refused = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
-    assert "hookpkg, team-hooks recorded no content identity" in refused, refused
+    assert "matches 2 installed local bundles (hookpkg, team-hooks)" in refused, refused
     assert "Run 'apm uninstall <installed-name>'" in refused, refused
     assert tree_bytes(consumer) == before
+
+    # With no kept source (as an earlier install left it), the path is refused, not guessed.
+    sources = consumer / ".apm-local" / "local-bundle-sources.json"
+    kept = sources.read_bytes()
+    sources.unlink()
+    before = tree_bytes(consumer)
+    refused = output(world.apm(consumer, "uninstall", str(bundle), expect=1))
+    assert "cannot be matched to local bundle 'hookpkg'" in refused, refused
+    assert "team-hooks" not in refused, refused
+    assert "Run 'apm uninstall hookpkg'" in refused, refused
+    assert tree_bytes(consumer) == before
+    sources.write_bytes(kept)
 
     # The printed remedy, by installed name, removes exactly that copy.
     world.apm(consumer, "uninstall", "team-hooks")
     assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
-    # A single default-named copy is still selected by its path.
+    # The remaining copy is selected by the path it was installed from.
     world.apm(consumer, "uninstall", str(bundle))
     assert _hook_entries(consumer) == {}
 
@@ -1599,8 +1887,9 @@ def test_uninstall_bundle_removes_kiro_scripts_and_claims(
     assert not (consumer / ".kiro" / "hooks" / "hookpkg").exists()
 
 
+@pytest.mark.parametrize("case", ["name", "path", "aliases", "unused"])
 def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
     """#4903 review: without its Kiro record, no kept hook file runs a deleted script."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
@@ -1608,6 +1897,8 @@ def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
     consumer = _approved_consumer(world, "kiro-no-record-consumer", key)
     (consumer / ".kiro").mkdir()
     world.apm(consumer, "install", str(bundle), "--target", "claude,kiro")
+    if case == "aliases":
+        world.apm(consumer, "install", str(bundle), "--as", "team-hooks", "--target", "claude,kiro")
     kiro_scripts = [c for c in _claims(world, consumer) if c.startswith(".kiro/hooks/hookpkg/")]
     assert kiro_scripts, _claims(world, consumer)
     hooks_dir = consumer / ".kiro" / "hooks"
@@ -1620,15 +1911,38 @@ def test_uninstall_bundle_keeps_kiro_scripts_an_unrecorded_hook_file_runs(
     assert descriptors, sorted(hooks_dir.iterdir())
     (consumer / ".kiro" / "apm-hooks.json").unlink()
 
-    result = world.apm(consumer, "uninstall", "hookpkg", expect=None)
-    text = output(result)
+    if case == "unused":
+        (hook,) = descriptors
+        data = json.loads(hook.read_text(encoding="utf-8"))
+        data["hooks"][0]["action"]["command"] = "echo inline"
+        hook.write_text(json.dumps(data), encoding="utf-8")
 
+    before = tree_bytes(consumer)
+    result = world.apm(
+        consumer, "uninstall", "hookpkg" if case == "name" else str(bundle), expect=1
+    )
+    text = output(result)
+    assert tree_bytes(consumer) == before
+    assert result.stdout.isascii() and result.stderr.isascii()
+    if case in ("aliases", "unused"):
+        other = "team-hooks" if case == "aliases" else descriptors[0].stem
+        assert result.stderr.strip() == (
+            f"[x] '{bundle.name}' matches 2 installed local bundles (hookpkg, {other}); "
+            "no changes were made. Run 'apm uninstall <installed-name>' to remove one "
+            "installed local bundle's hooks."
+        )
+        return
+    assert result.stderr.strip() == (
+        "[x] Hooks from local bundle 'hookpkg' could not all be removed "
+        "(.kiro/hooks/hookpkg-hooks-pretooluse-1.json); they stay recorded. "
+        "Remove or repair those files, then retry."
+    )
     assert "Traceback" not in text, text
     claims = _claims(world, consumer)
-    for path in (p for p in descriptors if p.is_file()):
+    for path in descriptors:
         # A hook file left registered keeps every script it runs, and is named.
         assert all((consumer / c).is_file() and c in claims for c in runs(path)), text
-        assert result.returncode == 1 and path.name in text, text
+        assert text.count(path.name) == 1, text
         assert "Removed hooks from local bundle 'hookpkg'" not in text, text
 
 
@@ -1716,7 +2030,9 @@ def test_audit_refuses_a_copilot_sidecar_that_is_not_a_regular_file(
     else:
         sidecar.symlink_to(kept)
 
-    audited = output(world.apm(consumer, "audit", "--ci", "--no-policy", expect=1))
+    result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
+    audited = output(result)
+    assert result.returncode == 1, audited
 
     assert ".github/apm-hooks.json" in audited, audited
     assert "Traceback" not in audited, audited
@@ -2123,7 +2439,9 @@ def test_audit_names_a_bundle_record_whose_hook_files_is_not_a_list(
     record["hook_files"] = record["hook_files"][0]
     sidecar.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    text = output(world.apm(consumer, "audit", "--ci", "--no-policy", expect=1))
+    result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
+    text = output(result)
+    assert result.returncode == 1, text
 
     assert ".github/apm-hooks.json" in text, text
     assert "ownership record cannot be read" in text, text

@@ -106,7 +106,28 @@ def check_approve_command(provider: FactsProvider) -> tuple[Violation, ...]:
             findings.append(
                 _summary(RULE, APPROVE, "Scan local packages through approval_scan_dir")
             )
+        # --pending lists and --all approves one pending set, local bundles included (#7371).
+        for name, callees in _PENDING_SET_USERS:
+            function = facts.tree_index.function(name)
+            if function is None or not all(_calls(function, callee) for callee in callees):
+                findings.append(
+                    _summary(
+                        RULE,
+                        APPROVE,
+                        f"{name} must read the one pending set (_pending_set) and grant its "
+                        "undenied local bundles through _grant_bundles, saved once with its "
+                        "packages by _record_and_save (#7371)",
+                    )
+                )
     return tuple(findings)
+
+
+_PENDING_SET_USERS = (
+    ("_show_pending", ("_pending_set",)),
+    ("_approve_all_pending", ("_pending_set", "_without_denied_bundles", "_record_and_save")),
+    ("_record_and_save", ("_grant_bundles",)),
+    ("_approve_bundles", ("_grant_bundles",)),
+)
 
 
 STORE_RULE = "install-deployment-approval-store-identity"

@@ -10,6 +10,8 @@ that leaf either. Project scope is unchanged.
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -223,23 +225,6 @@ def test_an_unreadable_or_ambiguous_lock_keeps_and_names_the_entry(homes, capsys
     assert "would install now" in " ".join(capsys.readouterr().out.split())
 
 
-def test_home_forms_rewrite_only_the_prefix_before_the_package_folder() -> None:
-    from apm_cli.integration.hook_ownership import _home_form
-
-    own = ".claude/hooks/pkg/"
-    key = '{"command": "$HOME/.claude/hooks/pkg/x.sh", "other": "$HOME/.claude/hooks/y/x.sh"}'
-
-    assert _home_form(key, ["$HOME"], own, "") == (
-        '{"command": ".claude/hooks/pkg/x.sh", "other": "$HOME/.claude/hooks/y/x.sh"}'
-    )
-    assert _home_form(key, ["$HOME"], own, "/h") == (
-        '{"command": "/h/.claude/hooks/pkg/x.sh", "other": "$HOME/.claude/hooks/y/x.sh"}'
-    )
-    assert _home_form('{"command": "~/.claude/hooks/pkg/x.sh"}', ["$HOME"], own, "") == (
-        '{"command": "~/.claude/hooks/pkg/x.sh"}'
-    )
-
-
 def test_a_root_local_spelling_is_never_a_user_scope_dependency_marker(homes) -> None:
     _write_lock(homes.apm_home, "org/_local")
     package = _package(homes.apm_home, "org/_local")
@@ -256,3 +241,469 @@ def test_the_user_s_own_hooks_are_never_gated_by_the_short_name_check(homes) -> 
         )
         is None
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("name", "config", "earlier"),
+    [
+        ("claude", "settings.json", "$HOME/.claude/hooks/pkg/scripts/x.sh"),
+        ("claude", "settings.json", ".claude/hooks/pkg/scripts/x.sh"),
+        ("claude", "settings.json", "{home}/.claude/hooks/pkg/scripts/x.sh"),
+        ("codex", "hooks.json", "{home}/.codex/hooks/pkg/scripts/x.sh"),
+        ("codex", "hooks.json", ".codex/hooks/pkg/scripts/x.sh"),
+    ],
+    ids=["claude-1.0.1", "claude-relative", "claude-absolute", "codex-1.0.1", "codex-relative"],
+)
+def test_an_entry_in_the_1_0_1_spelling_under_a_spaced_home_is_still_proven(
+    tmp_path, monkeypatch, name: str, config: str, earlier: str
+) -> None:
+    """#7711 respells a spaced home as one shell word; an entry an earlier APM wrote
+    with its own marker stays APM's, not a kept user entry. That holds for the
+    1.0.1 spelling and for the relative and unescaped absolute forms an older APM wrote."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "John Doe"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    profile = _profile(name)
+    command = earlier.format(home=home.resolve())
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": command}]}
+
+    verdict = leaf_entry_verdict(profile, home / profile.root_dir / config, {"org/pkg", _LEAF})
+
+    assert verdict(entry, "PreToolUse") is Leaf.PROVEN
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("name", "variable", "config", "earlier"),
+    [
+        (
+            "claude",
+            "CLAUDE_CONFIG_DIR",
+            "settings.json",
+            "$HOME/Tool Home/claude/hooks/pkg/scripts/x.sh",
+        ),
+        ("codex", "CODEX_HOME", "hooks.json", "{root}/hooks/pkg/scripts/x.sh"),
+    ],
+)
+def test_an_entry_in_the_1_0_1_spelling_of_a_spaced_root_inside_home_is_still_proven(
+    tmp_path, monkeypatch, name: str, variable: str, config: str, earlier: str
+) -> None:
+    """A plain home and a tool root with a space inside it: 1.0.1 wrote
+    ``$HOME/Tool Home/...``, #7711 writes ``$HOME/Tool\\ Home/...``; the entry stays APM's."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "jdoe"
+    root = home / "Tool Home" / name
+    root.mkdir(parents=True)
+    for key, value in {"HOME": home, "USERPROFILE": home, "APM_HOME": home / ".apm"}.items():
+        monkeypatch.setenv(key, str(value))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv(variable, str(root))
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    profile = _profile(name)
+    command = earlier.format(root=root.resolve())
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": command}]}
+
+    verdict = leaf_entry_verdict(profile, root / config, {"org/pkg", _LEAF})
+
+    assert verdict(entry, "PreToolUse") is Leaf.PROVEN
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("argument", "proven"),
+    [("'\"$HOME\"/notes'", True), ("'$HOME/notes'", False)],
+    ids=["package-literal", "edited-literal"],
+)
+def test_only_apm_s_own_script_path_takes_the_earlier_spelling(
+    tmp_path, monkeypatch, argument: str, proven: bool
+) -> None:
+    """A package's own ``"$HOME"/notes`` argument was never respelled by APM: an entry
+    whose argument the user changed to ``$HOME/notes`` is not proven by the earlier form."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "John Doe"
+    home.mkdir()
+    for key, value in {"HOME": home, "USERPROFILE": home, "APM_HOME": home / ".apm"}.items():
+        monkeypatch.setenv(key, str(value))
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    command = "./scripts/x.sh '\"$HOME\"/notes'"
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    earlier = f"$HOME/.claude/hooks/pkg/scripts/x.sh {argument}"
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": earlier}]}
+
+    verdict = leaf_entry_verdict(
+        _profile("claude"), home / ".claude" / "settings.json", {"org/pkg", _LEAF}
+    )
+
+    assert (verdict(entry, "PreToolUse") is Leaf.PROVEN) is proven
+
+
+_OWN_LITERAL = "'\"$HOME\"/.claude/hooks/pkg/notes'"
+
+
+def _leaf_verdict(tmp_path, monkeypatch, run: str, home_name: str = "John Doe"):
+    """The package hook runs ``./scripts/<run>``; the verdict on an entry's command."""
+    from apm_cli.integration.hook_ownership import leaf_entry_verdict
+
+    home = tmp_path / home_name
+    home.mkdir()
+    for key, value in {"HOME": home, "USERPROFILE": home, "APM_HOME": home / ".apm"}.items():
+        monkeypatch.setenv(key, str(value))
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / run.split(" ")[0]).write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    hook = {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": f"./scripts/{run}"}],
+    }
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    verdict = leaf_entry_verdict(
+        _profile("claude"), home / ".claude" / "settings.json", {"org/pkg", _LEAF}
+    )
+
+    def of(command: str):
+        entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": command}]}
+        return verdict(entry, "PreToolUse")
+
+    return home, of
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("written", "verdict_is"),
+    [
+        (f"$HOME/.claude/hooks/pkg/scripts/x.sh {_OWN_LITERAL}", "PROVEN"),
+        ("$HOME/.claude/hooks/pkg/scripts/x.sh '$HOME/.claude/hooks/pkg/notes'", "KEEP_AND_NAME"),
+        (f'"$HOME"/.claude/hooks/pkg/scripts/x.sh {_OWN_LITERAL}', "PROVEN"),
+    ],
+    ids=["earlier-apm-entry", "quote-dropping-edit", "current-entry"],
+)
+def test_an_author_literal_under_apm_s_own_path_keeps_its_bytes_in_the_earlier_form(
+    tmp_path, monkeypatch, written: str, verdict_is: str
+) -> None:
+    """The package's own ``'"$HOME"/.claude/hooks/pkg/notes'`` argument was never respelled
+    by APM, so an entry the user edited to drop those quotes is kept and named, not proven."""
+    from apm_cli.integration.hook_ownership import Leaf
+
+    _home, verdict = _leaf_verdict(tmp_path, monkeypatch, f"x.sh {_OWN_LITERAL}")
+
+    assert verdict(written) is Leaf[verdict_is]
+
+
+_PLAIN_LITERAL = "'$HOME/.claude/hooks/pkg/notes'"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize(
+    ("written", "verdict_is"),
+    [
+        (f".claude/hooks/pkg/scripts/x.sh {_PLAIN_LITERAL}", "PROVEN"),
+        (".claude/hooks/pkg/scripts/x.sh '.claude/hooks/pkg/notes'", "KEEP_AND_NAME"),
+        (f"{{home}}/.claude/hooks/pkg/scripts/x.sh {_PLAIN_LITERAL}", "PROVEN"),
+        ("{home}/.claude/hooks/pkg/scripts/x.sh '{home}/.claude/hooks/pkg/notes'", "KEEP_AND_NAME"),
+        (f"$HOME/.claude/hooks/pkg/scripts/x.sh {_PLAIN_LITERAL}", "PROVEN"),
+    ],
+    ids=["relative-entry", "relative-edit", "absolute-entry", "absolute-edit", "earlier-entry"],
+)
+def test_an_author_literal_under_apm_s_own_path_keeps_its_bytes_in_the_home_forms(
+    tmp_path, monkeypatch, written: str, verdict_is: str
+) -> None:
+    """Older APMs wrote APM's own path relative or after the absolute home, never the
+    package's ``'$HOME/.claude/hooks/pkg/notes'`` argument: respelling it is a user edit."""
+    from apm_cli.integration.hook_ownership import Leaf
+
+    home, verdict = _leaf_verdict(tmp_path, monkeypatch, f"x.sh {_PLAIN_LITERAL}")
+
+    assert verdict(written.replace("{home}", str(home))) is Leaf[verdict_is]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
+@pytest.mark.parametrize("script", ["start#1.sh", "start$1.sh"])
+@pytest.mark.parametrize(
+    ("written", "verdict_is"),
+    [
+        ("$HOME/.claude/hooks/pkg/scripts/{script}", "PROVEN"),
+        ("$HOME/.claude/hooks/pkg/scripts/{escaped}", "PROVEN"),
+        ("$HOME/.claude/hooks/pkg/scripts/{script}.bak", "KEEP_AND_NAME"),
+    ],
+    ids=["earlier-entry", "current-entry", "user-edit"],
+)
+def test_a_script_name_only_the_new_spelling_escapes_is_proven_under_a_plain_home(
+    tmp_path, monkeypatch, script: str, written: str, verdict_is: str
+) -> None:
+    """Under a plain home and root only the script name differs between the two spellings,
+    so the earlier entry is still APM's: an install replaces it instead of adding a second."""
+    from apm_cli.integration.hook_ownership import Leaf
+    from apm_cli.integration.targets import posix_shell_word
+
+    _home, verdict = _leaf_verdict(tmp_path, monkeypatch, script, home_name="jdoe")
+    command = written.format(script=script, escaped=posix_shell_word(script))
+
+    assert posix_shell_word(script) != script
+    assert verdict(command) is Leaf[verdict_is]
+
+
+@pytest.mark.parametrize(
+    ("case", "expect_legacy"),
+    [
+        ("project-unambiguous", True),
+        ("project-colliding", False),
+        ("user-clean-home", True),
+        ("user-home-collision", False),
+        ("root-local-unambiguous", True),
+        ("root-local-colliding", False),
+    ],
+)
+def test_install_and_audit_agree_on_resolved_hook_source_markers(
+    homes, case: str, expect_legacy: bool
+) -> None:
+    """Install (HookIntegrator._get_hook_source_markers) and audit (HookRecordReplay
+    via resolve_hook_source_markers) must resolve identical marker sets (#7884)."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_source_markers import resolve_hook_source_markers
+
+    if case == "project-unambiguous":
+        project = homes.tmp / "project"
+        _write_lock(project, "org/pkg")
+        package = _package(project)
+        lock = LockFile.read(project / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            project,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=False,
+        )
+    elif case == "project-colliding":
+        project = homes.tmp / "project"
+        _write_lock(project, "org/pkg", "other/pkg")
+        package = _package(project)
+        lock = LockFile.read(project / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            project,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=False,
+        )
+    elif case == "user-clean-home":
+        _write_lock(homes.apm_home, "org/pkg")
+        package = _package(homes.apm_home)
+        lock = LockFile.read(homes.apm_home / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, homes.home, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            homes.home,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=True,
+        )
+    elif case == "user-home-collision":
+        _write_lock(homes.apm_home, "org/pkg")
+        _write_lock(homes.home, "other/pkg")
+        package = _package(homes.apm_home)
+        lock = LockFile.read(homes.apm_home / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, homes.home, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            homes.home,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=True,
+        )
+    elif case == "root-local-unambiguous":
+        project = homes.tmp / "myproj"
+        project.mkdir()
+        package = SimpleNamespace(install_path=project)
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, "myproj")
+        audit_markers = resolve_hook_source_markers(
+            "_local/myproj",
+            "myproj",
+            project,
+            root_local=True,
+        )
+    else:
+        project = homes.tmp / "pkg"
+        project.mkdir()
+        _write_lock(project, "org/pkg")
+        dep_dir = project / "apm_modules" / "org" / "pkg"
+        dep_dir.mkdir(parents=True)
+        (dep_dir / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+        package = SimpleNamespace(install_path=project)
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            f"_local/{_LEAF}",
+            _LEAF,
+            project,
+            root_local=True,
+        )
+
+    assert install_markers == audit_markers
+    assert bool(install_markers[1]) is expect_legacy
+
+
+def test_hook_record_replay_excludes_root_local_virtual_self_entry(homes) -> None:
+    """A lockfile with local_deployed_files includes a virtual self-entry
+    (local_path='.') in get_all_dependencies(); HookRecordReplay and
+    lockfile_dependency_identities must exclude it without PathTraversalError."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.drift_replay_support import HookRecordReplay
+    from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
+    from apm_cli.integration.hook_ownership import lockfile_dependency_identities
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    project = homes.tmp / "project"
+    project.mkdir()
+    (project / "apm.lock.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "lockfile_version": "1",
+                "dependencies": [{"repo_url": "org/pkg"}],
+                "local_deployed_files": [".claude/settings.json"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    lock = LockFile.read(project / "apm.lock.yaml")
+    assert lock is not None
+    assert any(dep.local_path == "." for dep in lock.get_all_dependencies())
+
+    identities, readable = lockfile_dependency_identities(project)
+    assert readable is True
+    assert identities == [("org/pkg", "org/pkg")]
+
+    target = KNOWN_TARGETS["claude"]
+    scratch = homes.tmp / "scratch"
+    for root in (project, scratch):
+        claude = root / ".claude"
+        claude.mkdir(parents=True, exist_ok=True)
+        (claude / "settings.json").write_text(
+            json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}),
+            encoding="utf-8",
+        )
+        (claude / "apm-hooks.json").write_text(
+            json.dumps(
+                {
+                    "PreToolUse": [
+                        {"_apm_source": "org/pkg", "matcher": "Bash", "hooks": []},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    replay = HookRecordReplay(
+        scratch_root=scratch,
+        project_root=project,
+        specs=merge_hook_config_projection_specs([target]),
+        targets=(target,),
+        tracked=[".claude/settings.json"],
+        lockfile=lock,
+    )
+    expected = json.loads(replay.expected(".claude/settings.json").decode("utf-8"))
+    assert "PreToolUse" in expected
+
+
+def test_prebuilt_leaf_identities_index_matches_single_call_and_scans_once(homes) -> None:
+    """lockfile_leaf_identities builds the leaf index once and matches the single-call path."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.hook_source_markers import (
+        lockfile_leaf_identities,
+        resolve_hook_source_markers,
+    )
+
+    project = homes.tmp / "project"
+    _write_lock(project, "org/alpha", "org/beta", "other/beta")
+    lock = LockFile.read(project / "apm.lock.yaml")
+    assert lock is not None
+
+    calls = 0
+    original_get_deps = lock.get_package_dependencies
+
+    def counting_get_deps():
+        nonlocal calls
+        calls += 1
+        return original_get_deps()
+
+    lock.get_package_dependencies = counting_get_deps  # type: ignore[method-assign]
+    index = lockfile_leaf_identities(lock)
+    assert calls == 1
+
+    repos = ("org/alpha", "org/beta", "other/beta")
+    indexed_results = {}
+    for repo in repos:
+        ref = DependencyReference.parse(repo)
+        marker = dependency_hook_source_marker(ref)
+        leaf = ref.get_install_path(Path("m")).name
+        indexed_results[repo] = resolve_hook_source_markers(
+            marker,
+            leaf,
+            project,
+            dependency_ref=ref,
+            lockfile=lock,
+            leaf_identities=index,
+            user_scope=False,
+        )
+    assert calls == 1  # prebuilt index never re-scans the lockfile per owner
+
+    for repo in repos:
+        ref = DependencyReference.parse(repo)
+        marker = dependency_hook_source_marker(ref)
+        leaf = ref.get_install_path(Path("m")).name
+        direct = resolve_hook_source_markers(
+            marker,
+            leaf,
+            project,
+            dependency_ref=ref,
+            lockfile=lock,
+            user_scope=False,
+        )
+        assert indexed_results[repo] == direct
+    assert calls == 4  # 1 for index + 3 for the direct single-call checks

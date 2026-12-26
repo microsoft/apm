@@ -320,7 +320,7 @@ def test_lazy_packages_keep_every_re_export_of_main():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert sum(len(names) for names in packages.values()) == 119
+    assert sum(len(names) for names in packages.values()) == 131
     assert result.stdout.strip() == "BAD", result.stdout
 
 

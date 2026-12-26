@@ -23,10 +23,12 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
-from ...bundle.local_bundle import detect_local_bundle, looks_like_local_bundle
-from ...models.apm_package import DependencyReference
+from ...bundle.local_bundle import detect_local_bundle
+from ...install.local_bundle_selection import is_bare_name as _is_bare_name
+from ...install.local_bundle_selection import is_bundle_path as _is_bundle_path
+from ...install.local_bundle_selection import name_selects, name_step, selects_once_moved
 from ...models.dependency.selection import DependencySelectionStatus, select_manifest_dependency
 
 
@@ -52,18 +54,6 @@ def _bundle_identity(path: Path) -> tuple[str, str] | None:
     finally:
         if info.temp_dir is not None:
             shutil.rmtree(info.temp_dir, ignore_errors=True)
-
-
-def _is_bundle_path(package: str) -> bool:
-    """Any existing bundle-shaped path, with or without ``./``, as install probes it."""
-    path = Path(package)
-    return path.exists() and looks_like_local_bundle(path)
-
-
-def _is_bare_name(package: str) -> bool:
-    return not DependencyReference.is_local_path(package) and not any(
-        sep in package for sep in ("/", "@", ":")
-    )
 
 
 def _deployed(bundle_scope: _BundleScope) -> dict[str, Any]:
@@ -95,11 +85,47 @@ def _installed_slugs(bundle_scope: _BundleScope) -> set[str]:
     return set(_owned(bundle_scope)) | set(recorded_bundle_slugs(bundle_scope.lock_dir))
 
 
-def _identities(bundle_scope: _BundleScope) -> dict[str, set[str | None]]:
+def _identities(bundle_scope: _BundleScope, *, by_path: bool = False) -> dict[str, set[str | None]]:
     from ...install.local_bundle_hook_trust import bundle_hook_identities, local_bundle_paths
 
     return bundle_hook_identities(
-        bundle_scope.root, bundle_scope.targets, local_bundle_paths(bundle_scope.lock_dir)
+        bundle_scope.root,
+        bundle_scope.targets,
+        local_bundle_paths(bundle_scope.lock_dir),
+        by_path=by_path,
+    )
+
+
+def _mcp_owner_tokens(slugs: list[str], bundle_scope: _BundleScope) -> set[str]:
+    """Return the owners the lockfile records the MCP servers of the bundles *slugs* under.
+
+    That owner is the bundle's package id, which ``--as`` hides; its approval key names the
+    id before ``#``. The hook records hold the key while the hooks are deployed, the pending
+    record until a failed update is finished (#4987). A bundle installed without a key is
+    looked up by its installed name (#7495).
+    """
+    from ...install.local_bundle_pending import recorded_bundles
+    from ...integration.mcp_config_view import bundle_mcp_owner_token
+
+    keys = _identities(bundle_scope)
+    for bundle in recorded_bundles(bundle_scope.lock_dir):
+        keys.setdefault(bundle.slug, set()).add(bundle.approval_key)
+    owners: set[str] = set()
+    for slug in slugs:
+        owners |= {key.split("#", 1)[0] for key in keys.get(slug, ()) if key} or {slug}
+    return {bundle_mcp_owner_token(owner) for owner in owners}
+
+
+def _recorded_mcp_servers(owner_tokens: set[str], lock_dir: Path) -> list[str]:
+    from ...deps.lockfile import LockFile, get_lockfile_path
+
+    lockfile = LockFile.read(get_lockfile_path(lock_dir))
+    if lockfile is None:
+        return []
+    return sorted(
+        name
+        for name, owner in lockfile.mcp_config_provenance.items()
+        if isinstance(owner, str) and owner in owner_tokens
     )
 
 
@@ -118,24 +144,12 @@ def _path_slug(package: str, bundle_scope: _BundleScope, *, scope: Any, logger: 
     if identity is None:
         logger.error(f"'{Path(package).name}' could not be read as a local bundle.")
         sys.exit(1)
-    from ...install.local_bundle_pending import retiring_bundle_keys
-
     package_id, key = identity
     identities = _identities(bundle_scope)
-    # A retry after a failed record update: the hooks are gone, the note keeps the key (#5003).
-    retiring = retiring_bundle_keys(bundle_scope.lock_dir, "hooks")
-    matches = sorted(
-        {slug for slug, keys in identities.items() if key in keys}
-        | {slug for slug, recorded in retiring.items() if recorded == key}
-    )
-    # Any hooks installed while the executables gate admitted everything recorded
-    # no content identity, so such a copy could be this bundle under an alias.
-    keyless = sorted(
-        slug
-        for slug, keys in identities.items()
-        if (None in keys or not keys) and slug not in matches
-    )
+    matches, keyless = _candidates(package, package_id, key, identities, bundle_scope)
     name = Path(package).name
+    if not matches:
+        _refuse_replaced_slot(package, package_id, key, identities, bundle_scope, scope, logger)
     if not matches and keyless and keyless != [package_id]:
         logger.error(
             f"'{name}' cannot be matched to an installed local bundle: "
@@ -152,6 +166,157 @@ def _path_slug(package: str, bundle_scope: _BundleScope, *, scope: Any, logger: 
         )
         sys.exit(1)
     return matches[0] if matches else package_id
+
+
+def _candidates(
+    package: str,
+    package_id: str,
+    key: str,
+    identities: dict[str, set[str | None]],
+    bundle_scope: _BundleScope,
+) -> tuple[list[str], list[str]]:
+    """``(matches, keyless)`` for the bundle at *package* with content *key*.
+
+    *matches* are the slots holding *key*; with none, the slots recorded as
+    installed from *package* (repacked in place under any name, #7261).
+    *keyless* are the other slots that recorded no content identity, less, on a
+    source match, those recorded from another source.
+    """
+    from ...install.local_bundle_handler import bundle_source
+    from ...install.local_bundle_pending import recorded_sources, retiring_bundle_keys
+
+    # A retry after a failed record update: the hooks are gone, the note keeps the key (#5003).
+    retiring = retiring_bundle_keys(bundle_scope.lock_dir, "hooks")
+    matches = sorted(
+        {slug for slug, keys in identities.items() if key in keys}
+        | {slug for slug, recorded in retiring.items() if recorded == key}
+    )
+    elsewhere: set[str] = set()
+    sources = recorded_sources(bundle_scope.lock_dir, bundle_scope.root)
+    resolved = bundle_source(package)
+    from_here = sorted(slug for slug, source in sources.items() if source == resolved)
+    if not matches:
+        matches = from_here
+        elsewhere = set(sources) - set(matches) if matches else set()
+    elif from_here and not set(from_here) & set(matches):
+        # The content names one slot, the recorded source another: both are candidates,
+        # so the path is refused rather than taken for either.
+        matches = sorted({*matches, *from_here})
+
+    # Any hooks installed while the executables gate admitted everything recorded
+    # no content identity, so such a copy could be this bundle under an alias.
+    def keyless_copies(owners):
+        return sorted(
+            slug
+            for slug, keys in owners.items()
+            if (None in keys or not keys) and slug not in matches and slug not in elsewhere
+        )
+
+    keyless = keyless_copies(identities)
+    if keyless and any(t.name == "kiro" for t in bundle_scope.targets):
+        from ...install.local_bundle_hook_trust import bundle_hooks_in_use
+
+        recorded = keyless_copies(_identities(bundle_scope, by_path=True))
+        slug = matches[0] if matches else package_id
+        # Dropping a filename must never turn a refusal into a removal.
+        if (
+            len(matches) > 1
+            or any(other != slug for other in recorded)
+            or bundle_hooks_in_use(
+                bundle_scope.root, bundle_scope.targets, slug, lock_dir=bundle_scope.lock_dir
+            )
+        ):
+            keyless = recorded
+    return matches, keyless
+
+
+def _refuse_replaced_slot(
+    package: str,
+    slug: str,
+    key: str,
+    identities: dict[str, set[str | None]],
+    bundle_scope: _BundleScope,
+    scope: Any,
+    logger: Any,
+) -> None:
+    """Exit 1, changing nothing, when bundle path *package* no longer holds slot *slug*.
+
+    Another bundle installed under the same name replaced it (#7243): naming the
+    slot would act on that bundle's hooks (#7261). The slot's record names its
+    source, resolved and as typed at install (1.0.1 recorded only the resolved
+    path, shown as is); a 1.0.0 record has none, so its content
+    key decides, and with no key either the path is refused rather than guessed.
+    A slot with no hooks deployed or parked keeps the default refusal. The step it
+    prints is a name step, only where uninstall's own bare-name rule selects that
+    slot in *bundle_scope* (the selector's scope); never a path (#7277).
+    """
+    from ...core.remediation import (
+        LOCAL_BUNDLE_UNINSTALL_SLOT,
+        LOCAL_BUNDLE_UNINSTALL_SLOT_FROM,
+        LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE,
+    )
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_handler import bundle_source
+    from ...install.local_bundle_pending import slot_record
+
+    record = slot_record(bundle_scope.lock_dir, slug, bundle_scope.root)
+    if slug not in _owned(bundle_scope) and not (record and record.exec_types):
+        return
+    user = is_user_scope(scope)
+    source = None
+    if record is not None and record.source is not None:
+        if bundle_source(package) == record.source.resolved:
+            return  # the slot's own source, e.g. repacked in place
+        why = (
+            f"is no longer installed: local bundle '{slug}' now holds the bundle "
+            f"installed from {record.source.typed}"
+        )
+        source = record.source.resolved
+    else:
+        keys = {k for k in identities.get(slug, ()) if k}
+        keys |= {record.approval_key} if record and record.approval_key else set()
+        if key in keys:
+            return
+        why = (
+            f"is no longer installed: local bundle '{slug}' now holds a different bundle"
+            if keys
+            else f"cannot be matched to local bundle '{slug}': its install recorded neither "
+            "its source nor its content"
+        )
+    installed = _installed_slugs(bundle_scope)
+    if name_selects(slug, installed):
+        step = (
+            _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_FROM, user, name=slug, source=source)
+            if source
+            else _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT, user, name=slug)
+        ).sentence()
+    elif selects_once_moved(slug, installed):
+        # ./<slug> is taken as a path first; once it moves, the name selects the slot.
+        step = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, user, name=slug).sentence()
+    else:
+        step = f"Local bundle '{slug}' cannot be selected by name here, so no step is printed."
+    logger.error(f"'{package}' {why}; no changes were made. {step}")
+    sys.exit(1)
+
+
+def _refuse_two_readings(name: str, slug: str, scope: Any, logger: Any) -> None:
+    """*name* is both a bundle-shaped ./<name> (installed as *slug*) and the installed
+    name of another bundle: refuse before any change rather than pick one (#7277)."""
+    from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE
+    from ...core.scope import is_user_scope
+
+    step = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, is_user_scope(scope), name=name)
+    logger.error(
+        f"'{name}' names both the bundle at ./{name}, installed as '{slug}', and the local "
+        f"bundle installed as '{name}'; no changes were made. {step.sentence()}"
+    )
+    sys.exit(1)
+
+
+def _slot_remedy(entry: Any, user_scope: bool, **values: str):
+    """*entry* bound to *values*, run as the name step for slot ``name`` in its scope."""
+    bound = entry.for_scope(user_scope=user_scope).bind(**values)
+    return bound.with_command(name_step([values["name"]], user_scope=user_scope))
 
 
 def _resolve_scope(scope: Any, manifest_path: Path, logger: Any) -> _BundleScope | str:
@@ -174,6 +339,137 @@ def _resolve_scope(scope: Any, manifest_path: Path, logger: Any) -> _BundleScope
     # Hooks installed with --target may sit outside the manifest's targets.
     cleanup = bundle_hook_cleanup_targets(targets, user_scope=is_user_scope(scope))
     return _BundleScope(root, cleanup, get_apm_dir(scope), apm_package)
+
+
+_TRACKED_BY_HOOKS = (
+    "Bundles installed from a path are tracked only by their hooks; their other files are "
+    "listed under local_deployed_files in apm.lock.yaml and stay until removed by hand."
+)
+
+
+def local_bundle_truth(package: str) -> str | None:
+    """The line for *package*, a bare name or ``_local/`` key no dependency answers to,
+    while local bundles are deployed in the project; None when none are (#7534).
+
+    It never says "not installed": a bundle from a path is tracked only by its hooks,
+    so ``apm uninstall <name>`` is the step only for a bundle with hooks of that name.
+    """
+    from ...core.remediation import bound_user_scope
+    from ...core.scope import InstallScope, get_apm_dir, get_manifest_path
+    from ...install.local_bundle_hook_trust import local_bundle_paths
+    from ...install.local_bundle_pending import retiring_bundle_slugs
+
+    # Project scope only; user scope keeps its lines (#7830).
+    scope = InstallScope.PROJECT
+    if bound_user_scope():
+        return None
+    lock_dir = get_apm_dir(scope)
+    deployed = bool(local_bundle_paths(lock_dir))
+    # The hooks ``apm uninstall <name>`` removes, as uninstall_local_bundles finds them.
+    hooked = retiring_bundle_slugs(lock_dir, "hooks")
+    bundle_scope = _resolve_scope(scope, get_manifest_path(scope), None)
+    if isinstance(bundle_scope, str):  # hook targets unresolved: hooks cannot be ruled out
+        if not (deployed or hooked):
+            return None
+        return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS}"
+    hooked |= set(_owned(bundle_scope))
+    if not (deployed or hooked):
+        return None
+    # A bare name is the bundle name; ``_local/<name>-<version>`` is a name, then a
+    # version starting with a digit.
+    rest = package.removeprefix("_local/")
+    names = [
+        n
+        for n in hooked
+        if rest == n
+        or (
+            package.startswith("_local/")
+            and rest.startswith(f"{n}-")
+            and rest[len(n) + 1 :][:1].isdigit()
+        )
+    ]
+    if not names:
+        return (
+            f"{package} is not an APM dependency, and no local bundle with hooks has that "
+            f"name. {_TRACKED_BY_HOOKS}"
+        )
+    # The by-name remedy (local-bundle-uninstall-by-name), naming this bundle only where
+    # uninstall's one bare-name rule selects it (#7944); a bundle-shaped ./<name> is taken
+    # as a path first, so it is moved aside first. name_step renders either step.
+    from ...core.remediation import LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE
+
+    name = max(names, key=len)
+    installed = _installed_slugs(bundle_scope)
+    if name_selects(name, installed):
+        step = _by_name_remedy(scope).with_command(name_step([name], user_scope=False))
+    elif selects_once_moved(name, installed):
+        step = _slot_remedy(LOCAL_BUNDLE_UNINSTALL_SLOT_MOVE, False, name=name)
+    else:
+        return (
+            f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} Local bundle "
+            f"'{name}' cannot be selected by name here, so no step is printed."
+        )
+    return f"{package} is not an APM dependency. {_TRACKED_BY_HOOKS} {step.sentence()}"
+
+
+def absent_package_line(package: str) -> str:
+    """The line for *package* nothing in the bound scope answers to: not installed, or,
+    while local bundles are deployed there, :func:`local_bundle_truth` (#7534)."""
+    from ...core.remediation import bound_user_scope
+
+    where = "in the user scope" if bound_user_scope() else "in this project"
+    return local_bundle_truth(package) or f"{package} is not installed {where}."
+
+
+def _local_keys_only(packages) -> bool:
+    """Every argument is a ``_local/`` key, not a path on disk (a bundle path such as
+    ``_local/demo`` goes to the bundle selector)."""
+    return bool(packages) and all(
+        str(p).startswith("_local/") and not Path(p).exists() for p in packages
+    )
+
+
+def announce_uninstall(logger, scope, manifest_path: Path, packages):
+    """Print the uninstall progress lines now, or return a callable printing them later.
+
+    A request naming only ``_local/`` keys is announced after
+    :func:`refuse_absent_local_keys` passes it, so a refused absent key prints
+    one line (#7534); every other request is announced at once, as before.
+    """
+    from ...core.scope import InstallScope
+    from .engine_support import _count_noun
+
+    def announce() -> None:
+        if scope is InstallScope.USER:
+            logger.progress(f"Uninstalling from user scope ({manifest_path.parent}/)")
+        logger.start(f"Uninstalling {_count_noun(len(packages), 'package')}...")
+
+    if _local_keys_only(packages):
+        return announce
+    announce()
+    return lambda: None
+
+
+def refuse_absent_local_keys(packages, current_deps: list, lockfile, logger, announce) -> None:
+    """Exit 1 with one line per key when every *package* is a ``_local/`` key nothing knows.
+
+    Judged on the command's own parsed manifest, inside its host and contract
+    scopes, and its lockfile: neither apm.yml (selection or local alias) nor the
+    lockfile (any row) answers to it, so there is nothing to map, retry or repair
+    and no progress line, remedy or retry summary is printed (#7534). Any other
+    request is *announce*d (:func:`announce_uninstall`) and falls through to the
+    normal selection.
+    """
+    from ...models.dependency.selection import local_key_known
+
+    if not _local_keys_only(packages) or any(
+        local_key_known(package, current_deps, lockfile) for package in packages
+    ):
+        announce()
+        return
+    for package in dict.fromkeys(packages):
+        logger.error(absent_package_line(package))
+    raise SystemExit(1)
 
 
 def select_local_bundles(
@@ -219,12 +515,16 @@ def select_local_bundles(
         discovery = replace(
             bundle_scope, targets=[t for t in bundle_scope.targets if t.name not in blocked]
         )
-    installed = _installed_slugs(discovery) if names or blocked else set()
+    bare_paths = any(_is_bare_name(package) for package in bundle_paths)
+    installed = _installed_slugs(discovery) if names or blocked or bare_paths else set()
     # One slug per argument: a repeated path is deduplicated below, never a mixed call.
     path_slugs = [
         _path_slug(package, discovery, scope=scope, logger=logger) for package in bundle_paths
     ]
-    slugs = [name for name in names if name in installed] + path_slugs
+    for package, slug in zip(bundle_paths, path_slugs, strict=True):
+        if slug != package and selects_once_moved(package, installed):
+            _refuse_two_readings(package, slug, scope, logger)
+    slugs = [name for name in names if name_selects(name, installed)] + path_slugs
     if blocked:
         # The target's hook records cannot be read, so its hooks cannot be ruled out:
         # refuse rather than remove the rest and leave those behind (I7).
@@ -301,12 +601,15 @@ def _refuse_corrupt_bundle_hash(lockfile: Any, lock_path: Path, logger: Any) -> 
         sys.exit(1)
 
 
-def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) -> list[str]:
+def _unproven_bundle_hooks(
+    root: Path, targets: Any, slug: str, lock_dir: Path, kept: list | None = None
+) -> list[str]:
     """Refusal lines for *slug*'s hooks APM cannot prove it wrote (R94b).
 
     Merged entries follow the one identity rule; a hook file or script whose
     bytes no longer match its lock hash, that has no lock hash, or that is
     no longer a regular file is refused. A file the user deleted is not named.
+    A moved entry is never refused: its kept line goes to *kept* (#7744).
     """
     from ...deps.lockfile import LockFile, get_lockfile_path
     from ...install.local_bundle_hook_trust import (
@@ -315,17 +618,16 @@ def _unproven_bundle_hooks(root: Path, targets: Any, slug: str, lock_dir: Path) 
         _script_path,
         local_bundle_paths,
     )
-    from ...integration.hook_ownership import (
-        LocalBundleMarkers,
-        _refusal_note,
-        edited_entry_notice,
-    )
+    from ...integration.hook_edited_notice import edited_entry_notice
+    from ...integration.hook_ownership import LocalBundleMarkers, _refusal_note
     from ...utils.content_hash import compute_file_hash
 
     lines = [
         line
         for target in targets or ()
-        for line in edited_entry_notice(root, target, LocalBundleMarkers(slug), slug, refusing=True)
+        for line in edited_entry_notice(
+            root, target, LocalBundleMarkers(slug), slug, refusing=True, kept_lines=kept
+        )
     ]
     lockfile = LockFile.read(get_lockfile_path(lock_dir))
     recorded = dict(lockfile.local_deployed_file_hashes) if lockfile is not None else {}
@@ -451,46 +753,102 @@ def _refuse_unproven_bundle_hooks(
 ) -> None:
     """Refuse, before any write and in a dry run too, a bundle hook APM cannot prove (R94b)."""
     from ...core.remediation import UNINSTALL_HOOK_ENTRY_UNPROVEN
-    from .recorded_targets import scoped_uninstall_remedy, stop_refused_uninstall
+    from .recorded_targets import stop_refused_uninstall
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
+    kept: list[str] = []
     lines = [
-        line for slug in slugs for line in _unproven_bundle_hooks(root, targets, slug, lock_dir)
+        line
+        for slug in slugs
+        for line in _unproven_bundle_hooks(root, targets, slug, lock_dir, kept)
     ]
+    for line in dict.fromkeys(kept):  # named, then cleanup keeps it: exit 0 (#7744)
+        logger.warning(line)
     if lines:
-        stop_refused_uninstall(
-            logger,
-            lines,
-            scoped_uninstall_remedy(
-                UNINSTALL_HOOK_ENTRY_UNPROVEN, " ".join(slugs), user_scope=user_scope
-            ),
+        then = _retry(slugs, bundle_scope, user_scope, restored=True)
+        remedy = (
+            UNINSTALL_HOOK_ENTRY_UNPROVEN.bind(packages=" ".join(slugs))
+            .with_command(name_step(slugs, user_scope=user_scope))
+            .sentence()
+            if all(name_selects(slug, _installed_slugs(bundle_scope)) for slug in slugs)
+            else f"Restore or delete each hook entry or file named above{then}"
         )
+        stop_refused_uninstall(logger, lines, remedy)
 
 
 _PENDING_RECORD = "apm_modules/.local-bundle-pending.json"
+_SOURCES_RECORD = ".apm-local/local-bundle-sources.json"
 
 
-def _finish_records(slugs: list[str], lock_dir: Path, *, scope: Any, logger: Any) -> bool:
+def _rerun_by_name(
+    slugs: list[str], bundle_scope: _BundleScope, user: bool, installed: set[str] | None = None
+) -> str | None:
+    """``then run '<uninstall> <slugs>' again``, selecting exactly *slugs* by name through
+    the one bare-name rule, first moving aside each bundle-shaped ``./<slug>`` a path
+    reading would take; ``None`` when a name cannot select one of them (#7277).
+    *installed* is the slugs the retry will find, when not those installed now."""
+    installed = _installed_slugs(bundle_scope) if installed is None else installed
+    moves = [slug for slug in slugs if not name_selects(slug, installed)]
+    if not all(selects_once_moved(slug, installed) for slug in moves):
+        return None
+    step = f"then run '{name_step(slugs, user_scope=user)}' again"
+    return f"rename or move {', '.join('./' + slug for slug in moves)}, {step}" if moves else step
+
+
+def _retry(
+    slugs: list[str],
+    bundle_scope: _BundleScope,
+    user: bool,
+    *,
+    restored: bool,
+    installed: set[str] | None = None,
+) -> str:
+    """The step after a failed update, ending a sentence: the name step where the one
+    rule selects every slug; else, with their kept sources in place, the same command,
+    which selects them again; else the name step after a move, or none (#7277)."""
+    by_name = _rerun_by_name(slugs, bundle_scope, user, installed)
+    if by_name and by_name.startswith("then "):
+        return f", {by_name}."
+    if restored:
+        return ", then run the same command again."
+    if by_name:
+        return f", {by_name}."
+    return "; no step is printed, as neither the path nor the name selects it here."
+
+
+def _finish_records(
+    slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any
+) -> bool:
     """Drop the hooks entry of each bundle whose hooks are gone; ``True`` when one failed.
 
-    A failed update keeps the retiring note, so the same uninstall finishes it (#4987).
+    A failed update keeps the retiring note, so the same uninstall finishes it (#4987);
+    the step selects that bundle by name (its kept source is already gone).
     """
     from ...core.scope import is_user_scope
     from ...install.local_bundle_pending import drop_bundle_exec_type
 
-    command = "apm uninstall -g" if is_user_scope(scope) else "apm uninstall"
     failed = False
     for slug in slugs:
         try:
-            drop_bundle_exec_type(lock_dir, slug, "hooks")
+            drop_bundle_exec_type(bundle_scope.lock_dir, slug, "hooks")
         except (OSError, ValueError) as exc:
             failed = True
+            then = _retry([slug], bundle_scope, is_user_scope(scope), restored=False)
             logger.error(
                 f"Removed hooks from local bundle '{slug}', but {_PENDING_RECORD} could not "
-                f"be updated ({exc}). Fix access to that file, then run '{command} {slug}' "
-                "again to finish."
+                f"be updated ({exc}). Fix access to that file{then}"
             )
     return failed
+
+
+def _shown_state_path(path: Path, bundle_scope: _BundleScope, user: bool) -> str:
+    """*path* as the user finds it: home-relative at user scope, else project-relative."""
+    base = Path.home() if user else bundle_scope.root
+    try:
+        shown = path.relative_to(base).as_posix()
+    except ValueError:
+        return path.as_posix()
+    return f"~/{shown}" if user else shown
 
 
 def _report_shared_scripts(bundle_scope: _BundleScope, slugs: list, known, logger: Any) -> list:
@@ -580,8 +938,9 @@ def _refuse_files_placed_in_a_package(bundle_scope: Any, slug: str, scope: Any, 
     files = f": {', '.join(placed)}. Delete those files" if placed else ""
     if folders := _left_empty(placed, Path(os.path.realpath(link)), slug):
         files += f", then the folders they leave empty: {', '.join(folders)}"
-    remedy = _by_name_remedy(scope)
-    remedy = remedy.with_command(remedy.command.replace("<installed-name>", slug))
+    from ...core.scope import is_user_scope
+
+    remedy = _by_name_remedy(scope).with_command(name_step([slug], user_scope=is_user_scope(scope)))
     logger.error(
         f"Local bundle '{slug}' placed files inside the package at {package} through "
         f"the link {link}{files}. Replace {link} with a regular directory, then "
@@ -1260,12 +1619,13 @@ def uninstall_local_bundles(
     slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
 ) -> None:
     """Retire each selected bundle's hooks through the hook trust owner; exit 1 on failure."""
-    from ...install.local_bundle_hook_trust import (
-        bundle_hooks_in_use,
-        installed_local_bundles,
-        retire_bundle_hooks,
+    from ...install.local_bundle_hook_trust import bundle_hooks_in_use, retire_bundle_hooks
+    from ...install.local_bundle_pending import (
+        forget_bundle_source,
+        mark_bundles_retiring,
+        restore_bundle_sources,
+        retiring_bundle_slugs,
     )
-    from ...install.local_bundle_pending import mark_bundle_retiring, retiring_bundle_slugs
 
     root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
     deployed = _owned(bundle_scope)
@@ -1312,50 +1672,249 @@ def uninstall_local_bundles(
         for slug in slugs:
             logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
         return
+    # Read first: the hook records that name a bundle's package id leave with its hooks.
+    mcp_owners = _mcp_owner_tokens(slugs, bundle_scope)
+    # A keyless bundle's kept source goes before its hooks: a failed update removes
+    # nothing, and the retry is the same command. A later failure keeps it again (#7277).
+    user = is_user_scope(scope)
+    # What a retry selects by name if the staged lockfile never lands: as it is now.
+    installed = _installed_slugs(bundle_scope)
+    forgotten: dict[str, dict] = {}
     try:
         for slug in slugs:
-            mark_bundle_retiring(lock_dir, slug, "hooks")
+            if (entry := forget_bundle_source(root, lock_dir, slug)) is not None:
+                forgotten[slug] = entry
     except (OSError, ValueError) as exc:
+        restored = restore_bundle_sources(root, lock_dir, forgotten)
+        shown = _shown_state_path(root / _SOURCES_RECORD, bundle_scope, user)
+        logger.error(
+            f"Local bundle hooks were not removed: {shown} could not be updated ({exc}). "
+            f"Fix that{_retry(slugs, bundle_scope, user, restored=restored)}"
+        )
+        sys.exit(1)
+    try:
+        mark_bundles_retiring(lock_dir, slugs, "hooks")
+    except (OSError, ValueError) as exc:
+        restored = restore_bundle_sources(root, lock_dir, forgotten)
         logger.error(
             f"Local bundle hooks were not removed: {_PENDING_RECORD} could not be updated "
-            f"({exc}); no hooks were removed. Fix access to that file, then retry."
+            f"({exc}); no hooks were removed. Fix access to that file"
+            f"{_retry(slugs, bundle_scope, user, restored=restored)}"
         )
         sys.exit(1)
     unconfirmed: dict[str, tuple[str, ...]] = {}
-    for slug in slugs:
-        if slug not in deployed:
-            continue
-        retired = retire_bundle_hooks(
-            root, targets, slug, lock_dir=lock_dir, reason=None, logger=logger
-        )
-        if retired.failed_paths:
-            unconfirmed[slug] = retired.failed_paths
-    if released and not unconfirmed:
-        # The kept scripts no bundle runs become the user's (#7387): no lock row claims them.
-        from ...install.local_bundle_hook_trust import _drop_lock_rows
+    gone: list[str] = []
+    try:
+        for slug in slugs:
+            if slug not in deployed:
+                continue
+            retired = retire_bundle_hooks(
+                root, targets, slug, lock_dir=lock_dir, reason=None, logger=logger
+            )
+            if retired.failed_paths:
+                unconfirmed[slug] = retired.failed_paths
+            elif not retired.held:  # a held bundle keeps its hooks, record and source
+                gone.append(slug)
+        if released and not unconfirmed:
+            # The kept scripts no bundle runs become the user's (#7387): no lock row claims them.
+            from ...install.local_bundle_hook_trust import _drop_lock_rows
 
-        _drop_lock_rows(lock_dir, released)
+            _drop_lock_rows(lock_dir, released)
+    except (OSError, ValueError) as exc:
+        _stop_after_failed_retirement(
+            exc,
+            slugs,
+            gone,
+            forgotten,
+            bundle_scope,
+            installed=installed,
+            scope=scope,
+            logger=logger,
+        )
     left = _owned(bundle_scope)
     for slug, paths in unconfirmed.items():
         left[slug] = tuple(sorted({*left.get(slug, ()), *paths}))
-    # Pending state goes only for a bundle whose hooks are confirmed gone.
-    record_failed = _finish_records(
-        [slug for slug in slugs if slug not in left], lock_dir, scope=scope, logger=logger
+    failed = [slug for slug in slugs if slug in left]
+    # Pending state goes only for a bundle whose hooks are confirmed gone, and only once
+    # the staged lockfile lands; a failed commit keeps the sources it forgot (#7277).
+    _complete_once_committed(
+        slugs,
+        failed,
+        forgotten,
+        bundle_scope,
+        installed=installed,
+        mcp_owners=mcp_owners,
+        scope=scope,
+        logger=logger,
+        hooks_only="'apm uninstall' removes a local bundle's hooks only.",
     )
     # Every failure is reported, each with its own recovery step, before exiting.
-    failed = [slug for slug in slugs if slug in left]
     for slug in failed:
         _report_kept_hooks(logger, slug, ", ".join(left[slug]) or "merged hook configuration")
-    if failed or record_failed:
+    _restore_or_report(failed, forgotten, bundle_scope, user, logger, "their files are repaired")
+    if failed:
         sys.exit(1)
+
+
+def _stop_after_failed_retirement(
+    exc: Exception,
+    slugs: list[str],
+    gone: list[str],
+    forgotten: dict[str, dict],
+    bundle_scope: _BundleScope,
+    *,
+    installed: set[str],
+    scope: Any,
+    logger: Any,
+) -> NoReturn:
+    """Exit 1 after a retirement step raised before the lockfile write staged (#7277).
+
+    The bundles in *gone* are removed, their lockfile rows staged, so their records
+    finish once that lockfile is on disk; a failed commit keeps their sources and
+    notes. Every other forgotten source is kept again. The step is printed once the
+    lockfile write settles: on disk, it selects only the bundles left, as the removed
+    ones' paths now refuse; not written, it selects them all again.
+    """
+    from ...core.scope import is_user_scope
+    from ...deps.lockfile_write_authority import after_lockfile_commit, unless_lockfile_commits
+
+    user = is_user_scope(scope)
+    left = [slug for slug in slugs if slug not in gone]
+    cause = f"Local bundle hooks were not all removed ({exc})."
+    if left and not _restore_or_report(
+        left, forgotten, bundle_scope, user, logger, "it is fixed", installed, cause=cause
+    ):
+        cause = ""  # reported, with the file that keeps the retry from selecting them
+
+    def uncommitted() -> None:
+        restored = _restore_or_report(
+            gone, forgotten, bundle_scope, user, logger, "apm.lock.yaml can be written", installed
+        )
+        if cause and left and restored:
+            then = _retry(slugs, bundle_scope, user, restored=restored, installed=installed)
+            logger.error(f"{cause} Fix that{then}")
+
+    def committed() -> None:
+        _finish_records(gone, bundle_scope, scope=scope, logger=logger)
+        if cause and left:
+            logger.error(
+                f"{cause} Fix that{_retry_left(left, gone, bundle_scope, user, installed)}"
+            )
+
+    if cause and not left:
+        logger.error(cause)
+    unless_lockfile_commits(uncommitted)
+    after_lockfile_commit(committed)
+    sys.exit(1)
+
+
+def _retry_left(
+    left: list[str], gone: list[str], bundle_scope: _BundleScope, user: bool, installed: set[str]
+) -> str:
+    """The step for *left* once *gone* left the lockfile: the same command would now
+    refuse *gone*'s path, so it is never printed; the name step, else each path (#7277)."""
+    if not gone:
+        return _retry(left, bundle_scope, user, restored=True, installed=installed)
+    if by_name := _rerun_by_name(left, bundle_scope, user, installed - set(gone)):
+        return f", {by_name}."
+    shown = ", ".join(f"'{slug}'" for slug in left)
+    return f", then run it again with only the path {shown} was installed from."
+
+
+def _complete_once_committed(
+    slugs: list[str],
+    failed: list[str],
+    forgotten: dict[str, dict],
+    bundle_scope: _BundleScope,
+    *,
+    installed: set[str],
+    mcp_owners: Any,
+    scope: Any,
+    logger: Any,
+    hooks_only: str,
+) -> None:
+    """Finish the uninstall of *slugs* once the lockfile the command staged is on disk.
+
+    A failed commit keeps the kept sources of the bundles whose hooks went, and their
+    retiring note, and claims no removal: the same command by path finishes (#7277).
+    With nothing staged it finishes now. *failed* bundles are reported by the caller.
+    """
+    from ...core.scope import is_user_scope
+    from ...deps.lockfile_write_authority import after_lockfile_commit, unless_lockfile_commits
+
+    done = [slug for slug in slugs if slug not in failed]
+    user = is_user_scope(scope)
+    unless_lockfile_commits(
+        lambda: _restore_or_report(
+            done, forgotten, bundle_scope, user, logger, "apm.lock.yaml can be written", installed
+        )
+    )
+
+    def finish() -> None:
+        if _finish_records(done, bundle_scope, scope=scope, logger=logger) and not failed:
+            sys.exit(1)
+        if not failed:
+            _report_removed(slugs, bundle_scope, mcp_owners, scope, logger, hooks_only)
+
+    after_lockfile_commit(finish)
+
+
+def _restore_or_report(
+    slugs: list[str],
+    forgotten: dict[str, dict],
+    bundle_scope: _BundleScope,
+    user: bool,
+    logger: Any,
+    once: str,
+    installed: set[str] | None = None,
+    *,
+    cause: str = "",
+) -> bool:
+    """Keep again the forgotten sources of *slugs*; when that fails too, name the file
+    and the step that still selects them, *once* the first failure (*cause*, said
+    first) is fixed, and return False (#7277). *installed* is what the retry finds
+    when the staged lockfile never lands."""
+    from ...install.local_bundle_pending import restore_bundle_sources
+
+    root = bundle_scope.root
+    kept = {slug: forgotten[slug] for slug in slugs if slug in forgotten}
+    if restore_bundle_sources(root, bundle_scope.lock_dir, kept):
+        return True
+    logger.error(
+        f"{cause + ' ' if cause else ''}"
+        f"{_shown_state_path(root / _SOURCES_RECORD, bundle_scope, user)} could not be "
+        "updated either, so the same path no longer selects those bundles; once "
+        f"{once}{_retry(slugs, bundle_scope, user, restored=False, installed=installed)}"
+    )
+    return False
+
+
+def _report_removed(
+    slugs: list[str],
+    bundle_scope: _BundleScope,
+    mcp_owners: Any,
+    scope: Any,
+    logger: Any,
+    hooks_only: str,
+) -> None:
+    """Print each removed bundle and what stays installed out of uninstall's reach;
+    *hooks_only* is uninstall_local_bundles' line on what uninstall removes."""
+    from ...install.local_bundle_hook_trust import installed_local_bundles
+
     for slug in slugs:
         logger.success(f"Removed hooks from local bundle '{slug}'", symbol="check")
+    stays = []
+    if servers := _recorded_mcp_servers(mcp_owners, bundle_scope.lock_dir):
+        whose = "This bundle's" if len(slugs) == 1 else "These bundles'"
+        stays.append(f"{whose} MCP server(s) stay installed: {', '.join(servers)}.")
     _names, kept = installed_local_bundles(scope, bundle_scope.apm_package)
     if kept:
+        # Every local bundle's files share one lockfile owner (#7464): never count per bundle.
+        stays.append(f"{kept} file(s) from local bundles stay installed (not tracked per bundle).")
+    if stays:
         # Out of uninstall's reach by design (#3700, R132a): context, not a kept item.
         logger.info(
-            f"{kept} other file(s) from local bundles stay installed: 'apm uninstall' "
-            "removes a local bundle's hooks only. See "
+            f"{' '.join(stays)} {hooks_only} See "
             "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles"
         )
 

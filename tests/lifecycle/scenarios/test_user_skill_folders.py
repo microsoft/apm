@@ -5,9 +5,13 @@ PROMISE: P-INV-I5 -- `apm install -g` writes OpenCode skills to the shared
 ~/.config/opencode/skills copy; a copy an earlier version wrote there is removed
 only when byte-identical, an edited one is kept and named; when one selected
 harness reads a skill from two written folders, one informational line names
-the harness and the folders (source: issue #5831 record 7679499537).
+the harness and the folders (source: issue #5831 record 7679499537); copilot brings
+VS Code's Local sessions, which read ~/.claude/skills and ~/.agents/skills, so
+claude+copilot names "VS Code (Local sessions)" once (source: issue #7225 record
+8039930139).
 CELL: OP=install SRC=local PRIM=skill SCOPE=user GATE=policy-allow
-TGT={claude+copilot+cursor+opencode, copilot+cursor}.
+TGT={claude+copilot+cursor+opencode, claude+copilot, claude+cursor, copilot+cursor,
+claude, copilot}.
 """
 
 from __future__ import annotations
@@ -82,7 +86,9 @@ def test_a_user_install_writes_skills_once_to_folders_each_harness_reads(
     assert "copilot" not in lines[0] and "claude (" not in lines[0], lines
 
 
-@pytest.mark.parametrize("targets", [("copilot", "cursor"), ("opencode",)], ids="+".join)
+@pytest.mark.parametrize(
+    "targets", [("copilot", "cursor"), ("opencode",), ("claude",), ("copilot",)], ids="+".join
+)
 def test_no_overlap_line_prints_when_each_harness_reads_one_written_folder(
     lifecycle_world: World, targets: tuple[str, ...]
 ) -> None:
@@ -94,6 +100,34 @@ def test_no_overlap_line_prints_when_each_harness_reads_one_written_folder(
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert _overlap_lines(result.stdout) == [], result.stdout
     assert not (world.home / _OPENCODE).exists(), result.stdout
+
+
+@pytest.mark.parametrize(
+    ("targets", "named"),
+    [
+        pytest.param(
+            ("claude", "copilot"),
+            "VS Code (Local sessions) (~/.agents/skills, ~/.claude/skills)",
+            id="claude+copilot",
+        ),
+        pytest.param(
+            ("claude", "cursor"), "cursor (~/.agents/skills, ~/.claude/skills)", id="claude+cursor"
+        ),
+    ],
+)
+def test_a_two_target_install_names_the_reader_of_both_written_folders_once(
+    lifecycle_world: World, targets: tuple[str, ...], named: str
+) -> None:
+    world = lifecycle_world
+    spec = _user(world, targets)
+
+    result = _install(world, spec)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (world.home / _SHARED).is_file(), result.stdout
+    assert (world.home / _CLAUDE).is_file(), result.stdout
+    assert _overlap_lines(result.stdout) == [f"{_OVERLAP} {named}"], result.stdout
+    assert result.stdout.isascii(), result.stdout
 
 
 def test_a_reinstall_removes_an_identical_earlier_opencode_copy(lifecycle_world: World) -> None:

@@ -61,6 +61,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -119,6 +120,7 @@ if TYPE_CHECKING:
     from ..core.target_detection import EffectiveTargetDecision
     from ..deps.lockfile import LockFile
     from ..models.dependency.reference import DependencyReference
+    from ..native_plugins.scopes import NativeRoutes
 
 
 @dataclass
@@ -539,25 +541,31 @@ def _annotate_lockfile_revision_tags(project_root: Path, updates: list[RevisionP
 
 def _pipeline_native_route(
     result: Any, target_decision: Any, target: Any
-) -> tuple[frozenset[str], frozenset[str], Any]:
+) -> tuple[NativeRoutes, frozenset[str], Any]:
     """What this run's install pipeline decided for the native route (#7419).
 
-    The keys it routed natively, the keys whose sources it processed (not the
-    whole graph recorded before the --only filter), and the command's target.
+    The keys it routed natively with their harnesses (#7465), the keys whose
+    sources it processed (not the whole graph recorded before the --only
+    filter), and the command's target.
     """
+    from apm_cli.native_plugins.scopes import native_routes
+
     return (
-        frozenset(getattr(result, "claude_native_keys", None) or ()),
+        native_routes(getattr(result, "claude_native_keys", None)),
         frozenset(getattr(result, "package_types", None) or ()),
         target_decision.value if target_decision is not None else target,
     )
 
 
 def _update_native_keys(
-    native_route: tuple[frozenset[str], frozenset[str], Any], locked_keys: frozenset[str]
-) -> frozenset[str]:
+    native_route: tuple[NativeRoutes, frozenset[str], Any], locked_keys: NativeRoutes
+) -> NativeRoutes:
     """A processed row is decided by this run alone; every other row by the lock."""
+    from apm_cli.native_plugins.scopes import native_routes
+
     routed, processed, _target = native_route
-    return routed | (locked_keys - processed)
+    kept = {key: harnesses for key, harnesses in locked_keys.items() if key not in processed}
+    return native_routes(routed, kept)
 
 
 def _run_mcp_lsp_integration(
@@ -573,7 +581,11 @@ def _run_mcp_lsp_integration(
     executable_context: tuple[dict[str, dict[str, bool]] | None, bool] = (None, False),
     force: bool = False,
     trust_transitive_mcp: bool = False,
-    native_route: tuple[frozenset[str], frozenset[str], Any] = (frozenset(), frozenset(), None),
+    native_route: tuple[NativeRoutes, frozenset[str], Any] = (
+        MappingProxyType({}),
+        frozenset(),
+        None,
+    ),
 ) -> None:
     """Reconcile MCP and LSP servers against the current apm.yml.
 
@@ -607,27 +619,9 @@ def _run_mcp_lsp_integration(
 
     apm_modules_path = get_modules_dir(scope)
     user_scope = scope is InstallScope.USER
-    # Declared LSP without a capable target fails before any MCP write (#3727).
-    apm_config = lsp_target_config(apm_package)
-    prepared_lsp = prepare_lsp_integration(
-        apm_package=apm_package,
-        apm_modules_path=apm_modules_path,
-        lock_path=lock_path,
-        project_root=project_root,
-        should_install=True,
-        logger=logger,
-        existing_lock=existing_lock,
-        user_scope=user_scope,
-        target_context=(apm_config, effective_target, scope),
-        target_decision=target_decision,
-        diagnostics=diagnostics,
-        executable_context=executable_context,
-    )
-    prepared_lsp.require_capable_target()
-
     # A row this run's install pipeline resolved is decided by that run alone (its
     # routed keys, added and re-keyed rows included); every other locked row by the
-    # lock update already holds: a plugin install parked contributes no MCP server
+    # lock update already holds: a plugin install parked contributes no MCP or LSP server
     # here either (#7419). No lock is read again.
     from apm_cli.install.plan_admission import command_targets
     from apm_cli.native_plugins.scopes import declared_selections, locked_native_keys
@@ -649,6 +643,25 @@ def _run_mcp_lsp_integration(
             ),
         ),
     )
+    # Declared LSP without a capable target fails before any MCP write (#3727).
+    apm_config = lsp_target_config(apm_package)
+    prepared_lsp = prepare_lsp_integration(
+        apm_package=apm_package,
+        apm_modules_path=apm_modules_path,
+        lock_path=lock_path,
+        project_root=project_root,
+        should_install=True,
+        logger=logger,
+        existing_lock=existing_lock,
+        user_scope=user_scope,
+        target_context=(apm_config, effective_target, scope),
+        target_decision=target_decision,
+        diagnostics=diagnostics,
+        executable_context=executable_context,
+        claude_native_keys=native_keys,
+    )
+    prepared_lsp.require_capable_target()
+
     try:
         with journal_mcp_writes(project_root, user_scope=user_scope, logger=logger):
             _mcp_count, _mcp_apm_config = run_mcp_integration(
@@ -1735,17 +1748,14 @@ def _run_dep_update_locked(
         except FrozenInstallError as e:
             _rich_error(str(e))
             for reason in e.reasons:
-                _rich_echo(reason)
-            _rich_info(
-                "Tip: run 'apm outdated' to see what changed, then 'apm update'.",
-                symbol="info",
-            )
+                logger.error_detail(reason)
+            logger.error_tip("Tip: run 'apm outdated' to see what changed, then 'apm update'.")
             sys.exit(1)
         except AuthenticationError as e:
             _rich_error(str(e))
             if e.diagnostic_context:
-                _rich_echo(e.diagnostic_context)
-            _rich_info("Tip: run 'apm doctor' to diagnose auth and connectivity.", symbol="info")
+                logger.error_detail(e.diagnostic_context)
+            logger.error_tip("Tip: run 'apm doctor' to diagnose auth and connectivity.")
             sys.exit(1)
         except PolicyViolationError as e:
             logger.render_summary()

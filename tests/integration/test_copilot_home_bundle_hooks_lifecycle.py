@@ -291,13 +291,14 @@ def test_a_relative_copilot_home_refuses_and_changes_nothing(
     assert (copilot / _HOOK_FILE).is_file() and (copilot / _SCRIPT).is_file()
 
 
-# Captured from main (edcf0b0b) with COPILOT_HOME unset: this PR leaves them as they were.
+# With COPILOT_HOME unset, both the hook and its approval record use the default root.
 _UNSET_INSTALL_LINES = [
     "[>] Installing local bundle from <TMP>/out/hookpkg-1.0.0",
     "[!] Skipped packed bundle path '.claude-plugin/plugin.json' for target copilot: "
     "it is not a primitive file APM deploys for that target.",
     "[*] Installed 3 file(s) from local bundle (1 skipped)",
     "  |-- 3 file(s) deployed -> .agents/skills/, .copilot/hooks/",
+    "  |-- 1 hook(s) integrated -> .copilot/hooks/, .copilot/apm-hooks.json",
 ]
 _UNSET_DEFAULT_ROOT = [
     "home/.copilot",
@@ -320,8 +321,10 @@ _UNSET_UNINSTALL_LINES = [
     "[i] Uninstalling from user scope (<ROOT>/home/.apm/)",
     "[>] Uninstalling 1 package...",
     "[+] Removed hooks from local bundle 'hookpkg'",
-    "[i] 1 other file(s) from local bundles stay installed: 'apm uninstall' removes a local "
-    "bundle's hooks only. See https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles",
+    # Reworded since that capture (#7391).
+    "[i] 1 file(s) from local bundles stay installed (not tracked per bundle). 'apm uninstall' "
+    "removes a local bundle's hooks only. See "
+    "https://microsoft.github.io/apm/reference/cli/uninstall/#local-bundles",
 ]
 
 

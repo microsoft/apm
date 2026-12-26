@@ -3067,6 +3067,7 @@ def _materialized(dev) -> set[str]:
     return {Path(value).relative_to(root).as_posix() for value in data["destinations"].values()}
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("tracking", ["known", "unknown"])
 def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says(
     tmp_path: Path, tracking: str
@@ -4022,9 +4023,10 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
 ) -> None:
     # #6907 Copilot service_integration:104 (QL FOLD): team kiro, only a root MCP server
     # (a services-only install), and a hand-written file in the MCP write's governed
-    # directory. `--target claude --runtime claude` lands the MCP write on kiro like
-    # `--target claude` alone, so `unmanaged_files: deny` judges that landing the same
-    # way: the install refuses and kiro's MCP config is never written.
+    # directory. #7278: an explicit list is exact for MCP, so `--target claude` (with or
+    # without `--runtime claude`) writes no MCP config: nothing lands on kiro, the deny
+    # has nothing to refuse, and one [i] line names claude. Team control: a plain install
+    # lands the MCP write on kiro, so `unmanaged_files: deny` refuses it as before.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(
@@ -4052,8 +4054,14 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
     result = bob.apm("install", *flags)
 
     args = _args(bob, result)
-    assert result.returncode == 1, args
-    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert result.returncode == 0, args
+    assert "unmanaged_files" not in result.stdout + result.stderr, args
+    assert "run 'apm targets add claude'" in result.stdout, args
+    assert (mcp.read_bytes() if mcp.exists() else None) == before, args
+    team = bob.apm("install")
+    args = _args(bob, team)
+    assert team.returncode == 1, args
+    assert "unmanaged_files" in team.stdout + team.stderr, args
     assert (mcp.read_bytes() if mcp.exists() else None) == before, args
 
 
@@ -6173,6 +6181,7 @@ def _deployment_records_name(dev, rel: str) -> bool:
     return False
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later(
     tmp_path: Path,
 ) -> None:
@@ -6437,6 +6446,7 @@ def _tracked(dev, rel: str) -> bool:
     return dev.git("ls-files", "--error-unmatch", rel, check=False).returncode == 0
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("deleter", _DELETERS)
 @pytest.mark.parametrize("edited", [True, False], ids=["edited-same-bytes", "unedited-same-bytes"])
 def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
@@ -6555,6 +6565,7 @@ def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path:
     assert _tracked(bob, rel), args
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("deleter", _DELETERS)
 def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -> None:
     """J29 negative control per deleter: a team record's committed leftover the team
@@ -6568,6 +6579,7 @@ def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -
     assert _tracked(bob, skill), args
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 def test_install_retires_an_unedited_team_leftover_and_an_untracked_personal_copy(
     tmp_path: Path,
 ) -> None:
@@ -6619,6 +6631,7 @@ _TEAM_RETIREMENTS = {
 }
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("retirement", sorted(_TEAM_RETIREMENTS))
 def test_the_lock_wins_a_dual_claimed_tracked_render_a_team_retirement_drops(
     tmp_path: Path, retirement: str
@@ -6996,3 +7009,88 @@ def test_only_the_selected_skills_of_a_package_are_named_as_cross_read(tmp_path:
     assert not (bob.project / ".claude" / "skills" / "build").exists(), args
     told = [line for line in output.splitlines() if "is also read by your team's" in line]
     assert len(told) == 1 and "'review'" in told[0], (told, args)
+
+
+def test_a_personal_write_leaves_a_render_the_team_still_claims_byte_for_byte(
+    tmp_path: Path,
+) -> None:
+    """Control for the lock-wins fold: the team lock AND Bob's personal receipt claim the
+    tracked render, and the team keeps claiming it. Bob's install, with a note of his
+    own in the folder, neither rewrites nor drops it: bytes unchanged, git clean but for
+    his note, the lock still claims it."""
+    bob, rel = _dual_claimed_render(TeamWorld(tmp_path))
+    before = (bob.project / rel).read_bytes()
+    note = bob.project / rel.rsplit("/", 1)[0] / "my-notes.md"
+    note.write_text("my own notes\n", encoding="utf-8")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / rel).read_bytes() == before, args
+    assert _tracked(bob, rel), args
+    changed = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    assert [line for line in changed if not line.endswith("my-notes.md")] == [], args
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+
+
+def _personal_review_with_a_guide(world: TeamWorld, *extra: str) -> tuple[Dev, Dev, str]:
+    """The team's review skill ships SKILL.md, guide.md and *extra*; Bob's personal cursor
+    copy holds them all. Returns Ana, Bob and the personal SKILL.md path."""
+    ana = _team_project(world)
+    for name in ("guide.md", *extra):
+        ana.write(f"packages/review/{name}", f"# Review {name}\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the review skill ships more files")
+    bob = world.dev("bob", harness="cursor")
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _args(bob, installed)
+    rel = next(p for p in sorted(_receipt_digests(bob)) if p.endswith("review/SKILL.md"))
+    return ana, bob, rel
+
+
+def test_a_personal_skill_folder_kept_for_an_edit_keeps_its_unedited_shipped_file(
+    tmp_path: Path,
+) -> None:
+    """#7911: Bob edits guide.md of his personal review skill, so his next installs keep
+    the folder as his. SKILL.md, which the package still ships and he never edited,
+    stays byte for byte and his record, nothing is reported removed, and his edit stays,
+    through two installs. Red on v1.0.1 9e2e36cb and main e843f17f."""
+    _ana, bob, rel = _personal_review_with_a_guide(TeamWorld(tmp_path))
+    shipped = (bob.project / rel).read_bytes()
+    guide = bob.project / rel.replace("SKILL.md", "guide.md")
+    guide.write_text("# Review guide.md\nmy edit\n", encoding="utf-8")
+
+    results = [bob.apm("install") for _ in range(2)]
+
+    args = tuple(_args(bob, result) for result in results)
+    assert [result.returncode for result in results] == [0, 0], args
+    assert (bob.project / rel).is_file(), ("an unedited shipped personal file was removed", args)
+    assert (bob.project / rel).read_bytes() == shipped, args
+    assert not any(_said(result, "Removed") for result in results), args
+    assert guide.read_text(encoding="utf-8") == "# Review guide.md\nmy edit\n", args
+    assert rel in _receipt_digests(bob), args
+
+
+def test_a_file_the_package_stopped_shipping_still_leaves_a_personal_skill_kept_for_an_edit(
+    tmp_path: Path,
+) -> None:
+    """#7911 control: the package drops old.md while Bob's personal copy of the folder is
+    kept for his guide.md edit. old.md, unedited, is removed from his personal path and
+    named; his edit stays."""
+    ana, bob, rel = _personal_review_with_a_guide(TeamWorld(tmp_path), "old.md")
+    folder = bob.project / rel.rsplit("/", 1)[0]
+    (folder / "guide.md").write_text("# Review guide.md\nmy edit\n", encoding="utf-8")
+    assert (folder / "old.md").is_file()
+    (ana.project / "packages" / "review" / "old.md").unlink()
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the review skill stops shipping old.md")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (folder / "old.md").exists(), args
+    assert _said(result, "old.md"), args
+    assert (folder / "guide.md").read_text(encoding="utf-8") == "# Review guide.md\nmy edit\n", args

@@ -91,7 +91,7 @@ use the user installation's lockfile; retain `--global` when retrying.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--target`, `-t VALUE` | auto-detect | Force deployment targets. Comma-separated or repeated for multiple (`-t claude,cursor` or `-t claude -t cursor`). Values: `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `pi`, `intellij`, `agent-skills`, `hermes`, `grok-bot`, `all`; experimental `copilot-cowork`, `copilot-app`, `openclaw`, and `grok-cloud` (skills only) are also accepted when enabled. Aliases: `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. `--target agents` was removed in v1.0.0: use `copilot` (`.github/`) or `agent-skills` (`.agents/skills/`). Hermes and grok-bot are stable but explicit-only. IntelliJ-specific integration is MCP-only and writes JetBrains Copilot's user-scope MCP config; package file primitives use the Copilot profile. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, `intellij`, and all experimental targets; combine them explicitly to add them, for example `all,hermes`. Explicit MCP target lists are exact: `intellij,claude` writes only those two MCP configs. See the precedence note below. With nothing to detect, install exits `2` with a teaching message. |
+| `--target`, `-t VALUE` | auto-detect | Force deployment targets. Comma-separated or repeated for multiple (`-t claude,cursor` or `-t claude -t cursor`). Values: `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `pi`, `intellij`, `agent-skills`, `hermes`, `grok-bot`, `all`; experimental `copilot-cowork`, `copilot-app`, `openclaw`, and `grok-cloud` (skills only) are also accepted when enabled. Aliases: `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. `--target agents` was removed in v1.0.0: use `copilot` (`.github/`) or `agent-skills` (`.agents/skills/`). Hermes and grok-bot are stable but explicit-only. IntelliJ-specific integration is MCP-only and writes JetBrains Copilot's user-scope MCP config; package file primitives use the Copilot profile. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, `intellij`, and all experimental targets; combine them explicitly to add them, for example `all,hermes`. Explicit MCP target lists are exact: `intellij,claude` writes only those two MCP configs. In a Git checkout, a listed harness outside the project's team (declared in `targets:`, or inferred when `targets:` is absent) gets no project MCP config, and one `[i]` line names it (run `apm targets add <name>` to add it); outside Git every listed harness is configured. See the precedence note below. With nothing to detect, install exits `2` with a teaching message. |
 | `--runtime VALUE` | unset | Legacy alias for `--target` (single value only). Still accepted; prefer `--target`. Judged exactly like `--target`, including the team/personal split. |
 | `--exclude VALUE` | unset | Skip one runtime from the resolved MCP/LSP target set (explicit selection, manifest, saved config, or auto-detection). |
 | `--only apm\|mcp` | both | Install only APM packages or MCP/LSP service dependencies. Use `--only=apm` to skip service configuration and `--only=mcp` to select MCP and LSP services only. |
@@ -191,10 +191,23 @@ still cleans up its managed files, subject to the usual user-edit protections.
 ## Behavior
 
 - **Changed config files are named.** A merged hook line names the config and
-  its `apm-hooks.json` sidecar (`1 hook integrated -> .claude/settings.json,
-  .claude/apm-hooks.json`), and each MCP server line names the config file it
-  wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
-  neither names neither.
+  its changed `apm-hooks.json` sidecar (`1 hook(s) integrated -> .claude/settings.json,
+  .claude/apm-hooks.json`). A local bundle for Copilot lists the hook folder
+  and the changed sidecar (`1 hook(s) integrated -> .github/hooks/, .github/apm-hooks.json`).
+  If only the sidecar changes, `hook state updated` names it. An unchanged
+  bundle reinstall omits both paths from the hook summary. Each MCP server
+  line names the config file it wrote (`+- wrote: .cursor/mcp.json (Cursor)`).
+- **Hook entries are never written twice.** When a merged hook config already
+  holds an entry identical to a package's hook, and APM has no record of
+  writing it, install leaves that entry alone, does not own it, and names it
+  with one `[i] Kept` line. This happens when you wrote the entry yourself, or
+  when `apm-hooks.json` is missing, for example in a clone that does not commit
+  it. To let APM manage the hook, remove the entry and run `apm install` again.
+  An entry that runs a script APM deployed for that package is adopted instead,
+  if `apm-hooks.json` records nothing for the package.
+- **An unreadable `apm-hooks.json` stops the install.** APM cannot tell its own
+  entries from yours without it, so install changes nothing in that config and
+  exits 1. Fix or remove the file, then run `apm install` again.
 - **Unmanaged skill conflicts fail by default.** A differing user-owned file
   at any selected skill destination refuses the complete selected deployment
   plan before native writes, success-shaped manifest/lock updates, or cleanup.
@@ -283,7 +296,14 @@ still cleans up its managed files, subject to the usual user-edit protections.
   a `--dry-run`, ...) with exit 1 and the `apm install <package>` to rerun;
   `apm audit` reports its findings plus that advice and exits non-zero
   (`apm audit --strip` stops without writing). The next install puts `apm.yml`
-  back first. An install that is still running never stops a reader.
+  back first. An install that is still running never stops a reader. A
+  package argument that carries a credential as URL userinfo, an scp-style user,
+  a query value, a token or a credential keyword with a value (also
+  percent-encoded, with surrounding spaces, or scheme-relative) is recorded,
+  and printed in the retry an interrupted install shows, as `<your-package>`, so
+  type the package you gave in its place. An existing record is retired when
+  that project's next install replays it.
+  `apm install` refuses `<your-package>` before any write.
   A shared config file the lockfile does not record (hook settings such as
   `.claude/settings.json`, the `apm-hooks.json` sidecar, an MCP config file) is
   restored only when it still holds exactly what the interrupted install wrote
@@ -384,7 +404,7 @@ still cleans up its managed files, subject to the usual user-edit protections.
   aside (or delete it if it holds no edits), then run `apm install`. That
   rewrites only that skill; edited files elsewhere are kept.
   Invalid evidence fails explicitly.
-- **Edited managed files.** Install replaces an existing instruction, agent, prompt, command or rule file that differs from what it renders only with the same evidence: a local deployment receipt, or bytes equal to what the locked version renders. Lockfile hashes are never that proof. Without evidence (for example a fresh clone, or a project last installed by an APM that recorded no receipts) install refuses before writing anything: it names every such file, leaves every deployed file and `apm.lock.yaml` unchanged, and exits `1`. Move the file aside and rerun `apm install` to restore it, or run `apm export-patch` to keep the edit as an upstream patch (project scope). Install never suggests `--force` here: it would also deploy despite critical security findings. A project last installed by an APM before 0.37 upgrades automatically: its lockfile hash proves a file APM wrote when the file still holds those bytes and git tracks it unchanged, so install re-renders it once and records receipts. An edited file is kept and named; install exits `1` only when the package brings new content for it. `apm install --frozen` verifies such a project without rewriting it. Hook files, copied hook scripts and canvas extension files follow the same evidence rule as install writes them: an unproven file, or an edit that blocks new content, is kept and named, the other files are written and recorded, the kept file keeps its previous lockfile entry, and install exits `1`; an edit with nothing new to deploy is kept and named, and install exits `0`. A canvas extension with a kept file is left whole, so a half-updated extension never runs. An APM-managed LSP server entry is judged on its own against the entry APM renders from the locked config: an edited entry is kept and named the same way (remove the entry and rerun `apm install` to restore it), and other servers and keys in the file are still updated or kept as they are. An edit that blocks a server update holds that server at its locked config on every target, including one the new config cannot reach (for example OpenCode for a server moved to a socket transport), so no target loses its entry. Hook entries merged into shared settings files, MCP servers and `bin/` executables are not covered. `--force` still overwrites.
+- **Edited managed files.** Install replaces an existing instruction, agent, prompt, command or rule file that differs from what it renders only with the same evidence: a local deployment receipt, or bytes equal to what the locked version renders. Lockfile hashes are never that proof. Without evidence (for example a fresh clone, or a project last installed by an APM that recorded no receipts) install refuses before writing anything: it names every such file, leaves every deployed file and `apm.lock.yaml` unchanged, and exits `1`. Move the file aside and rerun `apm install` to restore it, or run `apm export-patch` to keep the edit as an upstream patch (project scope). Install never suggests `--force` here: it would also deploy despite critical security findings. A project last installed by an APM before 0.37 upgrades automatically: its lockfile hash proves a file APM wrote when the file still holds those bytes and git tracks it unchanged, so install re-renders it once and records receipts. An edited file is kept and named; install exits `1` only when the package brings new content for it. `apm install --frozen` verifies such a project without rewriting it. Kiro hook files, and Copilot hook files at user scope (`apm install -g`), are checked before anything is written too: an edit that blocks new content in one of them makes install name the file, leave every other deployed file and `apm.lock.yaml` unchanged, and exit `1`. Other hook files, copied hook scripts and canvas extension files follow the same evidence rule as install writes them: an unproven file, or an edit that blocks new content, is kept and named, the other files are written and recorded, the kept file keeps its previous lockfile entry, and install exits `1`; an edit with nothing new to deploy is kept and named, and install exits `0`. A canvas extension with a kept file is left whole, so a half-updated extension never runs. An APM-managed LSP server entry is judged on its own against the entry APM renders from the locked config: an edited entry is kept and named the same way (remove the entry and rerun `apm install` to restore it), and other servers and keys in the file are still updated or kept as they are. An edit that blocks a server update holds that server at its locked config on every target, including one the new config cannot reach (for example OpenCode for a server moved to a socket transport), so no target loses its entry. Hook entries merged into shared settings files, MCP servers and `bin/` executables are not covered. `--force` still overwrites.
   Creating this state requires filesystem hard-link support. State-write failures
   fail the install, which restores the files it wrote.
   Audit and dry-run never establish this authority. Frozen install may record
@@ -580,6 +600,11 @@ A target you select (`--target`, or `targets:` in `apm.yml`) whose root folder
 does not exist yet gets it, as a package install does: with `-g`, `~/.codex`
 (or a missing `$CODEX_HOME`), `~/.cursor`, `~/.gemini` or `~/.kiro` is created
 and the bundle's approved hooks are written there. `--dry-run` lists those files.
+
+Flags for the dependency resolver, such as `--skill`, `--update` or `--runtime`,
+do not apply to a bundle. The install exits `2`, changes nothing and names the
+same command without them. To install only some skills, declare the package in
+`apm.yml` with a `skills:` selection.
 
 :::note[Claude bundles only]
 This imperative route deploys Claude plugin bundles (the default `apm pack`

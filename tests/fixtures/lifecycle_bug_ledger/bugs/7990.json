@@ -1,0 +1,24 @@
+{
+  "issue": 7990,
+  "pr": 7918,
+  "fixed_in": "Unreleased",
+  "summary": "With a deployed skill's folder row and one file row missing from apm.lock.yaml (its deployments ledger kept) and the folder kept as the user's, a second package shipping a skill of the same name and integrating first recorded the first package's file (ref.md) under its own lock row: the kept-folder recovery (skill_adoption.keep_shipped_members) and the rowless adoption (skill_tree_baselines) trusted any valid owner's install record. skill_adoption.own_receipt_baseline now trusts a baseline only for a receipt the package being installed holds. Not in v1.0.1, which removed those files as stale (#7697); introduced by #7825's recovery before release.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[folder-and-ref-rows-pb-first]",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[folder-and-ref-rows-pa-first]",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[folder-row-pb-first]",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skipped_skill_never_takes_another_packages_files[different-skill-name-pb-first]",
+    "tests/unit/integration/test_skill_receipt_owner.py::test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt[own-receipt]",
+    "tests/unit/integration/test_skill_receipt_owner.py::test_a_rowless_member_is_adopted_only_on_the_installing_packages_receipt[another-packages-receipt]",
+    "tests/unit/integration/test_skill_receipt_owner.py::test_a_renamed_package_recovers_its_own_rowless_member[rename-admitted]",
+    "tests/unit/integration/test_skill_receipt_owner.py::test_a_renamed_package_recovers_its_own_rowless_member[rename-not-admitted]"
+  ],
+  "why_missed": "#7697's cells kept or recovered the files of one package only; no cell had a second package ship a skill of the same name, so the receipt's owner was never compared with the package being installed.",
+  "negative_control": "#7918 head 7d3e61c3: the [folder-and-ref-rows-pb-first] cell fails (pb's lock row holds .claude/skills/s/ref.md) and the unit cell's [another-packages-receipt] case fails (another owner's receipt adopts SKILL.md). The mutation 'any valid owner accepted as baseline', applied at each site, is killed: keep_shipped_members back to session.baseline (the lifecycle cell fails); the rowless adoption back to session.baseline (the unit cell fails). receipt_owned reading _records without the admitted rename alias fails [rename-admitted] (a renamed package's own receipt is refused)."
+}

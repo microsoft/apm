@@ -870,7 +870,11 @@ def diff_scratch_against_project(
     project_files = without_personal(project_root, walked)
     # Hook merge targets (shared with the user, never in deployed_files) are never
     # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars too.
-    from apm_cli.install.drift_replay_support import own_hook_entries_remain, own_scope
+    from apm_cli.install.drift_replay_support import (
+        HookRecordReplay,
+        own_hook_entries_remain,
+        own_scope,
+    )
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 
     merge_config_specs = merge_hook_config_projection_specs(targets)
@@ -887,6 +891,9 @@ def diff_scratch_against_project(
         shared=set(merge_config_specs) | merge_sidecar_paths,
     )
     tracked = claims.tracked
+    hook_records = HookRecordReplay(
+        scratch_root, project_root, merge_config_specs, tuple(targets), tracked, lockfile
+    )
 
     # Imperative local bundles have no authored source tree for replay. Their
     # deployed bytes are already bound by local_deployed_file_hashes and the
@@ -946,7 +953,8 @@ def diff_scratch_against_project(
             if claims.unclaimed(rel) and (project_root / rel).is_file():
                 findings.append(DriftFinding(path=rel, kind="unmanaged-conflict", package=""))
                 continue
-            if tracked_files is not None and rel not in tracked_files:
+            untracked = tracked_files is not None and rel not in tracked_files
+            if untracked or hook_records.expects_none(rel):  # each hook left unowned (#7843)
                 continue
             findings.append(
                 DriftFinding(
@@ -971,18 +979,13 @@ def diff_scratch_against_project(
             if projection_spec := merge_config_specs.get(rel):
                 from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
 
-                sidecar_rel, key = projection_spec
-                # This scope's rows only, before the duplicate check (#5658).
-                rows = [
-                    _normalize(_read(r / sidecar_rel, follow_links=True))
-                    for r in (scratch_root, project_root)
-                ]
-                rows = own_scope(tuple(rows), targets, sidecar_rel, project_root)
-                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)
-                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], key)
+                rows = hook_records.rows(rel)
+                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], projection_spec[1])
+                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], projection_spec[1])
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
 
+                s_bytes = hook_records.expected_record(rel)
                 s_bytes = canonicalize_hook_sidecar(s_bytes)
                 p_bytes = canonicalize_hook_sidecar(p_bytes)
                 s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)

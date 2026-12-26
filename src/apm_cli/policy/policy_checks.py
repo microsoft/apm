@@ -490,6 +490,7 @@ def _check_required_executable_untrusted(
     exec_policy: ExecutablesPolicy,
     *,
     dep_names: set[str] | DependencyPolicyIndex | None = None,
+    policy: ApmPolicy | None = None,
 ) -> CheckResult:
     """Check 4b: required-executable packages must be TRUSTED, not parked.
 
@@ -540,13 +541,10 @@ def _check_required_executable_untrusted(
             message="All required executables are trusted",
         )
     messages: list[str] = []
+    from ..security.approve_remedy import untrusted_remedy
+
+    remedy, reasons = untrusted_remedy(untrusted, exec_policy, policy=policy)
     if untrusted:
-        recommend = set(exec_policy.recommend or ())
-        remedy = "Trust them to deploy: `apm approve <package>` per package."
-        if any(pkg in recommend for pkg in untrusted):
-            remedy += (
-                " Org-recommended packages can be bulk-trusted with `apm approve --recommended`."
-            )
         messages.append(f"{len(untrusted)} required executable(s) present but untrusted. {remedy}")
     if misnamed:
         messages.append(
@@ -555,9 +553,7 @@ def _check_required_executable_untrusted(
         )
     subjects = [
         PolicySubject(
-            pkg,
-            f"required executable present but untrusted -- trust it with `apm approve {pkg}`",
-            remedy=None,
+            pkg, f"required executable present but untrusted -- {reasons[pkg]}", remedy=None
         )
         for pkg in untrusted
     ] + misnamed
@@ -1786,7 +1782,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         return result
     if _run(
         _check_required_executable_untrusted(
-            required, lockfile, policy.executables, dep_names=dep_names
+            required, lockfile, policy.executables, dep_names=dep_names, policy=policy
         )
     ):
         return result
