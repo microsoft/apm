@@ -485,3 +485,14 @@ def test_strict_failure_leaves_populated_outputs_untouched(
     assert not (project / "apm.lock.yaml").exists()
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in sentinels} == before
     assert sorted(p.relative_to(project).as_posix() for p in project.rglob("*")) == before_tree
+
+
+def test_explicit_marketplace_leaves_remote_catalog_identical(project: Path, remote: _Remote):
+    remote.refs["acme/demo"] = [RemoteRef("refs/tags/v1.0.0", COMMIT_B)]
+    _manifest(project, [_demo(version="1.0.0")])
+    plain = _pack()
+    assert plain.exit_code == 0, plain.output
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    explicit = _pack("--marketplace", "all")
+    assert explicit.exit_code == 0, explicit.output
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before

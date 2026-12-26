@@ -1,5 +1,6 @@
 """Click commands for ``apm pack`` and ``apm unpack``."""
 
+import contextlib
 import json as json_mod
 import shlex
 import sys
@@ -178,6 +179,45 @@ def _parse_marketplace_filter(
             _emit_json_error_or_raise(ctx, json_output, "unknown_format", msg)
             return None
     return tuple(requested)
+
+
+def _preview_native_files(native, logger: CommandLogger, envelope: dict | None = None) -> None:
+    if not logger.dry_run:
+        return
+    for path, _, _ in native.writes:
+        if path not in native.modes:  # Internal ownership state is not a plugin output.
+            continue
+        if envelope is None:
+            logger.dry_run_notice(f"Would write {path}")
+        else:
+            envelope["plugin_manifests"]["dry_run"].append(str(path))
+
+
+def _build_pack(
+    options: BuildOptions, logger: CommandLogger, marketplace_filter: str | None, check_clean: bool
+):
+    """Preflight all local destinations before any producer can write."""
+    from ..core.errors import TargetResolutionError
+    from ..marketplace.native_files import NativePlan, prepare_native_files
+    from ..marketplace.yml_schema import MarketplaceYmlError
+
+    native = NativePlan(options.project_root.resolve())
+    if marketplace_filter is not None and options.marketplace_formats != ():
+        try:
+            native = prepare_native_files(options, check_clean, logger)
+        except MarketplaceYmlError as exc:
+            raise BuildError(f"marketplace config error: {exc}") from exc
+        except TargetResolutionError as exc:
+            raise BuildError(str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise BuildError(str(exc)) from exc
+    result = BuildOrchestrator().run(options, logger=logger)
+    if native.writes and not options.dry_run:
+        try:
+            native.publish()
+        except (OSError, ValueError) as exc:
+            raise BuildError(str(exc)) from exc
+    return result, native
 
 
 @click.command(name="pack", help=_PACK_HELP)
@@ -457,8 +497,12 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
     )
 
     try:
-        with plugin_manifest_notes_once():
-            result = BuildOrchestrator().run(options, logger=logger)
+        # Policy and exporter diagnostics must not precede the JSON envelope.
+        diagnostics = (
+            contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
+        )
+        with plugin_manifest_notes_once(), diagnostics:
+            result, native = _build_pack(options, logger, marketplace_filter, check_clean)
     except MetadataEnrichmentError as exc:
         if json_output:
             from ..marketplace.builder import BuildReport
@@ -663,6 +707,17 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                             {"code": code, "message": message} for message in messages
                         )
 
+    for notice in native.notices:
+        if json_output:
+            authoring_warnings.append(notice)
+        else:
+            logger.warning(notice)
+    for message in native.drift:
+        drift_gate_failed = True
+        gate_errors.append({"code": "marketplace_drift", "message": message})
+        if not json_output:
+            logger.error(message)
+
     # -- JSON output mode: consistent envelope --
     if json_output:
         envelope = {
@@ -695,6 +750,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                     "path": Path(sub.payload.bundle_path).as_posix(),
                     "files": list(sub.payload.files),
                 }
+        _preview_native_files(native, logger, envelope)
         if drift_metadata_enrichment is not None:
             envelope["metadata_enrichment"] = drift_metadata_enrichment.to_json_dict()
             metadata_warnings = set(drift_metadata_enrichment.warnings)
@@ -710,6 +766,8 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         if drift_gate_failed:
             ctx.exit(4)
         return
+
+    _preview_native_files(native, logger)
 
     if implicit_check_clean_dry_run:
         logger.dry_run_notice("--check-clean is read-only; no pack outputs were written.")

@@ -10,6 +10,21 @@ marketplace so packages resolve by `package@marketplace` shorthand)
 and **authoring** one (editing `apm.yml`'s `marketplace:` block,
 validating it, and preparing artifacts for consumer repositories).
 
+## Publishing local plugins
+
+Run `apm pack --marketplace all` to publish the catalog and the native
+files in each local plugin folder that has an `apm.yml`. Commit the generated
+`plugin.json`, any `.mcp.json` from `dependencies.mcp`, and the hook outputs
+(`hooks.json` and `.claude-plugin/plugin.json`) alongside the
+marketplace project’s `.apm/marketplace-native.json`. This record stores hashes
+by relative plugin source so subsequent packs can distinguish generated files
+from authored files. Consumers install the plugin folders directly. The bundle output directory stays separate.
+
+Use `--check-clean` with the marketplace selection to check existing generated
+files without writing. Missing files produce a notice. Pack refuses to replace
+authored or edited files and leaves obsolete files in place. Plain `apm pack`,
+`--marketplace none` and remote entries do not publish local files.
+
 ## Synopsis
 
 ```bash
