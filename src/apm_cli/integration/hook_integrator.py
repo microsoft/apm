@@ -62,6 +62,7 @@ from apm_cli.integration.hook_command_paths import (
     iter_relative_script_paths,
     normalize_quoted_plugin_root,
     plugin_root_relative_path,
+    quote_user_scope_command_path,
     shell_literal_path,
     splice_references,
     unresolved_plugin_root_references,
@@ -592,6 +593,7 @@ class HookIntegrator(BaseIntegrator):
         deploy_root: Path | None = None,
         source_key: str | None = None,
         home_reference: "UserHookHomeReference | None" = None,
+        exec_form: bool = False,
     ) -> tuple[str, list[tuple[Path, str]]]:
         """Rewrite plugin-root and relative script references for a target."""
         scripts_to_copy = []
@@ -604,9 +606,22 @@ class HookIntegrator(BaseIntegrator):
             default_root = f".{target}" if target in _DOT_NAMED_HOOK_ROOTS else ".claude"
         scripts_base = hook_scripts_parent(target, root_dir or default_root) + package_name
 
-        def scoped(target_rel: str, quote: str) -> str:
-            return self._project_scoped_command_path(
-                command, target, target_rel, deploy_root, source_key, quote, home_reference
+        def scoped(
+            target_rel: str, quote: str, cmd_text: str = command, match_start: int | None = None
+        ) -> str:
+            rendered = self._project_scoped_command_path(
+                cmd_text, target, target_rel, deploy_root, source_key, quote, home_reference
+            )
+            if deploy_root is None or exec_form:
+                return rendered
+            return quote_user_scope_command_path(
+                rendered,
+                command=cmd_text,
+                target_rel=target_rel,
+                source_key=source_key,
+                path_quote=quote,
+                match_start=match_start,
+                home_reference=home_reference,
             )
 
         handled_plugin_root_refs: set[str] = set()
@@ -624,7 +639,9 @@ class HookIntegrator(BaseIntegrator):
             if source_file.exists() and source_file.is_file():
                 target_rel = f"{scripts_base}/{rel_path}"
                 scripts_to_copy.append((source_file, target_rel))
-                resolved_cmd = scoped(target_rel, wrapping_quote(command, match))
+                resolved_cmd = scoped(
+                    target_rel, wrapping_quote(command, match), command, match.start()
+                )
                 edits.append((match.start(), match.end(), resolved_cmd))
             else:
                 # File absent: always warn so a misconfigured hook is never
@@ -673,7 +690,9 @@ class HookIntegrator(BaseIntegrator):
             if source_file.exists() and source_file.is_file():
                 target_rel = f"{scripts_base}/{rel_path}"
                 scripts_to_copy.append((source_file, target_rel))
-                resolved_cmd = scoped(target_rel, wrapping_quote(new_command, match))
+                resolved_cmd = scoped(
+                    target_rel, wrapping_quote(new_command, match), new_command, match.start()
+                )
                 edits.append((*match.span(1), resolved_cmd))
             else:
                 # File absent: always warn (see ${PLUGIN_ROOT} branch above
@@ -745,6 +764,7 @@ class HookIntegrator(BaseIntegrator):
                             deploy_root=deploy_root,
                             source_key=key,
                             home_reference=home_reference and home_reference.for_handler(matcher),
+                            exec_form="args" in matcher,
                         )
                         if scripts:
                             _log.debug(
@@ -774,6 +794,7 @@ class HookIntegrator(BaseIntegrator):
                                 deploy_root=deploy_root,
                                 source_key=key if key != "command" else hook.get("shell"),
                                 home_reference=home_reference and home_reference.for_handler(hook),
+                                exec_form="args" in hook,
                             )
                             if scripts:
                                 _log.debug(
