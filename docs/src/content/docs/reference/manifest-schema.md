@@ -388,14 +388,14 @@ When `policy.manifest.require_explicit_includes` is `true` (see [Policy referenc
 ```yaml
 policy:
   fetch_failure_default: warn      # warn | block (default warn)
-  hash: "sha256:<hex>"             # optional consumer-side pin on the org policy bytes
+  hash: "sha256:<hex>"             # optional pin (LF-normalized for local files; served bytes for URL/repo)
   hash_algorithm: sha256           # sha256 (default) | sha384 | sha512
 ```
 
 | Sub-key | Type | Default | Allowed values | Semantic |
 |---|---|---|---|---|
 | `fetch_failure_default` | `string` | `warn` | `warn`, `block` | Posture when no enforceable policy is available (fetch failures or no-policy outcomes). `warn` keeps installs unblocked; `block` opts into fail-closed semantics for both `apm install` and `apm audit --ci`. With `apm audit --ci --policy org`, it applies only to fetch failures; `absent`, `no_git_remote`, and `empty` pass through, unless `--policy org` replaces a set `APM_POLICY_SOURCE`, which then fails closed. An explicit `apm audit --ci --policy <path\|url\|owner/repo>` always fails closed and ignores this field. |
-| `hash` | `string` | unset | `<algo>:<hex-digest>` | Pin on the raw bytes of the fetched leaf org policy. Verified before YAML parsing; mismatch is always fail-closed regardless of `fetch_failure_default`. |
+| `hash` | `string` | unset | `<algo>:<hex-digest>` | Pin on the fetched leaf org policy: URL and repository sources hash the served bytes; local policy files hash content with line endings normalized to LF (CRLF and CR become LF). Verified before YAML parsing; mismatch is always fail-closed regardless of `fetch_failure_default`. |
 | `hash_algorithm` | `string` | `sha256` | `sha256`, `sha384`, `sha512` | Digest algorithm for `policy.hash`. Inferred from the `<algo>:` prefix when present. MD5 and SHA-1 are rejected at parse time. |
 
 Under `apm install -g`, these keys are read from the user manifest (`$APM_HOME/apm.yml`, default `~/.apm/apm.yml`), never from `~/apm.yml`. User scope has no git remote: it enforces the policy named by `apm config set policy-source <file|https-url>`, and without one discovers no org policy (outcome `no_git_remote`). An administrator's machine policy file applies at both scopes.

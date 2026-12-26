@@ -216,13 +216,13 @@ def read_project_policy_hash_pin(
 
 
 def compute_policy_hash(content: str | bytes, algorithm: str = _DEFAULT_HASH_ALGORITHM) -> str:
-    """Compute the digest of fetched policy content under *algorithm*.
+    """Compute the digest of policy content under *algorithm*.
 
-    Text is encoded as UTF-8; bytes are hashed without decoding or normalization.
-    The hash is computed on the **UTF-8 bytes of the raw policy text** --
-    the same bytes that ``yaml.safe_load`` consumes -- so a malicious
-    mirror cannot return semantically equivalent YAML with different bytes
-    that re-serializes to the same value. ``hashlib`` from the stdlib only.
+    This helper hashes its input directly (text is encoded as UTF-8; bytes are
+    hashed as passed without further normalization). URL and repository callers
+    pass the served bytes; local policy file callers pass content with line
+    endings normalized to LF (CRLF and CR become LF). ``hashlib`` from the
+    stdlib only.
     """
     import hashlib  # local import keeps module import side-effect-free
 

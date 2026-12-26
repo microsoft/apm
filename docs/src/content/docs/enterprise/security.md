@@ -64,7 +64,7 @@ Every default is permissive so adoption does not break teams. Harden them on pur
 - Org policy: `enforcement: block`, `fetch_failure: block`,
   `security.integrity.require_hashes: true`. See [Set an org policy](../apm-policy/).
 - Each repository's `apm.yml`: `policy.fetch_failure_default: block`, so a missing or
-  unreachable policy fails closed, and optionally `policy.hash` to pin the policy bytes.
+  unreachable policy fails closed, and optionally `policy.hash` to pin the policy (served bytes for URL and repository sources; content with line endings normalized to LF for local files).
 - Executables gate on, with an organization `recommend` list. See [Control executables](../control-executables/).
 - A required pull-request check that runs `apm policy status --check`,
   `apm install --frozen` and `apm audit --ci --policy org`. See [Gate pull requests](../enforce-in-ci/).
