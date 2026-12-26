@@ -983,3 +983,45 @@ class TestPluginRootBundleMcpRefusal:
         declared = yaml.safe_load(f"path: {match.group(1)}")["path"]
         assert declared == "./caf\u00e9-plugin", output
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("targets", "in_git", "step"),
+        [
+            ("[copilot]", True, True),
+            ("[claude]", True, False),
+            ("[copilot]", False, False),
+        ],
+    )
+    def test_claude_target_step_only_for_git_project_missing_claude(
+        self, tmp_path: Path, targets: str, in_git: bool, step: bool
+    ) -> None:
+        """In a git project whose apm.yml targets omit claude, the printed
+        steps must add claude to targets, or the declared route never
+        deploys to claude for the team (#8055 review)."""
+        from apm_cli.install.errors import DirectDependencyError
+
+        (tmp_path / "apm.yml").write_text(
+            f"name: consumer\nversion: 1.0.0\ntargets: {targets}\n", encoding="utf-8"
+        )
+        if in_git:
+            (tmp_path / ".git").mkdir()
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, "./bundle", dep, [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        assert ("add 'claude' to targets in apm.yml" in output) is step, output
+        assert '- path: "./bundle"' in output, output
+
+    def test_bare_folder_name_declares_with_dot_slash_prefix(self, tmp_path: Path) -> None:
+        """A bare folder name must print as ./name, or the declaration reads
+        as a package name instead of a local path (#8055 review)."""
+        from apm_cli.install.errors import DirectDependencyError
+
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, "my-plugin", dep, [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        assert '- path: "./my-plugin"' in output, output
+        assert list(tmp_path.iterdir()) == []

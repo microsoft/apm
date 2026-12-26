@@ -60,13 +60,14 @@ def refuse_plugin_root_bundle_mcp(
     else:
         from .local_bundle_handler import bundle_source
 
-        declared = bundle_source(bundle_arg) if user_scope else bundle_arg
+        declared = bundle_source(bundle_arg) if user_scope else _declared_folder(bundle_arg)
         steps = ""
     # json.dumps keeps a non-ASCII folder name exact while the printed
     # declaration stays ASCII and YAML reads it back unchanged.
     yaml_path = json.dumps(declared, ensure_ascii=True)
     manifest = "apm.yml" if not user_scope else printable_ascii_text(str(manifest_path))
     steps += f"add '- path: {yaml_path}' under dependencies.apm in {manifest}"
+    steps += _claude_target_step(manifest_path, project_root, user_scope=user_scope)
     servers = ", ".join(f"'{printable_ascii_text(dep.name)}'" for dep in blocked)
     remedy = PACKED_BUNDLE_PLUGIN_ROOT_MCP.bind(steps=steps, servers=servers)
     raise DirectDependencyError(
@@ -75,6 +76,41 @@ def refuse_plugin_root_bundle_mcp(
         "cannot resolve, so the server would not start. "
         f"Nothing was installed. {remedy.sentence()}"
     )
+
+
+def _declared_folder(bundle_arg: str) -> str:
+    """The folder as a local-path declaration: a bare name needs ``./``.
+
+    Without the prefix the printed ``- path:`` value reads as a package
+    name, not the folder beside apm.yml the steps just named.
+    """
+    if bundle_arg and not re.search(r"[/\\]", bundle_arg) and not bundle_arg.startswith("~"):
+        return f"./{bundle_arg}"
+    return bundle_arg
+
+
+def _claude_target_step(manifest_path: Path, project_root: Path, *, user_scope: bool) -> str:
+    """The add-claude-to-targets step a git project's declared route needs.
+
+    Inside git the team's apm.yml ``targets:`` decides deployment, so when
+    it omits claude the declared folder would never deploy there; outside
+    git, in user scope, or with no explicit declaration, the printed
+    ``--target claude`` install already selects it.
+    """
+    if user_scope:
+        return ""
+    from .overlay_state import in_git_checkout
+
+    if not in_git_checkout(project_root):
+        return ""
+    from ..models.manifest_targets import read_manifest_target_declaration
+
+    declaration = read_manifest_target_declaration(manifest_path, lenient=True)
+    if declaration is None or not declaration.explicit:
+        return ""
+    if "claude" in declaration.canonical:
+        return ""
+    return ", then add 'claude' to targets in apm.yml"
 
 
 def _archive_root(bundle_info: Any, bundle_arg: str) -> tuple[str, bool]:
