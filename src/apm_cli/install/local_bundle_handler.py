@@ -35,6 +35,7 @@ from .local_bundle_flags import refuse_rejected_flags
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .local_bundle_paths import list_dry_run, refused_preview
 from .local_bundle_pending import BundleRecordStage, write_ahead
+from .local_bundle_plugin_root_mcp import refuse_plugin_root_bundle_mcp
 from .phases.targets import deploy_with_selected_roots
 from .skill_path_migration import migrate_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -263,6 +264,15 @@ def install_local_bundle(  # noqa: PLR0913
             dry_run=dry_run,
             fetch_result=policy_fetch_result,
             bundled_deps=with_path_subject(policy_subjects, bundle_arg),
+        )
+        refuse_plugin_root_bundle_mcp(
+            bundle_info,
+            bundle_arg,
+            bundle_mcp_deps,
+            targets,
+            manifest_path=get_manifest_path(scope),
+            project_root=project_root,
+            user_scope=global_,
         )
         warn_all(logger, approval_notices)  # only once policy admits the bundle (#7341)
         from .commit_gate import judge_bundle_manifest_scripts

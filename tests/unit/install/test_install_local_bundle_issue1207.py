@@ -794,3 +794,251 @@ class TestNestedInstructionStaging:
         # Real files exist on disk.
         assert (project / "apm_modules/ai/.apm/instructions/a/x.md").read_text() == "# A\n"
         assert (project / "apm_modules/ai/.apm/instructions/b/x.md").read_text() == "# B\n"
+
+
+class TestPluginRootBundleMcpRefusal:
+    """#6823: every field that can carry the placeholder refuses; a server no
+    MCP-capable target receives does not."""
+
+    @staticmethod
+    def _dep(**spec):
+        from apm_cli.models.dependency.mcp import MCPDependency
+
+        return MCPDependency.from_dict(
+            {"name": "srv", "registry": False, "transport": "stdio", **spec}
+        )
+
+    @staticmethod
+    def _refuse(tmp_path: Path, bundle, bundle_arg: str, dep, targets, *, user_scope=False):
+        from apm_cli.install.local_bundle_plugin_root_mcp import refuse_plugin_root_bundle_mcp
+
+        return refuse_plugin_root_bundle_mcp(
+            bundle,
+            bundle_arg,
+            [dep],
+            targets,
+            manifest_path=tmp_path / "apm.yml",
+            project_root=tmp_path,
+            user_scope=user_scope,
+        )
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/server.js"]},
+            {"command": "node", "env": {"ROOT": "${CLAUDE_PLUGIN_ROOT}"}},
+            {"command": "node", "cwd": "${CLAUDE_PLUGIN_ROOT}"},
+            {"command": "node", "extra": {"root": "${CLAUDE_PLUGIN_ROOT}"}},
+            {"command": "node", "env": {"${CLAUDE_PLUGIN_ROOT}": "x"}},
+            {"command": "node", "headers": {"${CLAUDE_PLUGIN_ROOT}/h": "y"}},
+            {"command": "node", "extra": {"${CLAUDE_PLUGIN_ROOT}": "z"}},
+        ],
+    )
+    def test_placeholder_in_any_field_refuses(self, tmp_path: Path, spec: dict) -> None:
+        from apm_cli.install.errors import DirectDependencyError
+
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, "./bundle", self._dep(**spec), [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        assert "'srv'" in output and "${CLAUDE_PLUGIN_ROOT}" in output, output
+        assert "Nothing was installed" in output, output
+        assert '- path: "./bundle"' in output, output
+        assert list(tmp_path.iterdir()) == []
+
+    def test_server_for_another_target_does_not_refuse(self, tmp_path: Path) -> None:
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server", targets=["cursor"])
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        result = self._refuse(tmp_path, bundle, "./bundle", dep, [KNOWN_TARGETS["claude"]])
+        assert result is None
+        assert list(tmp_path.iterdir()) == []
+
+    def test_no_mcp_capable_target_does_not_refuse(self, tmp_path: Path) -> None:
+        """grok-build receives no MCP config, so the bundle installs as today."""
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        result = self._refuse(tmp_path, bundle, "./bundle", dep, [KNOWN_TARGETS["grok-build"]])
+        assert result is None
+        assert list(tmp_path.iterdir()) == []
+
+    def test_mixed_mcp_and_non_mcp_targets_still_refuse(self, tmp_path: Path) -> None:
+        from apm_cli.install.errors import DirectDependencyError
+
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        targets = [KNOWN_TARGETS["grok-build"], KNOWN_TARGETS["claude"]]
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, "./bundle", dep, targets)
+        assert "'srv'" in str(excinfo.value), str(excinfo.value)
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("archive", "folder", "extract"),
+        [
+            (
+                "flat-plugin.zip",
+                "flat-plugin",
+                "python3 -m zipfile -e ./flat-plugin.zip flat-plugin",
+            ),
+            (
+                "flat-plugin.tar.gz",
+                "flat-plugin",
+                "mkdir -p flat-plugin && tar -xzf ./flat-plugin.tar.gz -C flat-plugin",
+            ),
+            (
+                "flat-plugin.tgz",
+                "flat-plugin",
+                "mkdir -p flat-plugin && tar -xzf ./flat-plugin.tgz -C flat-plugin",
+            ),
+        ],
+    )
+    def test_flat_archive_declares_a_folder_named_after_the_archive(
+        self, tmp_path: Path, archive: str, folder: str, extract: str
+    ) -> None:
+        """plugin.json at the archive root: the steps create the declared folder."""
+        from apm_cli.install.errors import DirectDependencyError
+
+        extracted = tmp_path / "apm-local-bundle-random"
+        bundle = types.SimpleNamespace(
+            is_archive=True, source_dir=extracted, temp_dir=extracted, package_id="srv"
+        )
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/skills/hello/server")
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, f"./{archive}", dep, [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        assert "apm-local-bundle-" not in output, output
+        assert f"'{extract}'" in output, output
+        assert f'- path: "./{folder}"' in output, output
+        if archive.endswith(".zip"):
+            assert f"'chmod +x {folder}/skills/hello/server'" in output, output
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("spec", "chmod"),
+        [
+            (
+                {"command": "${CLAUDE_PLUGIN_ROOT}/skills/hello/server"},
+                "'chmod +x flat-plugin/skills/hello/server'",
+            ),
+            (
+                {
+                    "command": "${CLAUDE_PLUGIN_ROOT}/skills/hello/server",
+                    "args": ["${CLAUDE_PLUGIN_ROOT}/data/missing.txt"],
+                    "env": {"DATA": "${CLAUDE_PLUGIN_ROOT}/data/missing.txt"},
+                },
+                "'chmod +x flat-plugin/skills/hello/server'",
+            ),
+            (
+                {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/skills/hello/server.js"]},
+                None,
+            ),
+            (
+                {
+                    "command": "${CLAUDE_PLUGIN_ROOT}/skills/hello/server file",
+                    "args": ["--serve"],
+                },
+                "\"chmod +x 'flat-plugin/skills/hello/server file'\"",
+            ),
+            ({"command": "${CLAUDE_PLUGIN_ROOT}/"}, None),
+        ],
+    )
+    def test_printed_chmod_names_only_the_command_path(
+        self, tmp_path: Path, spec: dict, chmod: str | None
+    ) -> None:
+        """Only the executed command file gets a chmod line (#8055 review):
+        args/env are read, not executed, and the whole command value is
+        named, quoted, never truncated at a space."""
+        from apm_cli.install.errors import DirectDependencyError
+
+        extracted = tmp_path / "apm-local-bundle-random"
+        bundle = types.SimpleNamespace(
+            is_archive=True, source_dir=extracted, temp_dir=extracted, package_id="srv"
+        )
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(
+                tmp_path, bundle, "./flat-plugin.zip", self._dep(**spec), [KNOWN_TARGETS["claude"]]
+            )
+        output = str(excinfo.value)
+        if chmod is None:
+            assert "chmod" not in output, output
+        else:
+            assert chmod in output, output
+            assert "missing.txt" not in output, output
+        assert list(tmp_path.iterdir()) == []
+
+    def test_accented_folder_name_round_trips_through_the_declaration(self, tmp_path: Path) -> None:
+        """The - path: value is json.dumps of the original, so YAML restores it."""
+        import re
+
+        from apm_cli.install.errors import DirectDependencyError
+
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, "./caf\u00e9-plugin", dep, [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        assert output.isascii(), output
+        match = re.search(r"- path: (\"(?:[^\"\\]|\\.)*\")", output)
+        assert match, output
+        declared = yaml.safe_load(f"path: {match.group(1)}")["path"]
+        assert declared == "./caf\u00e9-plugin", output
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("targets", "in_git", "step"),
+        [
+            ("[copilot]", True, True),
+            ("[claude]", True, False),
+            ("[copilot]", False, False),
+        ],
+    )
+    def test_claude_target_step_only_for_git_project_missing_claude(
+        self, tmp_path: Path, targets: str, in_git: bool, step: bool
+    ) -> None:
+        """In a git project whose apm.yml targets omit claude, the printed
+        steps must add claude to targets, or the declared route never
+        deploys to claude for the team (#8055 review)."""
+        from apm_cli.install.errors import DirectDependencyError
+
+        (tmp_path / "apm.yml").write_text(
+            f"name: consumer\nversion: 1.0.0\ntargets: {targets}\n", encoding="utf-8"
+        )
+        if in_git:
+            (tmp_path / ".git").mkdir()
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, "./bundle", dep, [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        assert ("add 'claude' to targets in apm.yml" in output) is step, output
+        assert '- path: "./bundle"' in output, output
+
+    @pytest.mark.parametrize(
+        ("bundle_arg", "declared"),
+        [
+            ("my-plugin", "./my-plugin"),
+            ("my-plugin/", "./my-plugin/"),
+            ("sub/my-plugin", "./sub/my-plugin"),
+            ("./my-plugin", "./my-plugin"),
+            ("../my-plugin", "../my-plugin"),
+            ("~/my-plugin", "~/my-plugin"),
+        ],
+    )
+    def test_folder_declares_as_a_local_path(
+        self, tmp_path: Path, bundle_arg: str, declared: str
+    ) -> None:
+        """A folder that is not already a local path must print with ./, or
+        the declaration reads as a package name instead of the folder beside
+        apm.yml (#8055 review): a bare name, a trailing slash and a nested
+        relative path all need the prefix."""
+        from apm_cli.install.errors import DirectDependencyError
+        from apm_cli.models.dependency.reference import DependencyReference
+
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, bundle_arg, dep, [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        assert f'- path: "{declared}"' in output, output
+        assert DependencyReference.is_local_path(declared), declared
+        assert list(tmp_path.iterdir()) == []

@@ -132,3 +132,25 @@ def test_portable_rewrite_rejects_any_other_entry(native_args: list[str]) -> Non
     assert not portable_rewrite_equivalent(
         recorded, {"command": "node", "args": [f"{_REF}/apm_modules/acme/synth/server.js"]}, None
     )
+
+
+def test_placeholder_only_in_a_dict_key_is_detected_but_not_rendered(tmp_path: Path) -> None:
+    """#6823: an env/header name carrying the placeholder is still a reference.
+
+    Detection sees the key, so the bundle route refuses the server instead of
+    writing it loose unresolved. The declared route leaves keys as authored
+    (expanding them is out of scope), so its render is byte-identical.
+    """
+    import json
+
+    from apm_cli.deps.plugin_root_render import contains_plugin_root, render_plugin_root
+
+    authored = {"env": {"${CLAUDE_PLUGIN_ROOT}": "x"}, "headers": {"${CLAUDE_PLUGIN_ROOT}/h": "y"}}
+    assert contains_plugin_root(authored) is True
+    rendered = render_plugin_root(
+        authored, plugin_root="/pkg/root", project_root=None, project_relative=False
+    )
+    assert rendered == authored
+    written = tmp_path / "rendered.json"
+    written.write_text(json.dumps(rendered, sort_keys=True), encoding="utf-8")
+    assert written.read_text(encoding="utf-8") == json.dumps(authored, sort_keys=True)

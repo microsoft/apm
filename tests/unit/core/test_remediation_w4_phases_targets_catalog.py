@@ -120,6 +120,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py (#7261)",
     "local-bundle-uninstall-slot-move": "printed steps followed as printed by "
     "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py (#7277)",
+    "packed-bundle-plugin-root-mcp": "printed steps executed at both scopes for a folder "
+    "and an archive by tests/integration/test_packed_bundle_plugin_root_mcp_lifecycle.py "
+    "(#6823)",
 }
 
 
