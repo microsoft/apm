@@ -1304,7 +1304,7 @@ class GitCache:
                     check=True,
                 )
                 # This run's contact (#7483) is origin only while the blobs are fetched.
-                contact = self._contacts.get(url) if promisor_url else None
+                contact = None  # MUTANT: blob fetch through the canonical origin
                 if promisor_url:
                     # Point origin at the real upstream (clone set it to the
                     # local bare). Single config call; the other two promisor
