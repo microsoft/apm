@@ -237,6 +237,30 @@ def test_install_dev_moves_a_production_declaration_with_its_fields(
     assert data["devDependencies"]["apm"] == [declared]
 
 
+@pytest.mark.parametrize("declared", [_RESTRICTED, "acme/c#v1.0.0"], ids=["restricted", "pin"])
+def test_install_dev_keeps_a_refused_declaration_where_it_was(
+    tmp_path: Path, declared: object
+) -> None:
+    """#8002: a refused request keeps its declaration and position; accepted ones move."""
+    manifest = tmp_path / "apm.yml"
+    dump_yaml_roundtrip(
+        {
+            "name": "p",
+            "version": "1.0.0",
+            "registries": {"internal": {"url": "https://r.example"}},
+            "dependencies": {"apm": ["acme/a", declared, "acme/d", "acme/e"]},
+        },
+        manifest,
+    )
+
+    # Plain http:// is refused without --allow-insecure.
+    data = _install_into(manifest, ["acme/a", "http://github.com/acme/c", "acme/e"], dev=True)
+
+    assert data["dependencies"]["apm"] == [declared, "acme/d"]
+    assert data["devDependencies"]["apm"] == ["acme/a", "acme/e"]
+    assert manifest.read_text(encoding="utf-8").count("acme/c") == 1
+
+
 @pytest.mark.parametrize(
     "declared", [_RESTRICTED, _REGISTRY, "acme/c#v1.0.0"], ids=["restricted", "registry", "pin"]
 )

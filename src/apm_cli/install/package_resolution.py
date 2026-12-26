@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from apm_cli.install import registry_wiring
+from apm_cli.install.cross_section_moves import MovedDeclaration, undo_refused_moves
 from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
 from apm_cli.models.dependency.reference_support import (
     WebSourceUrl,
@@ -886,7 +887,7 @@ class CrossSectionDeclarations:
     """Requested packages already declared in the other dependency section."""
 
     dev: bool
-    moved: tuple[str, ...] = ()
+    moved: tuple[MovedDeclaration, ...] = ()
     borrowed: tuple[tuple[int, int, str], ...] = ()
     other_deps: tuple[Any, ...] = ()
 
@@ -914,20 +915,21 @@ def borrow_cross_section_declarations(
     )
 
     other_entries = tuple(other_deps)
-    moved: builtins.list[str] = []
+    moved: builtins.list[MovedDeclaration] = []
     borrowed: builtins.list[tuple[int, int, str]] = []
-    for package in packages:
+    for request, package in enumerate(packages):
         declared = manifest_declarations_of(other_deps, [package])
         if not declared:
             continue
         identity = parse_dependency_entry(declared[0]).get_identity()
         already_declared = manifest_declarations_of(current_deps, declared[:1])
         if dev:
+            position = None if already_declared else len(current_deps)
             for declaration in declared:
                 other_deps.remove(declaration)
             if not already_declared:
                 current_deps.append(declared[0])
-            moved.append(identity)
+            moved.append(MovedDeclaration(request, identity, tuple(declared), position))
         elif not already_declared:
             index = next(i for i, entry in enumerate(other_deps) if entry is declared[0])
             borrowed.append((index, len(current_deps), identity))
@@ -940,15 +942,16 @@ def settle_cross_section_declarations(
     current_deps: builtins.list,
     other_deps: builtins.list,
     *,
+    refused: Iterable[int] = (),
     dry_run: bool = False,
     logger: Any = None,
 ) -> bool:
     """Return lent declarations to their section and report moves.
 
     A lent declaration that validation updated replaces the original at its
-    position. Returns whether apm.yml must be written for these sections.
+    position; a *refused* move is undone (#8002). Returns whether apm.yml must be written.
     """
-    changed = bool(declarations.moved)
+    changed = bool(moved := undo_refused_moves(declarations, current_deps, other_deps, refused))
     # Validation replaces entries in place, so a lent entry keeps its position even
     # when routing changed its identity. Last first: a pop shifts only later ones.
     for index, position, identity in reversed(declarations.borrowed):
@@ -959,8 +962,8 @@ def settle_cross_section_declarations(
         if logger:
             logger.progress(f"{identity} is declared in devDependencies; kept it there")
     action = "Would move" if dry_run else "Moved"
-    for identity in declarations.moved if logger else ():
-        logger.progress(f"{action} {identity} from dependencies to devDependencies")
+    for move in moved if logger else ():
+        logger.progress(f"{action} {move.identity} from dependencies to devDependencies")
     return changed
 
 
