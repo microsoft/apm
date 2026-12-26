@@ -105,6 +105,21 @@ _NATIVE_POSITIONAL = re.compile(r"\$(?:[1-9]|ARGUMENTS|@|\{@\})")
 _REFERENCE_THEN_DIGIT = re.compile(_INPUT_REFERENCE.pattern + r"(?=\d)")
 
 
+def _command_fields(metadata: dict, is_claude: bool) -> dict[str, str]:
+    """Command field -> authored key, with canonical spellings taking precedence."""
+    keys = {
+        "description": "description",
+        "allowed-tools": "allowed-tools" if "allowed-tools" in metadata else "allowedTools",
+        "model": "model",
+        "argument-hint": "argument-hint" if "argument-hint" in metadata else "argumentHint",
+    }
+    if is_claude:
+        keys.update((key, key) for key in sorted(_CLAUDE_NATIVE_COMMAND_KEYS))
+        if "input" not in metadata:
+            keys["arguments"] = "arguments"
+    return {key: original for key, original in keys.items() if original in metadata}
+
+
 def _input_style(target_name: str | None) -> str:
     """The placeholder style the target catalog declares for *target_name* (#6935): the
     one place a target's command inputs are decided; a caller with no target keeps today's."""
@@ -295,6 +310,8 @@ class CommandIntegrator(BaseIntegrator):
         self,
         source: Path,
         target_name: str | None = None,
+        *,
+        post: frontmatter.Post | None = None,
     ) -> tuple[str, frontmatter.Post, list[str], list[str]]:
         """Transform a .prompt.md file into Claude command format.
 
@@ -311,7 +328,7 @@ class CommandIntegrator(BaseIntegrator):
             ``mcp``, ``parameters`` for Cursor-specific frontmatter).
         """
         command_name, post, warnings, dropped_keys, _mapped = self._render_command_post(
-            source, target_name
+            source, target_name, post=post
         )
         return (command_name, post, warnings, dropped_keys)
 
@@ -319,6 +336,8 @@ class CommandIntegrator(BaseIntegrator):
         self,
         source: Path,
         target_name: str | None = None,
+        *,
+        post: frontmatter.Post | None = None,
     ) -> tuple[str, frontmatter.Post, list[str], list[str], list[str]]:
         """Render *source* as a command post; see ``_transform_prompt_to_command``.
 
@@ -329,7 +348,8 @@ class CommandIntegrator(BaseIntegrator):
         is_claude = target_name == "claude"
         warnings: list[str] = []
 
-        post = load_frontmatter(source)
+        if post is None:
+            post = load_frontmatter(source)
 
         # Extract command name from filename
         filename = source.name
@@ -338,30 +358,8 @@ class CommandIntegrator(BaseIntegrator):
         else:
             command_name = source.stem
 
-        # Build Claude command frontmatter (preserve existing, add Claude-specific)
-        claude_metadata = {}
-
-        # Map APM frontmatter to Claude frontmatter
-        if "description" in post.metadata:
-            claude_metadata["description"] = post.metadata["description"]
-
-        if "allowed-tools" in post.metadata:
-            claude_metadata["allowed-tools"] = post.metadata["allowed-tools"]
-        elif "allowedTools" in post.metadata:
-            claude_metadata["allowed-tools"] = post.metadata["allowedTools"]
-
-        if "model" in post.metadata:
-            claude_metadata["model"] = post.metadata["model"]
-
-        if "argument-hint" in post.metadata:
-            claude_metadata["argument-hint"] = post.metadata["argument-hint"]
-        elif "argumentHint" in post.metadata:
-            claude_metadata["argument-hint"] = post.metadata["argumentHint"]
-
-        if is_claude:
-            for key in sorted(_CLAUDE_NATIVE_COMMAND_KEYS):
-                if key in post.metadata:
-                    claude_metadata[key] = post.metadata[key]
+        fields = _command_fields(post.metadata, is_claude)
+        claude_metadata = {key: post.metadata[original] for key, original in fields.items()}
 
         # Map APM 'input' to Claude 'arguments' and 'argument-hint'
         input_names, rejected_names = _extract_input_names(post.metadata.get("input"))
@@ -376,13 +374,12 @@ class CommandIntegrator(BaseIntegrator):
             claude_metadata["arguments"] = input_names
             if "argument-hint" not in claude_metadata:
                 claude_metadata["argument-hint"] = " ".join(f"<{name}>" for name in input_names)
-        elif is_claude and "input" not in post.metadata and "arguments" in post.metadata:
-            # No 'input' at all: keep the author's native Claude 'arguments'.
-            # An authored 'input' (even empty or fully rejected) still wins.
-            claude_metadata["arguments"] = post.metadata["arguments"]
 
+        # load_frontmatter strips a fenced body. A shared prompt keeps the
+        # whitespace for source offsets and for formats that use it verbatim.
+        body = post.content.strip() if post.handler is not None else post.content
         content, input_names = _map_input_references(
-            post.content, input_names, style, target_name, command_name, warnings
+            body, input_names, style, target_name, command_name, warnings
         )
 
         # Create new post with Claude metadata
@@ -422,8 +419,13 @@ class CommandIntegrator(BaseIntegrator):
             package=pkg_name,
         )
 
-    def _warn_retained_withheld_keys(
-        self, source: Path, target_name: str, diagnostics: Any, pkg_name: str
+    def _warn_retained_command(
+        self,
+        source: Path,
+        target_name: str,
+        diagnostics: Any,
+        pkg_name: str,
+        post: frontmatter.Post | None,
     ) -> None:
         """Repeat the render's warnings when the rendered command is retained.
 
@@ -437,7 +439,7 @@ class CommandIntegrator(BaseIntegrator):
             return
         try:
             command_name, _post, warnings, dropped_keys = self._transform_prompt_to_command(
-                source, target_name
+                source, target_name, post=post
             )
         except (yaml.YAMLError, OSError, ValueError) as exc:
             # Kept by a raw-bytes match; report it per file, never abort the run.
@@ -466,6 +468,7 @@ class CommandIntegrator(BaseIntegrator):
         *,
         diagnostics: DiagnosticCollector | None = None,
         target_name: str = "claude",
+        post: frontmatter.Post | None = None,
     ) -> tuple[int, bool, bool]:
         """Integrate a prompt file as a slash command (verbatim copy with format conversion).
 
@@ -507,7 +510,7 @@ class CommandIntegrator(BaseIntegrator):
         """
         # Transform to command format
         command_name, post, warnings, dropped_keys, mapped_args = self._render_command_post(
-            source, target_name
+            source, target_name, post=post
         )
 
         # Resolve context links in content
@@ -725,6 +728,8 @@ class CommandIntegrator(BaseIntegrator):
         total_links_resolved = 0
         any_dropped_keys = False
 
+        from apm_cli.integration.prompt_integrator import _is_workflow_shape, read_deployment_prompt
+
         for prompt_file in prompt_files:
             # Skip workflow-shape prompts: they belong to the Copilot
             # App workflows table, not a slash-command directory.  This
@@ -733,16 +738,8 @@ class CommandIntegrator(BaseIntegrator):
             # ship to .claude/commands/, .cursor/commands/, .gemini/
             # commands/, .copilot/prompts/ AND the App DB.  Only the
             # last destination was correct.
-            try:
-                from apm_cli.integration.prompt_integrator import _is_workflow_shape
-
-                _meta = load_frontmatter(str(prompt_file)).metadata
-            except Exception as exc:
-                from apm_cli.utils.sealed_probe import reraise_integrity
-
-                reraise_integrity(exc)
-                _meta = {}
-            if _is_workflow_shape(_meta):
+            original, post = read_deployment_prompt(prompt_file)
+            if post is not None and _is_workflow_shape(post.metadata):
                 files_skipped += 1
                 continue
 
@@ -794,16 +791,17 @@ class CommandIntegrator(BaseIntegrator):
                 diagnostics,
                 target_paths,
                 expected_content=self._rendered_command(
-                    prompt_file, target_path, mapping, target.name
+                    prompt_file, target_path, mapping, target.name, original, post
                 ),
                 # Only a file holding the hook-free render was deployed without
                 # hooks; a kept user file or legacy adopt may carry its own.
                 on_identical=functools.partial(
-                    self._warn_retained_withheld_keys,
+                    self._warn_retained_command,
                     prompt_file,
                     target.name,
                     diagnostics,
                     pkg_name,
+                    post,
                 ),
             )
             if skip:
@@ -817,7 +815,7 @@ class CommandIntegrator(BaseIntegrator):
             if mapping.format_id == "gemini_command":
                 try:
                     raw_links = self._write_gemini_command(
-                        prompt_file, target_path, resolve_links=self.resolve_links
+                        prompt_file, target_path, resolve_links=self.resolve_links, post=post
                     )
                 except yaml.YAMLError as exc:
                     if diagnostics is not None:
@@ -851,6 +849,7 @@ class CommandIntegrator(BaseIntegrator):
                         prompt_file,
                         diagnostics=diagnostics,
                         target_name=target.name,
+                        post=post,
                     )
                 except yaml.YAMLError as exc:
                     # A malformed / over-budget frontmatter block must fail
@@ -871,6 +870,7 @@ class CommandIntegrator(BaseIntegrator):
                     files_skipped += 1
                     continue
             if not written:
+                self._missing_contexts.pop(target_path, None)
                 # Critical post-transform finding -- defense-in-depth
                 # skip already surfaced via diagnostics.security().
                 files_skipped += 1
@@ -878,6 +878,8 @@ class CommandIntegrator(BaseIntegrator):
             if had_dropped:
                 any_dropped_keys = True
             target_paths.append(target_path)
+            self._map_command_links(prompt_file, target_path, mapping, target.name, original, post)
+            self._report_missing_contexts(target_path, diagnostics)
             # Rendered bytes already on disk are adopted, not integrated (#4184).
             if prior_bytes is not None and target_path.read_bytes() == prior_bytes:
                 files_adopted += 1
@@ -944,44 +946,60 @@ class CommandIntegrator(BaseIntegrator):
             evidence=evidence,
         )
 
-    # ------------------------------------------------------------------
-    # Gemini CLI Commands (.toml format)
-    # ------------------------------------------------------------------
+    def _map_command_links(self, source, target, mapping, target_name, original, post) -> None:
+        """Map the retained command fields and body back to the authored prompt."""
+        if post is None:
+            return
+        fields = (
+            ("description",)
+            if mapping.format_id == "gemini_command"
+            else _command_fields(post.metadata, target_name == "claude").values()
+        )
+        self._map_source_links(source, target, original, post.content, fields)
 
     def _rendered_command(
-        self, source: Path, target: Path, mapping: Any, target_name: str | None = None
+        self,
+        source: Path,
+        target: Path,
+        mapping: Any,
+        target_name: str,
+        original: str,
+        post: frontmatter.Post | None,
     ) -> str | None:
-        """Return the text this integrator deploys for *source*, for the adopt check.
-
-        Commands are format-transformed, so an existing file is compared with
-        the rendered command, never the raw prompt. ``None`` when nothing is
-        on disk yet or the source cannot be rendered (the write path reports it).
-        """
-        if not target.is_file():
+        """Compare an existing command with the render of the already parsed prompt."""
+        if post is None or not target.is_file():
             return None
         try:
             if mapping.format_id == "gemini_command":
-                return self._gemini_command_text(
-                    source, target=target, resolve_links=self.resolve_links
+                rendered = self._gemini_command_text(
+                    source, target=target, resolve_links=self.resolve_links, post=post
                 )
-            _name, post, _warnings, _dropped = self._transform_prompt_to_command(
-                source, target_name
-            )
-            post.content, _links = self.resolve_links(post.content, source, target)
-            return frontmatter.dumps(post)
+            else:
+                _, command, *_ = self._transform_prompt_to_command(source, target_name, post=post)
+                command.content, _ = self.resolve_links(command.content, source, target)
+                rendered = frontmatter.dumps(command)
         except Exception:
             return None
+        self._map_command_links(source, target, mapping, target_name, original, post)
+        return rendered
+
+    # ------------------------------------------------------------------
+    # Gemini CLI Commands (.toml format)
+    # ------------------------------------------------------------------
 
     @staticmethod
     def _render_gemini_command(
         source: Path,
         target: Path | None = None,
         resolve_links: Callable[[str, Path, Path], tuple[str, int]] | None = None,
+        *,
+        post: frontmatter.Post | None = None,
     ) -> tuple[str, int]:
         """Render a ``.prompt.md`` file as Gemini CLI ``.toml`` command text and link count."""
         import toml as _toml
 
-        post = load_frontmatter(source)
+        if post is None:
+            post = load_frontmatter(source)
 
         description = post.metadata.get("description", "")
         prompt_text = post.content
@@ -1005,6 +1023,8 @@ class CommandIntegrator(BaseIntegrator):
         source: Path,
         target: Path,
         resolve_links: Callable[[str, Path, Path], tuple[str, int]] | None = None,
+        *,
+        post: frontmatter.Post | None = None,
     ) -> int:
         """Transform a ``.prompt.md`` file to Gemini CLI ``.toml`` format.
 
@@ -1015,7 +1035,7 @@ class CommandIntegrator(BaseIntegrator):
         Ref: https://geminicli.com/docs/cli/gemini-md/
         """
         text, links_resolved = CommandIntegrator._render_gemini_command(
-            source, target=target, resolve_links=resolve_links
+            source, target=target, resolve_links=resolve_links, post=post
         )
         write_seam.mkdir(target.parent, parents=True, exist_ok=True)
         BaseIntegrator.write_text_if_changed(target, text)
@@ -1026,10 +1046,12 @@ class CommandIntegrator(BaseIntegrator):
         source: Path,
         target: Path | None = None,
         resolve_links: Callable[[str, Path, Path], tuple[str, int]] | None = None,
+        *,
+        post: frontmatter.Post | None = None,
     ) -> str:
         """Render a ``.prompt.md`` file as Gemini CLI ``.toml`` command text."""
         text, _ = CommandIntegrator._render_gemini_command(
-            source, target=target, resolve_links=resolve_links
+            source, target=target, resolve_links=resolve_links, post=post
         )
         return text
 

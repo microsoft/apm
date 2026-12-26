@@ -5,14 +5,14 @@ import os
 import posixpath
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.compilation.link_resolver import UnifiedLinkResolver
+from apm_cli.compilation.link_resolver import MissingContextLink, UnifiedLinkResolver
 from apm_cli.core.deployment_state import MaterializationResult
 from apm_cli.core.remediation import LOCAL_FILE_UNMANAGED
 from apm_cli.core.scope import is_user_scope_source_root, links_at_user_scope
@@ -27,13 +27,13 @@ from apm_cli.utils.path_security import (
     has_symlink_component,
     logical_home_path,
 )
-from apm_cli.utils.paths import is_within, relative_to, stored_alias
+from apm_cli.utils.paths import is_within, portable_relpath, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
-from apm_cli.utils.sealed_files import member_digest
 
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
     from apm_cli.integration.cleanup import DeploymentEvidence
+    from apm_cli.utils.diagnostics import DiagnosticCollector
 
 
 # The survivor rebuild in scope (BaseIntegrator.survivor_ownership), else None.
@@ -297,20 +297,6 @@ def _kept_reason(proven_edit: bool) -> str:
     )
 
 
-def _matches_sealed(target: Path, source: Path) -> bool:
-    """Whether *target* holds the verified bytes of sealed member *source* (#5838).
-
-    The seal serves those bytes (hashing only a member whose file changed since it
-    was sealed), so an unchanged member is compared without hashing either file.
-    """
-    from apm_cli.utils.sealed_probe import verified_bytes
-
-    try:
-        return target.is_file() and target.read_bytes() == verified_bytes(source)
-    except OSError:
-        return False
-
-
 def _user_link_row(target_path: Path) -> str | None:
     """The lock row of an existing *target_path* reached through a followed -g user link.
 
@@ -368,6 +354,7 @@ class BaseIntegrator:
 
     def __init__(self):
         self.link_resolver: UnifiedLinkResolver | None = None
+        self._missing_contexts: dict[Path, tuple[Path, list[MissingContextLink]]] = {}
 
     def note_rendered_write(self, path: Path) -> None:
         """Report one final-rendered file write, never an adopted or skipped file (#3701).
@@ -833,15 +820,13 @@ class BaseIntegrator:
                     raise IsADirectoryError(
                         errno.EISDIR, os.strerror(errno.EISDIR), str(target_file)
                     )
-                # A sealed image member is judged by its verified digest, never re-read (#5838).
-                sealed_digest = member_digest(source_file)
+                matched = (
+                    self._matching_source_bytes(target_file, source_file) if unchanged else None
+                )
+                if matched is not None:
+                    self._check_retained_links(source_file, target_file, matched, diagnostics)
                 if (
-                    unchanged
-                    and (
-                        self.is_content_identical_to_source(target_file, source_file)
-                        if sealed_digest is None
-                        else _matches_sealed(target_file, source_file)
-                    )
+                    matched is not None  # Empty members can match too.
                     and not (requires_write is not None and requires_write(target_file))
                 ):
                     copied.append(target_file)
@@ -987,52 +972,37 @@ class BaseIntegrator:
         coverage (Windows also lacks the cheap unprivileged-symlink
         creation primitive that makes this race practical on POSIX).
         """
-        try:
-            if not target_path.exists() or not source_path.exists():
-                return False
-            # Cheap pre-check: reject obvious symlinks so we never even
-            # attempt the open. Race-free verification follows below via
-            # O_NOFOLLOW.
-            if target_path.is_symlink() or source_path.is_symlink():
-                return False
-            try:
-                target_bytes = _read_bytes_no_follow(target_path)
-                # A sealed member compares as its verified bytes (#5838); a member
-                # changed after its seal raises the refusal, never adopted.
-                from apm_cli.utils.sealed_probe import verified_bytes
+        matched = BaseIntegrator._matching_source_bytes(
+            target_path, source_path, lf_normalized_deploy=lf_normalized_deploy
+        )
+        return matched is not None
 
-                source_bytes = verified_bytes(source_path)
-                if source_bytes is None:
-                    source_bytes = _read_bytes_no_follow(source_path)
-            except _SymlinkRaceError:
-                # The path turned into a symlink between the pre-check
-                # and the open() -- treat as non-identical so the caller
-                # falls through to ``check_collision`` and the file is
-                # NOT adopted. Silent (no diagnostic) because adopt is
-                # an optimisation; the user-authored skip path is the
-                # safe fallback.
-                return False
-            if not lf_normalized_deploy:
-                # Byte-preserving deployer: deployed bytes equal source
-                # bytes verbatim, so "identical" is raw byte identity.
-                return target_bytes == source_bytes
-            # LF-normalizing deployer: the target is identical iff it equals
-            # what ``write_text_lf`` would write -- the LF-normalized source.
-            # No raw-byte short-circuit: a stale CRLF target whose raw bytes
-            # match a CRLF source must still be rewritten to LF, not adopted
-            # (apm#1889).
-            try:
-                normalized_source = normalize_crlf_to_lf(source_bytes.decode("utf-8")).encode(
-                    "utf-8"
-                )
-            except UnicodeDecodeError:
-                # Non-UTF-8 source can't be line-normalized and
-                # ``write_text_lf`` could not have produced it; fall back to
-                # raw byte identity.
-                return target_bytes == source_bytes
-            return target_bytes == normalized_source
-        except OSError:
-            return False
+    @staticmethod
+    def _matching_source_bytes(
+        target_path: Path, source_path: Path, *, lf_normalized_deploy: bool = False
+    ) -> bytes | None:
+        """Keep the bytes already compared for diagnostics on a verbatim adoption."""
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        try:
+            if not target_path.exists() or target_path.is_symlink():
+                return None
+            # Ask the seal first: a synthesized member need not exist on disk (#5838).
+            source_bytes = verified_bytes(source_path)
+            if source_bytes is None:
+                if not source_path.exists() or source_path.is_symlink():
+                    return None
+                source_bytes = _read_bytes_no_follow(source_path)
+            target_bytes = _read_bytes_no_follow(target_path)
+            if lf_normalized_deploy:
+                # Only compare against what write_text_lf would have emitted (#1889).
+                with suppress(UnicodeDecodeError):  # Non-UTF-8 files only match verbatim.
+                    source_bytes = normalize_crlf_to_lf(source_bytes.decode("utf-8")).encode(
+                        "utf-8"
+                    )
+            return target_bytes if target_bytes == source_bytes else None
+        except OSError:  # Includes a symlink race. Fall back to the normal collision check.
+            return None
 
     @staticmethod
     def try_adopt_identical(
@@ -1199,46 +1169,42 @@ class BaseIntegrator:
         # A file reached through a followed -g user link is claimed by the lock row's
         # spelling, for the collision check and the overwrite evidence alike (#7597).
         rel_path = _user_link_row(target_path) or rel_path
-        identical = (
-            self.is_content_identical_to_text(
-                target_path,
-                expected_content,
-                lf_normalized_deploy=self._LF_NORMALIZED_DEPLOY,
+        matched = None
+        if expected_content is not None:
+            identical = self.is_content_identical_to_text(
+                target_path, expected_content, lf_normalized_deploy=self._LF_NORMALIZED_DEPLOY
             )
-            if expected_content is not None
-            else self.is_content_identical_to_source(
-                target_path,
-                source_file,
-                lf_normalized_deploy=self._LF_NORMALIZED_DEPLOY,
+        else:
+            matched = self._matching_source_bytes(
+                target_path, source_file, lf_normalized_deploy=self._LF_NORMALIZED_DEPLOY
             )
-        )
-        plan = self._overwrite_plan
+            identical = matched is not None
+        # Only differing bytes contest a path; identical ones stay shared (#6610, #5048).
+        if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=not identical):
+            self._missing_contexts.pop(target_path, None)
+            return True, False
         if identical:
-            if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=False):
-                return True, False
             target_paths.append(target_path)
-            if plan is not None:
+            if self._overwrite_plan is not None:
                 # Planning records only files it would keep, and an identical
                 # file is never kept: its receipt cannot change the plan (#4381).
                 return True, False
+            if matched is not None:
+                self._check_retained_links(source_file, target_path, matched, diagnostics)
             if on_identical is not None:
                 on_identical()
+            self._report_missing_contexts(target_path, diagnostics)
             # Already receipted with these bytes: unchanged, not an adoption (RA-007).
             if self.receipted_unchanged(target_path):
                 return True, False
             # A managed file already holding the final render is APM's bytes:
             # record the receipt the skipped rewrite would have (#4184, #3701).
-            if plan is None and managed_files and rel_path.replace("\\", "/") in managed_files:
+            if managed_files and rel_path.replace("\\", "/") in managed_files:
                 self.note_rendered_write(target_path)
             return True, True
-        # Only differing bytes contest a path; identical ones stay shared (#6610, #5048).
-        if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=True):
-            return True, False
-        if self.check_collision(
+        kept = self.check_collision(
             target_path, rel_path, managed_files, force, diagnostics=diagnostics
-        ):
-            return True, False
-        kept = self.keeps_unproven_file(
+        ) or self.keeps_unproven_file(
             target_path,
             source_file,
             rel_path,
@@ -1247,6 +1213,8 @@ class BaseIntegrator:
             target_paths,
             expected_content=expected_content,
         )
+        if kept:
+            self._missing_contexts.pop(target_path, None)
         return kept, False
 
     def keeps_edited_output(
@@ -1908,6 +1876,51 @@ class BaseIntegrator:
         )
         return renderer.resolve_links if renderer.link_resolver is not None else None
 
+    def _map_source_links(
+        self,
+        source: Path,
+        target: Path,
+        original: str,
+        body: str,
+        fields: Iterable[str] = (),
+        *,
+        verbatim: bool = False,
+    ) -> None:
+        """Keep authored positions when a converter changes or drops frontmatter."""
+        if not self.link_resolver or self._overwrite_plan is not None:
+            return
+        owner, missing = self._missing_contexts.pop(target, (source, []))
+        if owner != source:
+            missing = []
+        misses = self.link_resolver.source_context_links(
+            source, original, body, fields, None if verbatim else missing
+        )
+        if misses:
+            self._missing_contexts[target] = (source, misses)
+
+    def _check_retained_links(self, source: Path, target: Path, data: bytes, diagnostics) -> None:
+        """Verbatim prompts and skills can skip rendering on reinstall (#7252)."""
+        if diagnostics is None or not self.link_resolver or self._overwrite_plan is not None:
+            return
+        self._missing_contexts.pop(target, None)
+        if misses := self.link_resolver.retained_context_links(source, data):
+            self._missing_contexts[target] = (source, misses)
+
+    def _report_missing_contexts(
+        self, target: Path, diagnostics: "DiagnosticCollector | None"
+    ) -> None:
+        """Only a written or identically retained render can warn (#7252)."""
+        pending = self._missing_contexts.pop(target, None)
+        if diagnostics is None or self._overwrite_plan is not None:
+            return
+        if not pending or not self.link_resolver:
+            diagnostics.context_links(target)
+            return
+        source, misses = pending
+        diagnostics.context_links(
+            target, portable_relpath(source, self.link_resolver.base_dir), misses
+        )
+
     def resolve_links(
         self,
         content: str,
@@ -1920,15 +1933,21 @@ class BaseIntegrator:
         Returns:
             ``(resolved_content, links_resolved_count)``
         """
+        self._missing_contexts.pop(target, None)
         if not self.link_resolver:
             return content, 0
 
+        missing: list[MissingContextLink] = []
         resolved = self.link_resolver.resolve_links_for_installation(
             content=content,
             source_file=source,
             target_file=target,
             preserved_source_root=preserved_source_root,
+            missing_contexts=missing if self._overwrite_plan is None else None,
         )
+        # Instruction preflight can prepare several targets before any writes.
+        if missing:
+            self._missing_contexts[target] = (source, missing)
         if resolved == content:
             return content, 0
 

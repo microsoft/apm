@@ -986,6 +986,44 @@ def _mapping_scalar_text(
     return memo.get(id(root))
 
 
+def frontmatter_value_spans(text: str, keys: Iterable[str]) -> list[tuple[int, int, str]]:
+    """Source ranges and decoded scalars of retained fields, excluding YAML comments."""
+    normalized = text.lstrip("\ufeff")
+    if not _BOUNDED_FRONTMATTER_HANDLER.detect(normalized):
+        return []
+    try:
+        document, _ = _BOUNDED_FRONTMATTER_HANDLER.split(normalized)
+        loader = _BoundedSafeLoader(document)
+        try:
+            node = loader.get_single_node()
+            if not isinstance(node, yaml.MappingNode):
+                return []
+            loader.flatten_mapping(node)
+        finally:
+            loader.dispose()
+    except (yaml.YAMLError, ValueError, IndexError, RecursionError):
+        return []
+    start = text.index(document)
+    values = {k.value: v for k, v in node.value if isinstance(k, yaml.ScalarNode)}
+    pending = [values[key] for key in keys if key in values]
+    spans = []
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if value in seen:  # An anchor may be shared or recursive.
+            continue
+        seen.add(value)
+        if isinstance(value, yaml.ScalarNode):
+            spans.append(
+                (start + value.start_mark.index, start + value.end_mark.index, value.value)
+            )
+        elif isinstance(value, yaml.SequenceNode):
+            pending.extend(value.value)
+        elif isinstance(value, yaml.MappingNode):
+            pending.extend(child for _, child in value.value)
+    return sorted(spans)
+
+
 def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
     """Every *key* value's scalar text in Markdown file *path*'s frontmatter, unresolved.
 
@@ -1017,7 +1055,7 @@ def frontmatter_scalar_texts(path: Path, key: str) -> list[str]:
     return [value for value in found if value is not None]
 
 
-def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
+def loads_frontmatter(text: str, *, preserve_body: bool = False, from_path: bool = False) -> Any:
     """Parse Markdown text through the bounded handler.
 
     ``preserve_body`` retains body whitespace after consuming the delimiter's
@@ -1026,6 +1064,9 @@ def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
     """
     import frontmatter
 
+    if from_path:
+        # Match load_frontmatter's utf-8-sig path decoding for already-read UTF-8 text.
+        text = text.removeprefix("\ufeff")
     text = text.removeprefix("\ufeff")
     if not _BOUNDED_FRONTMATTER_HANDLER.detect(text):
         return frontmatter.Post(text)

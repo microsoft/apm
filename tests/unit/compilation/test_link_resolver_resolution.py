@@ -539,3 +539,74 @@ def test_an_external_replay_root_renders_where_install_deployed_it(tmp_path: Pat
     assert frame.to_replay(home / ".claude" / skill) is None
     scratch_target, live_target = frame
     assert (scratch_target, live_target) == (scratch, home)
+
+
+class TestMissingInstallContexts:
+    """#7252: only a miss in install's context lookup produces a warning."""
+
+    def test_yaml_escapes_preserve_authored_link_positions(self, tmp_path: Path) -> None:
+        source = _instruction(tmp_path, "shared")
+        resolver = _registered(tmp_path, _shipped(tmp_path, "shared"))
+        text = (
+            "---\ndescription: &info # [comment]\n"
+            '  "\\u005bfirst\\u005d(guide.context.md) [ok](arch.context.md) '
+            '[path](g\\u0075ide.context.md) [a \\\\[b](guide.context.md)"\n---\n'
+        )
+        misses = resolver.source_context_links(source, text, "", ("description",), [])
+        assert [(m.label, m.position) for m in misses] == [
+            ("first", text.index("\\u005d")),
+            ("path", text.index("](g\\u0075ide")),
+            (r"a \[b", text.index("](guide.context.md)")),
+        ]
+
+    def test_collects_misses_during_the_existing_lookup(self, tmp_path: Path, monkeypatch) -> None:
+        source = _instruction(tmp_path, "shared")
+        resolver = _registered(tmp_path, _shipped(tmp_path, "shared"))
+        target = tmp_path / "deployed" / "rules.md"
+        content = (
+            "[guide](../README.md) [fragment](#missing.context.md) "
+            "[url](https://example.com/missing.context.md) [anchor](gone.context.md#intro) "
+            "[query](gone.context.md?x=1) [registry](../wrong/arch.context.md) "
+            "``[`example`](example.context.md)`` [memo](../memory/absent.memory.md)"
+        )
+        # Compare to the same render without diagnostics, including filesystem probes.
+        probes = []
+        stat = Path.stat
+
+        def track(path, *args, **kwargs):
+            probes.append(path)
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", track)
+        expected = resolver.resolve_links_for_installation(content, source, target)
+        baseline = probes.copy()
+        probes.clear()
+        missing = []
+        actual = resolver.resolve_links_for_installation(
+            content, source, target, missing_contexts=missing
+        )
+        assert probes == baseline
+        assert actual == expected
+        (miss,) = missing
+        assert miss.position == content.index("](../memory/")
+        assert (
+            miss.message == "Referenced file not found: ../memory/absent.memory.md (in link 'memo')"
+        )
+
+    def test_existing_file_without_a_relative_path_is_not_missing(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        source = _instruction(tmp_path, "shared")
+        resolver = _registered(tmp_path, _shipped(tmp_path, "shared"))
+        monkeypatch.setattr(
+            "apm_cli.compilation.link_resolver.portable_link_relpath", lambda *_: None
+        )
+        content = "[arch](../context/arch.context.md)"
+        missing = []
+        assert (
+            resolver.resolve_links_for_installation(
+                content, source, tmp_path / "out.md", missing_contexts=missing
+            )
+            == content
+        )
+        assert missing == []
