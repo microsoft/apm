@@ -656,7 +656,7 @@ def narrow_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("narrow_terminal")
 @pytest.mark.parametrize("helper", ["_rich_error", "_rich_warning", "_rich_info"])
-@pytest.mark.parametrize("program", ["apm approve", "rm -r"])
+@pytest.mark.parametrize("program", ["apm approve", "rm -r", "mkdir -p"])
 def test_narrow_terminal_never_splits_a_printed_command(
     capsys: pytest.CaptureFixture[str], helper: str, program: str
 ) -> None:
@@ -680,12 +680,31 @@ def test_narrow_terminal_never_splits_an_indented_command(
 
 
 @pytest.mark.usefixtures("narrow_terminal")
-def test_narrow_terminal_still_wraps_text_that_only_names_a_tool(
+def test_narrow_terminal_never_splits_the_mkdir_instructions_hint(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The compile hint's mkdir command stays copy-pasteable at 40 columns (#8007)."""
     from apm_cli.utils.console import _rich_info
 
-    message = "The .apm folder is tracked, so git shows each file that APM writes there."
+    hint = "   2. Or create local instructions: mkdir -p .apm/instructions"
+    _rich_info(hint, symbol="info")
+    assert f"[i] {hint}\n" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("narrow_terminal")
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The .apm folder is tracked, so git shows each file that APM writes there.",
+        "APM can mkdir the folder for you when it is missing from this project.",
+    ],
+)
+def test_narrow_terminal_still_wraps_text_that_only_names_a_tool(
+    capsys: pytest.CaptureFixture[str], message: str
+) -> None:
+    """Prose naming git/mkdir is not a printed command, so it wraps (#8007)."""
+    from apm_cli.utils.console import _rich_info
+
     _rich_info(message)
     out = capsys.readouterr().out
     assert "\n" in out.strip()
