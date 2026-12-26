@@ -79,6 +79,7 @@ from apm_cli.install.drift_render import (
     render_drift_text as render_drift_text,
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
+    HookRecordReplay,
     ReplayBinPosture,
     _assert_scratch_bound,
     _clear_path,
@@ -87,8 +88,12 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _only_retired_sources_differ,
     _owned_entries_by_source,
     _walk_managed,
+    merged_config_paths,
+    own_hook_entries_remain,
+    own_scope,
     replay_skill_winners,
     unrecorded_bin_findings,
+    without_personal,
 )
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.skill_winners import ranked
@@ -151,6 +156,7 @@ class DriftFinding:
     # deploys: 'apm install' retires them, so never a local edit (RA-028).
     owned_entries_only: bool = False
     kept_unaccounted: bool = False  # a kept hook entry no lock row accounts for (#6260)
+    lost_record: str = ""  # the hook config whose missing or unreadable record this is (#7233)
 
 
 # Errors
@@ -860,8 +866,6 @@ def diff_scratch_against_project(
     scratch_root = scratch_root.resolve()
     project_root = project_root.resolve()
     governed = governed_roots if governed_roots is not None else _governed_root_dirs(targets)
-    from apm_cli.install.drift_replay_support import merged_config_paths, without_personal
-
     scratch_files = without_personal(project_root, _walk_managed(scratch_root, governed))
     # A -g audit reads a config link -g writes through; scope from the targets (#5587).
     user_scope = any(getattr(target, "user_scope", False) is True for target in targets or ())
@@ -870,11 +874,6 @@ def diff_scratch_against_project(
     project_files = without_personal(project_root, walked)
     # Hook merge targets (shared with the user, never in deployed_files) are never
     # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars too.
-    from apm_cli.install.drift_replay_support import (
-        HookRecordReplay,
-        own_hook_entries_remain,
-        own_scope,
-    )
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
 
     merge_config_specs = merge_hook_config_projection_specs(targets)
@@ -935,7 +934,7 @@ def diff_scratch_against_project(
         scratch_files = {r: p for r, p in scratch_files.items() if not _is_canvas(r)}
         project_files = {r: p for r, p in project_files.items() if not _is_canvas(r)}
 
-    findings: list[DriftFinding] = []
+    findings = hook_records.take_lost(scratch_files, project_files)
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.utils.diagnostics import DiagnosticCollector
 

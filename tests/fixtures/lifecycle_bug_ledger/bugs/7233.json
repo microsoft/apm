@@ -1,0 +1,23 @@
+{
+  "issue": 7233,
+  "pr": 8044,
+  "fixed_in": "Unreleased",
+  "summary": "With the hook ownership record (such as .claude/apm-hooks.json) missing or unreadable, apm audit called the untouched settings file modified and told the user to edit it. Audit now names the record, says it cannot verify APM's entries in that settings file, and prints the step that restores the record: apm install, after moving an unreadable record aside, since install refuses to change it. A settings file that lost a locked hook is still called modified.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_lost_hook_record_audit_lifecycle.py::test_a_lost_hook_record_is_named_and_the_printed_remedy_restores_it",
+    "tests/integration/test_lost_hook_record_audit_lifecycle.py::test_a_record_apm_cannot_use_is_named_not_the_settings_file",
+    "tests/integration/test_lost_hook_record_audit_lifecycle.py::test_a_lost_user_record_names_the_g_step_that_converges",
+    "tests/integration/test_lost_hook_record_audit_lifecycle.py::test_a_lost_record_does_not_hide_an_edited_hook",
+    "tests/integration/test_lost_hook_record_audit_lifecycle.py::test_a_lost_record_does_not_hide_a_settings_file_that_is_not_json",
+    "tests/integration/test_lost_hook_record_audit_lifecycle.py::test_a_lost_record_git_does_not_track_still_fails_the_audit"
+  ],
+  "why_missed": "The lost-record cells asserted the install side and audit's exit code, never which file the drift finding or its hint named.",
+  "negative_control": "Run against the 9f160127 source, 18 cells fail: both states on every merged hook target, the three records APM cannot use, both -g states, both states beside an edited hook and the record git does not track. The six that pass are the controls: an entry edited beside a present record is still modified, and so is a settings file that is not JSON."
+}

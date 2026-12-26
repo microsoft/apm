@@ -411,14 +411,14 @@ def build_patch_export(
     """
     from ..deps.lockfile import _SELF_KEY
     from ..install.drift import CacheMissError, _materialize_install_path
-    from ..install.local_edits import is_upstream_package
+    from ..install.local_edits import is_local_edit, is_upstream_package
 
     result_exported: list[ExportedEdit] = []
     result_skipped: list[SkippedEdit] = []
     patches: dict[str, str] = {}
 
     dir_prefixes = _dir_prefix_table(lockfile)
-    modified = [f for f in findings if f.kind == "modified" and not f.owned_entries_only]
+    modified = [f for f in findings if is_local_edit(f)]
     by_package: dict[str, list[DriftFinding]] = {}
     for finding in modified:
         key = _resolve_package_key(finding.path, finding.package, dir_prefixes)

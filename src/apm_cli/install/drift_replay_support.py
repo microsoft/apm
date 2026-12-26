@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.drift import DriftFinding
 
 
 def _owned_entries_by_source(canonical: bytes) -> dict[str | None, list[str]]:
@@ -259,6 +260,75 @@ class HookRecordReplay:
             return self.expected_record(rel) == b"{}"
         except (OSError, ValueError, TypeError):
             return False
+
+    def take_lost(
+        self, scratch_files: dict[str, Path], project_files: dict[str, Path]
+    ) -> list[DriftFinding]:
+        """Report each lost record, and take it out of both trees with the config it covers.
+
+        Without its record nobody can tell which entries in a merged config are
+        APM's: comparing it would call an untouched file modified (#7233). A config
+        that no longer holds each replayed hook stays: that shows without a record.
+        """
+        from apm_cli.install.drift import DriftFinding
+
+        found = []
+        for config, (record, _) in self.specs.items():
+            if config not in scratch_files or config not in project_files:
+                continue
+            if not (kind := self._lost_kind(record)):
+                continue
+            found.append(DriftFinding(path=record, kind=kind, lost_record=config))
+            unverified = [record, config] if self._holds_replayed(config) else [record]
+            for files in (scratch_files, project_files):
+                for rel in unverified:
+                    files.pop(rel, None)
+        return found
+
+    def _lost_kind(self, record_rel: str) -> str:
+        """``unintegrated`` for a missing record, ``modified`` for one APM cannot use, else ``""``.
+
+        A record rightly missing is not lost, and install reads the same way: it
+        refuses a record it cannot read (#7843) or whose owner is not text (#7890).
+        """
+        from apm_cli.integration.hook_config_ownership import read_merge_record
+        from apm_cli.integration.hook_event_validation import _refuse_non_text_marker
+
+        path = self.project_root / record_rel
+        if not os.path.lexists(path):
+            return "" if self.expects_none(record_rel) else "unintegrated"
+        try:
+            record = read_merge_record(path, self.project_root, user_scope=False)
+            _refuse_non_text_marker(record, path)
+        except (OSError, ValueError, TypeError):
+            return "modified"
+        malformed = any(rows and not isinstance(rows, list) for rows in record.values())
+        return "modified" if malformed else ""
+
+    def _holds_replayed(self, config_rel: str) -> bool:
+        """Whether a merged config is well formed and holds each replayed hook, whoever owns it."""
+        from apm_cli.integration.hook_ownership import (
+            _content_key,
+            project_apm_owned_hook_entries,
+            read_hook_object,
+        )
+        from apm_cli.utils.normalization import _normalize
+        from apm_cli.utils.path_security import read_regular_file
+
+        sidecar_rel, container = self.specs[config_rel]
+        path = self.project_root / config_rel
+        try:
+            raw = read_regular_file(path, follow_links=True)  # sealed-source-exempt: hook config
+            project_apm_owned_hook_entries(_normalize(raw), b"{}", container)
+        except (OSError, ValueError):
+            return False
+        replayed = read_hook_object(self.scratch_root / sidecar_rel)
+        live = read_hook_object(path).get(container)
+
+        def contents(events, event: str) -> Counter:
+            return Counter(map(_content_key, _hook_rows(events, event)))
+
+        return all(contents(replayed, event) <= contents(live, event) for event in replayed)
 
     def expected(self, config_rel: str) -> bytes:
         """The replayed record of *config_rel*, less each row an unowned entry satisfies."""

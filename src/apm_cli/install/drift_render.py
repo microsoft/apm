@@ -10,6 +10,7 @@ import click
 
 from apm_cli.core.command_logger import CommandLogger
 from apm_cli.core.remediation import (
+    RESTORE_EDITED,
     RESYNC_AFTER_UNMANAGED_CONFLICT,
     RESYNC_DEPLOYED,
     RESYNC_UNRECORDED,
@@ -22,6 +23,7 @@ from apm_cli.install.local_edits import (
     edited_file_remediations,
     exportable_edit_paths,
     install_keeps_edit,
+    is_local_edit,
     is_merged_hook_config,
     local_edit_hint,
     merged_entry_remediation,
@@ -88,6 +90,14 @@ RETIRED_HOOK_ENTRIES_CAUSE = "APM-owned hook entries retired by an executables d
 KEPT_UNACCOUNTED_CAUSE = "a hook entry no locked or declared dependency accounts for"
 
 
+def lost_record_note(finding: DriftFinding) -> str:
+    """Why a missing or unreadable hook ownership record fails audit, else ``""`` (#7233)."""
+    if not finding.lost_record:
+        return ""
+    state = "missing" if finding.kind == "unintegrated" else "unreadable"
+    return f" (record {state}: APM cannot verify its hook entries in {finding.lost_record})"
+
+
 def _inline_diff_for(scratch_path: Path, project_path: Path) -> str:
     """Build an inline diff hint, capped to keep findings compact."""
     try:
@@ -145,6 +155,7 @@ def render_drift_text(
         lines.append(f"  {kind} ({len(items)}):")
         for item in items:
             suffix = f"  [{item.package}]" if item.package else ""
+            suffix += lost_record_note(item)
             if item.kept_unaccounted:
                 suffix += f" ({KEPT_UNACCOUNTED_CAUSE})"
             elif item.owned_entries_only:
@@ -158,10 +169,17 @@ def render_drift_text(
     unedited = unedited_modified_paths(findings, lockfile, project_root)
     exportable = exportable_edit_paths(findings, lockfile, unedited=unedited)
     exportable = [path for path in exportable if not is_merged_hook_config(path)]  # R191
-    if exportable and not _user_scope(project_root):  # export-patch reads the project lock
+    user_scope = _user_scope(project_root)
+    if exportable and not user_scope:  # export-patch reads the project lock
         overwritten = sum(1 for path in exportable if not install_keeps_edit(path))
         hint = local_edit_hint(len(exportable), overwritten=overwritten)
         lines.append(f"  {STATUS_SYMBOLS['info']} {hint}")
+
+    # Install refuses a record it cannot read (#7843), so that file goes first (#7233).
+    unreadable = [item for item in by_kind.get("modified", []) if item.lost_record]
+    for item in unreadable:
+        remedy = RESTORE_EDITED.bind(subject=item.path).for_scope(user_scope=user_scope)
+        lines.append(printable_ascii_text(f"  {STATUS_SYMBOLS['info']} {remedy.sentence()}"))
 
     if by_kind.get("unmanaged-conflict"):
         lines.append(
@@ -178,13 +196,10 @@ def render_drift_text(
         # A file whose bytes still match the lock is an edit too unless a retired
         # renderer proves it (mark_stale re-kinds those): its hash may have been edited
         # with it, so it gets the restore remedy, never a rendering change (RA-020).
-        edited = [
-            finding for finding in by_kind.get("modified", []) if not finding.owned_entries_only
-        ]
+        edited = [finding for finding in findings if is_local_edit(finding)]
         # A merged hook config gets the entry-level remedy, never a file move (R191).
         from apm_cli.core.scope import get_workspace_deploy_root
 
-        user_scope = _user_scope(project_root)
         deploy_root = get_workspace_deploy_root(project_root) if project_root else Path(".")
         for finding in (item for item in edited if is_merged_hook_config(item.path)):
             remedy = merged_entry_remediation(finding.path, "edited", deploy_root, user_scope)
@@ -200,7 +215,7 @@ def render_drift_text(
         manual = _kept_hook_remedies(findings, deploy_root, user_scope)
         for remedy in dict.fromkeys(line for remedies in manual.values() for line in remedies):
             lines.append(f"  {STATUS_SYMBOLS['info']} {remedy}")
-        if len(edited) + len(manual) < len(findings):
+        if len(edited) + len(manual) + len(unreadable) < len(findings):
             remedy = _resync_remedy(findings, user_scope)
             lines.append(f"  {STATUS_SYMBOLS['info']} {remedy.sentence()}")
     return "\n".join(lines).rstrip() + "\n"
@@ -259,7 +274,9 @@ def render_drift_sarif(findings: list[DriftFinding]) -> list[dict]:
                 if finding.kind in {"modified", "unrecorded", "unmanaged-conflict"}
                 else "warning"
             ),
-            "message": {"text": f"drift ({finding.kind}): {finding.path}"},
+            "message": {
+                "text": f"drift ({finding.kind}): {finding.path}{lost_record_note(finding)}"
+            },
             "locations": [
                 {
                     "physicalLocation": {
