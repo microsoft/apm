@@ -110,9 +110,24 @@ def installed_registries(
     """The registry behind each ``(runtime, server name)`` an install wrote or found matching.
 
     ``record_mcp_registries`` turns these into the lockfile's ``mcp_registries`` rows.
+    A server the install left out is not resolved.
     """
-    registries = registries_by_server(mcp_deps)
+    names = {name for _runtime, name in installed}
+    registries = registries_by_server(
+        [server for server in mcp_deps if getattr(server, "name", None) in names]
+    )
     return {target: registries[target[1]] for target in installed if target[1] in registries}
+
+
+def unrecorded_servers(mcp_deps: Sequence[object], evidence: Mapping[str, str]) -> list[str]:
+    """The registry servers in *mcp_deps* that have no row in *evidence*, by name."""
+    return sorted(
+        {
+            server.name
+            for server in mcp_deps
+            if getattr(server, "registry", None) is not False and server.name not in evidence
+        }
+    )
 
 
 def mcp_registry_checks(

@@ -12,7 +12,7 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LockFile, installed_apm_version
 from apm_cli.deps.lockfile_support import prune_mcp_registries, record_mcp_registries
-from apm_cli.install.frozen_mcp_drift import registry_reasons
+from apm_cli.install.frozen_mcp_drift import registry_reasons, unrecorded_registry_reasons
 from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.policy.inheritance import merge_policies
 from apm_cli.policy.mcp_registry_allow import (
@@ -25,6 +25,7 @@ from apm_cli.policy.mcp_registry_allow import (
 from apm_cli.policy.parser import PolicyValidationError, load_policy
 from apm_cli.policy.policy_checks import mcp_policy_checks
 from apm_cli.policy.schema import ApmPolicy, McpPolicy, McpRegistryPolicy
+from apm_cli.security.trust import McpAdmission
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-policy-mcp-registry-allow")]
 
@@ -280,16 +281,26 @@ class TestLockfile:
         assert installed_registries(servers, installed) == {("claude", "io.github.c/d"): CORP}
 
     @pytest.mark.parametrize(
-        ("reached", "recorded"),
-        [(("claude", "cursor"), CORP), (("claude",), DEFAULT)],
-        ids=["every target", "one of two targets"],
+        ("reached", "url", "recorded"),
+        [
+            (("claude", "cursor"), CORP, {"a": CORP}),
+            (("claude",), CORP, {}),
+            (("claude",), DEFAULT, {"a": DEFAULT}),
+        ],
+        ids=["every target", "one target, new registry", "one target, same registry"],
     )
-    def test_a_row_changes_only_when_every_target_was_reached(self, reached, recorded):
+    def test_a_row_stands_only_for_every_target_that_holds_the_server(self, reached, url, recorded):
         lock = LockFile()
         lock.mcp_target_servers = {"claude": ["a"], "cursor": ["a", "b"], "vscode": ["b"]}
         lock.mcp_registries = {"a": DEFAULT}
-        record_mcp_registries(lock, {(runtime, "a"): CORP for runtime in reached})
-        assert lock.mcp_registries == {"a": recorded}
+        record_mcp_registries(lock, {(runtime, "a"): url for runtime in reached})
+        assert lock.mcp_registries == recorded
+
+    def test_a_server_the_run_left_out_never_reads_the_registry_settings(self):
+        config = Path.home() / ".apm" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"mcp_registry_url": "https://registry.example.test:bad"}))
+        assert installed_registries([_registry("io.github.a/b")], set()) == {}
 
     @pytest.mark.parametrize(
         ("generator", "trusted"),
@@ -373,3 +384,32 @@ class TestFrozen:
 
     def test_lock_without_record_is_no_reason(self):
         assert registry_reasons(_View([_registry("io.github.a/b")]), LockFile()) == []
+
+    @pytest.mark.parametrize(
+        ("enforcement", "allow", "refused"),
+        [("block", (CORP,), True), ("block", None, False), ("warn", (CORP,), False)],
+    )
+    def test_a_locked_server_without_a_row_is_refused_only_under_a_blocking_rule(
+        self, enforcement, allow, refused
+    ):
+        policy = ApmPolicy(
+            enforcement=enforcement, mcp=McpPolicy(registry=McpRegistryPolicy(allow=allow))
+        )
+        lock = LockFile()
+        lock.mcp_servers = ["io.github.a/b", "self"]
+        view = _View([_registry("io.github.a/b"), _registry("not-locked"), _self_defined("self")])
+        reasons = unrecorded_registry_reasons(
+            view, lock, McpAdmission(None, org_policy=lambda: policy)
+        )
+        assert len(reasons) == refused
+        assert all("'io.github.a/b' has no registry recorded" in reason for reason in reasons)
+
+    def test_policy_is_not_read_when_every_server_has_a_row(self):
+        def unread():
+            raise AssertionError("policy was read")
+
+        lock = LockFile()
+        lock.mcp_servers = ["io.github.a/b"]
+        lock.mcp_registries = {"io.github.a/b": DEFAULT}
+        view = _View([_registry("io.github.a/b")])
+        assert unrecorded_registry_reasons(view, lock, McpAdmission(None, org_policy=unread)) == []

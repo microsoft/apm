@@ -153,14 +153,23 @@ def mcp_origin_fields(lock: Any) -> dict[str, Any]:
 def record_mcp_registries(lock: Any, installed: Mapping[tuple[str, str], str]) -> None:
     """Merge the registry of each ``(runtime, server name)`` an install wrote into the rows.
 
-    A row covers every target that holds the server, so it changes only when the
-    install reached all of them. Otherwise the untouched target still has the
-    connection the old row describes.
+    A row stands for every target that holds the server. When an install brings
+    only some of them to another registry, no single URL is true, so the row is
+    dropped and audit fails until an install reaches them all.
     """
-    held = {(runtime, name) for runtime, names in lock.mcp_target_servers.items() for name in names}
-    for (_runtime, name), url in installed.items():
-        if all(target in installed for target in held if target[1] == name):
+    reached: dict[str, dict[str, str]] = {}
+    for (runtime, name), url in installed.items():
+        reached.setdefault(name, {})[runtime] = url
+    held: dict[str, set[str]] = {}
+    for runtime, names in lock.mcp_target_servers.items():
+        for name in names:
+            held.setdefault(name, set()).add(runtime)
+    for name, urls in reached.items():
+        url = next(iter(urls.values()))
+        if held.get(name, set()) <= urls.keys():
             lock.mcp_registries[name] = url
+        elif lock.mcp_registries.get(name) != url:
+            lock.mcp_registries.pop(name, None)
 
 
 def prune_mcp_registries(lock: Any) -> None:

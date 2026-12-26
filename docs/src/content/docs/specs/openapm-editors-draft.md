@@ -172,7 +172,9 @@ MCP server name to the canonical registry base URL the server was resolved
 against, without credentials, query or fragment. It is additive: a consumer
 that does not know it ignores it and preserves it on rewrite. A frozen install
 that finds a server now resolving against a different registry than the one
-recorded refuses without modifying the lockfile.
+recorded refuses without modifying the lockfile. Under a policy that sets
+`mcp.registry.allow` with `enforcement: block`, it also refuses a locked
+registry server with no recorded registry.
 
 Security considerations:
 

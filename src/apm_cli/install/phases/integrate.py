@@ -871,6 +871,7 @@ def run(ctx: InstallContext) -> None:
                     ctx.project_root,
                     user_scope=is_user_scope(ctx.scope),
                     one_off=ctx.trust_transitive_mcp,
+                    no_policy=ctx.no_policy,
                     trust_context=getattr(effective_allow_map(ctx), "trust_context", None)
                     or getattr(ctx, "exec_trust_ctx", None),
                 ),

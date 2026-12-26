@@ -8,7 +8,8 @@ A violation is routed through ``enforcement`` at ``apm install`` and
 narrow the list; self-defined servers are not judged. Install records each
 server's registry in ``apm.lock.yaml`` ``mcp_registries``; audit judges that
 record and fails a server with none; ``apm install --frozen`` refuses a
-server that now resolves against another registry, without writing the lock.
+server that now resolves against another registry, or that has no record while
+the policy blocks, without writing the lock.
 
 The installed CLI runs against local MCP Registry v0.1 endpoints and an org
 policy served at its repository's remote meaning by a scripted HTTPS proxy;
@@ -364,7 +365,7 @@ def test_a_server_another_run_installed_keeps_its_recorded_registry(
     assert project.lock()["mcp_registries"] == {_SECOND: other.url, _SERVER: served.url}
 
 
-def test_a_partly_updated_server_keeps_the_registry_of_the_untouched_target(
+def test_a_partly_updated_server_fails_audit_until_every_target_is_updated(
     tmp_path: Path, apm_binary_path: Path, registries
 ) -> None:
     served, other = registries
@@ -377,17 +378,27 @@ def test_a_partly_updated_server_keeps_the_registry_of_the_untouched_target(
     project.use_registry(other)
     narrowed = project.run("install", "--target", "claude", scenario="registry-partial-narrowed")
     assert narrowed.returncode == 0, narrowed.stdout + narrowed.stderr
-    assert project.lock()["mcp_registries"] == {_SERVER: served.url}
-    project.set_policy(_policy(registry=_allow(other.url)))
-    audited, check = project.audit("registry-partial-audit")
-    assert audited.returncode == 1, audited.stdout + audited.stderr
-    assert check["details"][0].startswith(f"{_SERVER}: registry '{served.url}'")
+    # Cursor still comes from one registry and Claude from the other: neither alone may pass.
+    for name, registry in (("old", served), ("new", other)):
+        project.set_policy(_policy(registry=_allow(registry.url)))
+        audited, check = project.audit(f"registry-partial-audit-{name}")
+        assert audited.returncode == 1, audited.stdout + audited.stderr
+        assert "no registry recorded in apm.lock.yaml" in check["details"][0]
 
-    # Reaching every target clears it.
+    before = project.lock_path.read_bytes()
+    frozen = project.run("install", "--frozen", scenario="registry-partial-frozen")
+    output = " ".join((frozen.stdout + frozen.stderr).split())
+    assert frozen.returncode != 0, output
+    assert f"'{_SERVER}' has no registry recorded in apm.lock.yaml" in output
+    assert project.lock_path.read_bytes() == before
+
     full = project.run("install", scenario="registry-partial-full")
     assert full.returncode == 0, full.stdout + full.stderr
+    assert project.lock()["mcp_registries"] == {_SERVER: other.url}
     cleared, check = project.audit("registry-partial-cleared")
     assert check["passed"] is True, cleared.stdout
+    replayed = project.run("install", "--frozen", scenario="registry-partial-replayed")
+    assert replayed.returncode == 0, replayed.stdout + replayed.stderr
 
 
 def test_audit_ignores_a_broken_saved_registry_when_the_lock_records_one(
