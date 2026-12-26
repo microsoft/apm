@@ -265,15 +265,15 @@ class APMFileHandler:
             return
         with self._pending_lock:
             saved = _save_signature(src_path)
+            entry = self._in_flight_signatures.get(src_path)
+            if entry is not None and entry[0] == saved:
+                return
             if saved is not None and saved[2] == 0:
                 # An editor's truncate, mid-save: the write that completes it rebuilds (#7520, #7978);
                 # still empty when the debounce window ends, it is judged as main judges it.
                 self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
                 self._pending_empty.add(src_path)
                 self._recheck_when_settled(src_path, saved)
-                return
-            entry = self._in_flight_signatures.get(src_path)
-            if entry is not None and entry[0] == saved:
                 return
             current_time = time.time()
             if current_time - self.last_compile < self.debounce_delay:
@@ -321,6 +321,9 @@ class APMFileHandler:
                 return  # file vanished or moved away before the timer settled
             if current != saved and not still_pending:
                 return  # a later write completed the save, and its own event rebuilt it
+            entry = self._in_flight_signatures.get(src_path)
+            if entry is not None and entry[0] == current:
+                return
             token = object()
             self._in_flight_signatures[src_path] = (current, token)
             self.last_compile = time.time()

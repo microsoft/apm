@@ -528,3 +528,42 @@ def test_overlapping_saves_preserve_newer_in_flight_reservation(tmp_path: Path) 
     assert rebuilt == [(str(target), "V1.\n"), (str(target), "V2.\n")]
     assert handler._in_flight_signatures == {}
     assert target.read_text(encoding="ascii") == "V2.\n"
+
+
+def test_duplicate_empty_event_during_slow_settled_rebuild_does_not_rearm(tmp_path: Path) -> None:
+    target = tmp_path / "tabs.instructions.md"
+    target.write_text("", encoding="ascii")
+    logger = SimpleNamespace(
+        progress=MagicMock(), success=MagicMock(), error=MagicMock(), verbose_detail=MagicMock()
+    )
+    handler = APMFileHandler("AGENTS.md", None, False, True, logger)
+    handler.recheck = None
+    handler.debounce_delay = 0.05
+
+    started = threading.Event()
+    release = threading.Event()
+    rebuilt: list[str] = []
+
+    def slow_recompile(changed: str) -> None:
+        rebuilt.append(changed)
+        started.set()
+        release.wait(timeout=5)
+
+    handler._recompile_locked = slow_recompile
+
+    handler.on_modified(_event(target))
+    first_timer = handler.empty_recheck
+    assert first_timer is not None
+    assert started.wait(timeout=5)
+
+    # Duplicate empty event while the settled rebuild is still running must not re-arm.
+    handler.on_modified(_event(target))
+    second_timer = handler.empty_recheck
+
+    release.set()
+    first_timer.join(timeout=5)
+    if second_timer is not None and second_timer is not first_timer:
+        second_timer.join(timeout=5)
+
+    assert len(rebuilt) == 1
+    assert target.read_text(encoding="ascii") == ""
