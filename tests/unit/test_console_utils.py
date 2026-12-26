@@ -692,12 +692,19 @@ def test_narrow_terminal_never_splits_the_mkdir_instructions_hint(
 
 
 @pytest.mark.usefixtures("narrow_terminal")
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The .apm folder is tracked, so git shows each file that APM writes there.",
+        "APM can mkdir the folder for you when it is missing from this project.",
+    ],
+)
 def test_narrow_terminal_still_wraps_text_that_only_names_a_tool(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], message: str
 ) -> None:
+    """Prose naming git/mkdir is not a printed command, so it wraps (#8007)."""
     from apm_cli.utils.console import _rich_info
 
-    message = "The .apm folder is tracked, so git shows each file that APM writes there."
     _rich_info(message)
     out = capsys.readouterr().out
     assert "\n" in out.strip()
