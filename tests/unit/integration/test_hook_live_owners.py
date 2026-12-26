@@ -83,3 +83,37 @@ def test_a_record_with_a_non_text_owner_restores_no_marker(damaged: object) -> N
     reinject_apm_source_from_sidecar(hooks, {"PreToolUse": records})
 
     assert hooks == {"PreToolUse": [{**entry, "_apm_source": "_local/b"}, entry]}
+
+
+def test_read_merge_record_names_user_scope_path_for_non_text_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7995: a damaged user-scope hook record names ~/.claude/apm-hooks.json, not project path."""
+    import json
+
+    from apm_cli.integration.hook_config_ownership import read_merge_record
+    from apm_cli.integration.user_config_reader import UnparseableUserConfigError
+
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    user_sidecar = home / ".claude" / "apm-hooks.json"
+    proj_sidecar = project / ".claude" / "apm-hooks.json"
+    payload = json.dumps({"PreToolUse": [{"_apm_source": ["x"]}]})
+
+    user_sidecar.parent.mkdir(parents=True)
+    user_sidecar.write_text(payload, encoding="utf-8")
+    proj_sidecar.parent.mkdir(parents=True)
+    proj_sidecar.write_text(payload, encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    with pytest.raises(UnparseableUserConfigError) as user_exc:
+        read_merge_record(user_sidecar, project, user_scope=True)
+    assert "~/.claude/apm-hooks.json" in str(user_exc.value)
+    assert "found a non-text _apm_source" in str(user_exc.value)
+
+    with pytest.raises(UnparseableUserConfigError) as proj_exc:
+        read_merge_record(proj_sidecar, project, user_scope=False)
+    assert ".claude/apm-hooks.json" in str(proj_exc.value)
+    assert "~/.claude/apm-hooks.json" not in str(proj_exc.value)
+    assert "found a non-text _apm_source" in str(proj_exc.value)
