@@ -16,6 +16,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -90,7 +91,7 @@ def _tree(root: Path) -> dict[str, tuple[str, object]]:
     return state
 
 
-_HINT = "Replace it with a regular file or remove it, then run 'apm install'"
+_HINT = "Replace it with a regular file or remove it, then run the same 'apm install' command again"
 
 
 def _refused(result, shown: str) -> None:
@@ -203,6 +204,85 @@ def test_install_merges_into_a_regular_hook_config(tmp_path: Path, apm_binary_pa
     world.apm("install")
 
     assert "p.sh" in settings.read_text(encoding="utf-8")
+
+
+class _FirstInstall(NamedTuple):
+    world: ReplayWorld
+    command: list[str]
+    cwd: Path
+    spec: str
+    manifest: Path
+    config: Path
+    named: str  # the install the step names
+
+
+def _first_install(tmp_path: Path, apm_binary_path: Path, scope: str) -> _FirstInstall:
+    """A first ``apm install <package>`` of a hook package at *scope*: project, -g or --root."""
+    world = _world(tmp_path, apm_binary_path)
+    user = scope == "user"
+    package = (world.isolated.package_root if user else world.project / "vendor") / "p"
+    _hook_package(package)
+    manifest = (world.isolated.config_root if user else world.project) / "apm.yml"
+    write(manifest, "name: proj\nversion: 1.0.0\ntargets: [claude]\n")
+    spec = "./vendor/p" if scope == "project" else str(package)
+    command, deploy, named = ["install", spec, "--target", "claude"], world.project, "apm install"
+    if user:
+        command, deploy, named = [*command, "-g"], world.isolated.home, "apm install -g"
+    elif scope == "root":
+        deploy = world.isolated.work_root / "deploy"
+        command, named = (
+            ["install", "--root", str(deploy), *command[1:]],
+            f"{named} --root {deploy}",
+        )
+    config = deploy / ".claude" / "settings.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    cwd = world.isolated.home if user else world.project
+    return _FirstInstall(world, command, cwd, spec, manifest, config, named)
+
+
+_SCOPES = ["project", "user", "root"]
+
+
+@pytest.mark.parametrize("scope", _SCOPES)
+def test_a_refused_first_install_names_the_same_command_and_it_installs(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#8001: the refused install restores apm.yml without the package, so a plain
+    'apm install' would not install it; the step is the same command, -g or --root kept."""
+    first = _first_install(tmp_path, apm_binary_path, scope)
+    os.mkfifo(first.config)
+
+    result = first.world.apm(*first.command, cwd=first.cwd, expect=None)
+
+    text = " ".join((result.stdout + result.stderr).split())
+    shown = "~/.claude/settings.json" if scope == "user" else ".claude/settings.json"
+    assert result.returncode == 1 and text.isascii(), text
+    assert (
+        f"Refusing to merge hooks into a config that is not a regular file: {shown}. Replace "
+        f"it with a regular file or remove it, then run the same '{first.named}' command again "
+        "to merge the package's hooks into it."
+    ) in text, text
+    assert first.spec not in first.manifest.read_text(encoding="utf-8")
+    assert stat.S_ISFIFO(first.config.lstat().st_mode)
+    first.config.unlink()  # the printed step: remove it, then run the same command again
+    rerun = first.world.apm(*first.command, cwd=first.cwd)
+    assert "p.sh" in first.config.read_text(encoding="utf-8"), rerun.stdout
+    assert first.spec in first.manifest.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", _SCOPES)
+def test_a_first_install_into_a_regular_hook_config_installs(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#8001 control: the same first install with a regular config installs, as before."""
+    first = _first_install(tmp_path, apm_binary_path, scope)
+    write(first.config, "{}\n")
+
+    result = first.world.apm(*first.command, cwd=first.cwd)
+
+    assert (result.stdout + result.stderr).isascii()
+    assert "p.sh" in first.config.read_text(encoding="utf-8")
+    assert first.spec in first.manifest.read_text(encoding="utf-8")
 
 
 _USER_CELLS = [

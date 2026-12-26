@@ -1,0 +1,25 @@
+{
+  "issue": 8001,
+  "fixed_in": "Unreleased",
+  "summary": "When apm install refused because a hook config it must update (a merged settings file or the apm-hooks.json ownership record) was not a regular file, special_hook_config_refusal ended with a plain 'apm install'. A refused first 'apm install ./pkg --target claude' restores apm.yml without ./pkg, so that step did not install the package. Under apm install the refusal now prints #7554's same-command step (Remediation.same_command_sentence), keeping -g, and same_command_sentence names the bound --root DIR (#7721) instead of dropping it. Under another command (uninstall, update) the step is the plain command, as before.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_a_refused_first_install_names_the_same_command_and_it_installs[project]",
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_a_refused_first_install_names_the_same_command_and_it_installs[user]",
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_a_refused_first_install_names_the_same_command_and_it_installs[root]",
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_a_first_install_into_a_regular_hook_config_installs[project]",
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_a_first_install_into_a_regular_hook_config_installs[user]",
+    "tests/integration/test_hook_config_special_file_lifecycle.py::test_a_first_install_into_a_regular_hook_config_installs[root]",
+    "tests/integration/test_unowned_identical_hook_lifecycle.py::test_a_first_install_meeting_a_record_that_is_no_regular_file_is_refused_by_its_owner",
+    "tests/unit/core/test_remediation_scope.py::test_a_remedy_that_repeats_the_command_keeps_its_root[plain]",
+    "tests/unit/core/test_remediation_scope.py::test_a_remedy_that_repeats_the_command_keeps_its_root[quoted]",
+    "tests/unit/core/test_remediation_scope.py::test_a_remedy_that_repeats_the_command_keeps_its_root[placeholder]"
+  ],
+  "why_missed": "The hook-config special-file cells planted the file after a successful install, so apm.yml already named the package and the plain 'apm install' step converged. #7936's first-install cell checked only that a step was printed and left running it to a follow-up (law: every printed hint runs as printed to its stated outcome).",
+  "negative_control": "On main ca36e761 the three cells of test_a_refused_first_install_names_the_same_command_and_it_installs fail: the refusal prints 'then run 'apm install'' (project), 'apm install -g' (user) or 'apm install --root DIR' (root), none of which names the package. test_a_first_install_meeting_a_record_that_is_no_regular_file_is_refused_by_its_owner fails there on the same plain step. The three test_a_first_install_into_a_regular_hook_config_installs controls pass on main and with this change. Mutations, each killed: special_hook_config_refusal always naming 'apm install -g' at user scope (the [user] cell; its plain-sentence fallback drops the same-command step), and same_command_sentence without the bound --root (the [root] cell and the three unit cells)."
+}

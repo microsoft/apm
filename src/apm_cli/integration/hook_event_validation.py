@@ -75,18 +75,21 @@ def special_hook_config_refusal(
     spelled it; a link is named ``link -> target``. The next step is the
     ``hook-config-not-regular`` catalog entry. *subject* names a per-file hook
     target's write or an uninstall cleanup instead of a merge.
+
+    Under ``apm install`` the step is the same command again (#8001): a refused
+    first ``apm install <package>`` leaves no apm.yml entry, so a plain
+    ``apm install`` would not install the package.
     """
-    from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR
+    from apm_cli.core.remediation import HOOK_CONFIG_NOT_REGULAR, bound_user_scope
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     shown = shown_config_path(path, project_root, user_scope=user_scope)
-    remedy = (
-        HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
-        if user_scope
-        else HOOK_CONFIG_NOT_REGULAR
-    )
+    remedy = HOOK_CONFIG_NOT_REGULAR
+    if user_scope and not bound_user_scope():  # not the running command's scope: name -g
+        remedy = HOOK_CONFIG_NOT_REGULAR.with_command("apm install -g")
     return (
-        f"Refusing to {subject} that {printable_ascii_text(reason)}: {shown}. {remedy.sentence()}"
+        f"Refusing to {subject} that {printable_ascii_text(reason)}: {shown}. "
+        f"{remedy.same_command_sentence()}"
     )
 
 
