@@ -230,7 +230,7 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             outputs_summary=".agents/skills/ only (cross-client shared skills -- no agents, hooks, or commands)",
         ),
         "antigravity": TargetDetection(
-            outputs_summary="AGENTS.md + .agents/rules/ + .agents/skills/ + .agents/hooks.json + .agents/mcp_config.json (explicit --target only)",
+            outputs_summary="AGENTS.md + .agents/agents/ + .agents/rules/ + .agents/skills/ + .agents/hooks.json + .agents/mcp_config.json (explicit --target only)",
         ),
         "claude": TargetDetection(
             outputs_summary="AGENTS.md + CLAUDE.md + .claude/commands/ + .claude/agents/ + .claude/skills/",
