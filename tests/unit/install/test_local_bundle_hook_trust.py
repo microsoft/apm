@@ -583,83 +583,82 @@ def test_a_backslash_that_reaches_no_script_is_not_in_use(command: str) -> None:
     assert not _in_use_from_home(command)
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        f'"{_BACKSLASHED}"',
-        f'powershell -NoProfile -File "{_BACKSLASHED}"',
-        f'cmd /c "{_BACKSLASHED}"',
-        f'cmd /c ""{_BACKSLASHED}""',
-        f"cmd /c {_CARET}",
-        f"cmd /c {_CARET_IN_NAME}",
-        f"cmd /c {_HALF_QUOTED}",
-        f'cmd /c "{_CURRENT_DRIVE}"',
-        f"sh {_RELATIVE}",
-        f'sh "{_MIXED}"',
-        f'sh "{_DOUBLED}"',
-        f'"\\\\server\\home\\{_SCRIPT}"'.replace("/", "\\"),
-        f'"\\\\.\\{_BACKSLASHED}"',
-        f'C:\\tools\\lint.exe && sh "{_SLASHED}"',
-        f'sh C:/tools/x.sh C:\\logs#1; sh "{_SLASHED}"',
-        "C:\\tools\\run.exe x.sh",
-    ],
-    ids=[
-        "quoted",
-        "powershell-file",
-        "cmd-c",
-        "cmd-doubled-quotes",
-        "cmd-caret-space",
-        "cmd-caret-in-the-name",
-        "cmd-half-quoted",
-        "current-drive",
-        "relative",
-        "mixed-separators",
-        "doubled-separators",
-        "network-path",
-        "device-path",
-        "after-another-tool",
-        "after-a-hash",
-        "bare-name-argument",
-    ],
-)
-def test_a_backslash_read_as_a_separator_keeps_the_script(command: str) -> None:
-    """#7681: cmd.exe and PowerShell read a backslash as a path separator."""
-    assert _in_use_from_home(command)
+_REACHES_THE_SCRIPT = {
+    # cmd.exe and PowerShell read a backslash as a path separator.
+    "quoted": f'"{_BACKSLASHED}"',
+    "powershell-file": f'powershell -NoProfile -File "{_BACKSLASHED}"',
+    "cmd-c": f'cmd /c "{_BACKSLASHED}"',
+    "cmd-doubled-quotes": f'cmd /c ""{_BACKSLASHED}""',
+    "cmd-caret-space": f"cmd /c {_CARET}",
+    "cmd-caret-in-the-name": f"cmd /c {_CARET_IN_NAME}",
+    "cmd-half-quoted": f"cmd /c {_HALF_QUOTED}",
+    "current-drive": f'cmd /c "{_CURRENT_DRIVE}"',
+    "relative": f"sh {_RELATIVE}",
+    "mixed-separators": f'sh "{_MIXED}"',
+    "doubled-separators": f'sh "{_DOUBLED}"',
+    "network-path": f'"\\\\server\\home\\{_SCRIPT}"'.replace("/", "\\"),
+    "device-path": f'"\\\\.\\{_BACKSLASHED}"',
+    "after-another-tool": f'C:\\tools\\lint.exe && sh "{_SLASHED}"',
+    "after-a-hash": f'sh C:/tools/x.sh C:\\logs#1; sh "{_SLASHED}"',
+    "bare-name-argument": "C:\\tools\\run.exe x.sh",
+    # They run the script from words a POSIX shell reads as one.
+    "cmd-from-git-bash": f'cmd //c "{_RELATIVE} --fix"',
+    "powershell-without-command": f'powershell "{_RELATIVE} --fix"',
+    "quote-glued-to-the-switch": f'cmd /c"{_RELATIVE}"',
+    "path-glued-to-the-switch": f"cmd /c{_RELATIVE}",
+    "quote-glued-to-two-switches": f'cmd /s/c"{_RELATIVE}"',
+    "quote-glued-to-the-dot-that-sources-it": f'."{_BACKSLASHED}"',
+    "climbing-path-glued-to-the-switch": f'cmd /c"{_CLIMBING}"',
+    "climbing-path-in-doubled-quotes": f'cmd /c ""{_CLIMBING}""',
+    "climbing-path-and-argument-in-doubled-quotes": f'cmd /c ""{_CLIMBING}" "a b""',
+    "option-glued-to-the-name": f"{_RELATIVE}/fix",
+    "comma-after-the-name": f"{_RELATIVE},fix",
+    "carets-between-escaped-quotes": f'bash -c "bash \\"{_CARET_IN_NAME}\\""',
+    # ``\x2e`` and ``\056`` are a dot to printf, echo -e and inline code.
+    "printf": "printf 'x\\x2esh' | xargs sh",
+    "printf-in-pieces": "printf 'x%s' '\\056sh' | xargs sh",
+    "echo-e": "echo -e 'x\\x2esh' | xargs sh",
+    "echo-n-e": "echo -n -e 'x.s\\x68' | xargs sh",
+    "ansi-c-quoting": "sh $'x\\x2esh'",
+    "echo-as-sh-reads-it": "echo 'x\\056sh' | xargs sh",
+    "awk": "awk 'BEGIN { system(\"sh x\\056sh\") }'",
+    "node": "node -e \"require('child_process').execSync('sh x\\u002esh')\"",
+    "node-braces": "node -e \"require('child_process').execSync('sh x\\u{2e}sh')\"",
+    "doubled-backslash": "sh -c \"echo 'x\\\\056sh' | xargs sh\"",
+    "python-tab-before-the-name": "python -c \"import os; os.system('sh\\tx.sh')\"",
+    "python-folder": f"python -c \"import os; os.system('sh ./\\x2e{_SCRIPT[1:]}')\"",
+    # A POSIX shell, Git Bash included, reads a backslash as an escape.
+    "escaped-space": f"bash {_ESCAPED}",
+    "escaped-dot": f"bash {_ESCAPED_DOT}",
+    "nested-escaped-space": f"bash -c 'bash {_ESCAPED}'",
+    "nested-escaped-quotes": f'bash -c "bash \\"{_SLASHED}\\""',
+    "nested-escaped-dot-beside-same-name": "sh C:/tools/x.sh; bash -c './x\\.sh'",
+    "escaped-dot-piped-to-a-shell": "echo 'sh x\\.sh' | sh",
+    "escaped-dot-piped-to-xargs": "echo 'x\\.sh' | xargs sh",
+    "escaped-space-in-an-option": f"python run.py --hook={_ESCAPED}",
+    "wsl-drive": f"bash {_ESCAPED.replace('C:', '/mnt/c')}",
+    "cygwin-drive": f"bash {_ESCAPED.replace('C:', '/cygdrive/c')}",
+    # Git Bash spells ``C:/Users`` as ``/c/Users``.
+    "git-bash-drive-quoted": f'bash "{_GIT_BASH}"',
+    "git-bash-drive-upper-case-drive": f'bash "{_GIT_BASH.replace("/c/", "/C/")}"',
+    "git-bash-drive-escaped-space": f"bash {_GIT_BASH_ESCAPED}",
+    "git-bash-drive-nested": f"bash -c 'sh \"{_GIT_BASH}\"'",
+    "git-bash-drive-long-option": f'bash --login "{_GIT_BASH}"',
+    "git-bash-drive-in-an-option": f"python run.py --hook={_GIT_BASH_ESCAPED}",
+    # After a directory change a relative path may be the script's.
+    "cd": f'cd "{_PACKAGE_DIR}" && .\\scripts\\x.sh',
+    "cmd-cd-drive": f'CD /d "{_PACKAGE_DIR}" && scripts\\x.sh',
+    "powershell-set-location": f'Set-Location "{_PACKAGE_DIR}"; .\\scripts\\x.sh',
+    "folder-of-another-name": "cd C:\\linked && scripts\\x.sh",
+    "quote-glued-to-cmd-c": 'cd C:\\linked && cmd /c"scripts\\x.sh"',
+    "path-glued-to-cmd-c": "cd C:\\linked && cmd.exe /s/cscripts\\x.sh",
+    "loop-variable-below-a-drive": "for %i in (linked) do C:\\%i\\x.sh",
+}
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        f'cmd //c "{_RELATIVE} --fix"',
-        f'powershell "{_RELATIVE} --fix"',
-        f'cmd /c"{_RELATIVE}"',
-        f"cmd /c{_RELATIVE}",
-        f'cmd /s/c"{_RELATIVE}"',
-        f'."{_BACKSLASHED}"',
-        f'cmd /c"{_CLIMBING}"',
-        f'cmd /c ""{_CLIMBING}""',
-        f'cmd /c ""{_CLIMBING}" "a b""',
-        f"{_RELATIVE}/fix",
-        f"{_RELATIVE},fix",
-        f'bash -c "bash \\"{_CARET_IN_NAME}\\""',
-    ],
-    ids=[
-        "cmd-from-git-bash",
-        "powershell-without-command",
-        "quote-glued-to-the-switch",
-        "path-glued-to-the-switch",
-        "quote-glued-to-two-switches",
-        "quote-glued-to-the-dot-that-sources-it",
-        "climbing-path-glued-to-the-switch",
-        "climbing-path-in-doubled-quotes",
-        "climbing-path-and-argument-in-doubled-quotes",
-        "option-glued-to-the-name",
-        "comma-after-the-name",
-        "carets-between-escaped-quotes",
-    ],
-)
-def test_a_path_only_a_windows_shell_splits_off_keeps_the_script(command: str) -> None:
-    """#7681: cmd.exe and PowerShell run the script from words a POSIX shell reads as one."""
+@pytest.mark.parametrize("command", _REACHES_THE_SCRIPT.values(), ids=_REACHES_THE_SCRIPT)
+def test_a_command_that_reaches_the_script_under_any_reading_keeps_it(command: str) -> None:
+    """#7681: one reading of a backslash that runs the script is enough to keep it."""
     assert _in_use_from_home(command)
 
 
@@ -843,117 +842,6 @@ def test_no_path_on_a_server_is_looked_up(
     runs_script(command.replace("N:", mapped), refs, (tmp_path,), tmp_path)
 
     assert [path for path in asked if path.startswith(("//", mapped))] == []
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "printf 'x\\x2esh' | xargs sh",
-        "printf 'x%s' '\\056sh' | xargs sh",
-        "echo -e 'x\\x2esh' | xargs sh",
-        "echo -n -e 'x.s\\x68' | xargs sh",
-        "sh $'x\\x2esh'",
-        "echo 'x\\056sh' | xargs sh",
-        "awk 'BEGIN { system(\"sh x\\056sh\") }'",
-        "node -e \"require('child_process').execSync('sh x\\u002esh')\"",
-        "node -e \"require('child_process').execSync('sh x\\u{2e}sh')\"",
-        "sh -c \"echo 'x\\\\056sh' | xargs sh\"",
-        "python -c \"import os; os.system('sh\\tx.sh')\"",
-        f"python -c \"import os; os.system('sh ./\\x2e{_SCRIPT[1:]}')\"",
-    ],
-    ids=[
-        "printf",
-        "printf-in-pieces",
-        "echo-e",
-        "echo-n-e",
-        "ansi-c-quoting",
-        "echo-as-sh-reads-it",
-        "awk",
-        "node",
-        "node-braces",
-        "doubled-backslash",
-        "python-tab-before-the-name",
-        "python-folder",
-    ],
-)
-def test_an_escape_a_program_decodes_keeps_the_script(command: str) -> None:
-    """#7681: ``\\x2e`` and ``\\056`` are a dot to printf, echo -e and inline code."""
-    assert _in_use_from_home(command)
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        f"bash {_ESCAPED}",
-        f"bash {_ESCAPED_DOT}",
-        f"bash -c 'bash {_ESCAPED}'",
-        f'bash -c "bash \\"{_SLASHED}\\""',
-        "sh C:/tools/x.sh; bash -c './x\\.sh'",
-        "echo 'sh x\\.sh' | sh",
-        "echo 'x\\.sh' | xargs sh",
-        f"python run.py --hook={_ESCAPED}",
-        f"bash {_ESCAPED.replace('C:', '/mnt/c')}",
-        f"bash {_ESCAPED.replace('C:', '/cygdrive/c')}",
-    ],
-    ids=[
-        "escaped-space",
-        "escaped-dot",
-        "nested-escaped-space",
-        "nested-escaped-quotes",
-        "nested-escaped-dot-beside-same-name",
-        "escaped-dot-piped-to-a-shell",
-        "escaped-dot-piped-to-xargs",
-        "escaped-space-in-an-option",
-        "wsl-drive",
-        "cygwin-drive",
-    ],
-)
-def test_a_backslash_read_as_a_shell_escape_keeps_the_script(command: str) -> None:
-    """#7681: a POSIX shell, Git Bash included, reads a backslash as an escape."""
-    assert _in_use_from_home(command)
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        f'bash "{_GIT_BASH}"',
-        f'bash "{_GIT_BASH.replace("/c/", "/C/")}"',
-        f"bash {_GIT_BASH_ESCAPED}",
-        f"bash -c 'sh \"{_GIT_BASH}\"'",
-        f'bash --login "{_GIT_BASH}"',
-        f"python run.py --hook={_GIT_BASH_ESCAPED}",
-    ],
-    ids=["quoted", "upper-case-drive", "escaped-space", "nested", "long-option", "in-an-option"],
-)
-def test_a_git_bash_drive_path_keeps_the_script(command: str) -> None:
-    """#7681: Git Bash spells ``C:/Users`` as ``/c/Users``."""
-    assert _in_use_from_home(command)
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        f'cd "{_PACKAGE_DIR}" && .\\scripts\\x.sh',
-        f'CD /d "{_PACKAGE_DIR}" && scripts\\x.sh',
-        f'Set-Location "{_PACKAGE_DIR}"; .\\scripts\\x.sh',
-        "cd C:\\linked && scripts\\x.sh",
-        'cd C:\\linked && cmd /c"scripts\\x.sh"',
-        "cd C:\\linked && cmd.exe /s/cscripts\\x.sh",
-        "for %i in (linked) do C:\\%i\\x.sh",
-    ],
-    ids=[
-        "cd",
-        "cmd-cd-drive",
-        "powershell-set-location",
-        "folder-of-another-name",
-        "quote-glued-to-cmd-c",
-        "path-glued-to-cmd-c",
-        "loop-variable-below-a-drive",
-    ],
-)
-def test_a_backslash_path_after_a_directory_change_keeps_the_script(command: str) -> None:
-    """#7681: after a directory change a relative path may be the script's."""
-    assert _in_use_from_home(command)
 
 
 @pytest.mark.parametrize(

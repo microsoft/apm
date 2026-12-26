@@ -16,8 +16,7 @@
     "tests/integration/test_bundle_script_in_use_spellings_lifecycle.py::test_uninstall_g_still_refuses_an_unproven_script_beside_a_backslash_hook",
     "tests/integration/test_bundle_script_in_use_spellings_lifecycle.py::test_uninstall_bundle_is_not_blocked_by_a_user_hook_with_a_backslash_path",
     "tests/unit/install/test_local_bundle_hook_trust.py::test_a_backslash_that_reaches_no_script_is_not_in_use",
-    "tests/unit/install/test_local_bundle_hook_trust.py::test_a_git_bash_drive_path_keeps_the_script",
-    "tests/unit/install/test_local_bundle_hook_trust.py::test_an_escape_a_program_decodes_keeps_the_script",
+    "tests/unit/install/test_local_bundle_hook_trust.py::test_a_command_that_reaches_the_script_under_any_reading_keeps_it",
     "tests/unit/install/test_local_bundle_hook_trust.py::test_a_link_by_another_name_keeps_the_script"
   ],
   "why_missed": "Every spelling cell had a user hook that reaches the bundle's own script; none ran another program by a backslash path or spelled the script as /c/..., and the module had no windows_compat mark, so the Windows job never ran it.",
