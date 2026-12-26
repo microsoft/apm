@@ -151,6 +151,9 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
         "intellij": _both(
             _interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False, warns=True)
         ),
+        "devin": _both(
+            _interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False, warns=True)
+        ),
         # Codex has no interpolation (developers.openai.com/codex/mcp): env is
         # forwarded by name through env_vars, and a header through
         # env_http_headers / bearer_token_env_var. Other fields (command, args,

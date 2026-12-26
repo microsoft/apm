@@ -39,6 +39,7 @@ from apm_cli.core.target_catalog import (
     accepted_target_values,
     canonical_target_token,
     deprecated_target_alias_message,
+    dir_matches_detection,
     expand_all,
     first_deprecated_target_alias,
     get_target_capability,
@@ -132,7 +133,8 @@ def detect_target(
     detected = [
         (capability, f"{path}/")
         for capability, (check, path) in _auto_detect_roots()
-        if (project_root / path).exists() and (check == "exists" or (project_root / path).is_dir())
+        if (project_root / path).exists()
+        and (check == "exists" or dir_matches_detection(project_root / path, capability.detection))
     ]
     if len(detected) >= 2:
         return "all", f"detected {' and '.join(folder for _, folder in detected)} folders"
@@ -1287,7 +1289,9 @@ def detect_signals(project_root: Path) -> list[Signal]:
     found: list[Signal] = []
     for target, check_type, rel_path in SIGNAL_WHITELIST:
         full = project_root / rel_path
-        if check_type == "dir" and full.is_dir():
+        if check_type == "dir" and dir_matches_detection(
+            full, TARGET_CAPABILITIES[target].detection
+        ):
             found.append(Signal(target=target, source=rel_path + "/"))
         elif check_type == "file" and full.is_file():
             found.append(Signal(target=target, source=rel_path))

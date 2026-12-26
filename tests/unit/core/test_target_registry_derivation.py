@@ -45,6 +45,7 @@ _SIGNAL_WHITELIST = [
     ("windsurf", "dir", ".windsurf"),
     ("kiro", "dir", ".kiro"),
     ("pi", "dir", ".pi"),
+    ("devin", "dir", ".devin"),
 ]
 
 _CANONICAL_TARGETS_ORDERED = [
@@ -58,6 +59,7 @@ _CANONICAL_TARGETS_ORDERED = [
     "windsurf",
     "kiro",
     "pi",
+    "devin",
 ]
 
 _CANONICAL_DEPLOY_DIRS = {
@@ -71,6 +73,7 @@ _CANONICAL_DEPLOY_DIRS = {
     "windsurf": ".windsurf/",
     "kiro": ".kiro/",
     "pi": ".pi/",
+    "devin": ".devin/",
 }
 
 _CANONICAL_SIGNAL = {
@@ -84,6 +87,7 @@ _CANONICAL_SIGNAL = {
     "windsurf": ".windsurf/",
     "kiro": ".kiro/",
     "pi": ".pi/",
+    "devin": ".devin/",
 }
 
 # Intended delta: "all" now lists .grok/, the root of the in-all grok-build target.
@@ -99,6 +103,7 @@ _DESCRIPTIONS = {
     "copilot-app": "unknown target",
     "copilot-cowork": "unknown target",
     "cursor": ".cursor/agents/ + .agents/skills/ + .cursor/rules/",
+    "devin": "AGENTS.md + .agents/skills/ + .devin/mcp_config.json",
     # Intended delta (#4593): gemini lists .gemini/agents/, where it now deploys agents.
     "gemini": "GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + "
     ".gemini/settings.json (MCP/hooks)",
@@ -118,7 +123,7 @@ _DESCRIPTIONS = {
     "agents": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "all": "AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + .github/ + "
     ".claude/ + .cursor/ + .opencode/ + .codex/ + .gemini/ + .windsurf/ + .kiro/ + "
-    ".grok/ + .pi/ + .agents/",
+    ".grok/ + .pi/ + .devin/ + .agents/",
     "minimal": "AGENTS.md only (create .github/, .claude/, or .gemini/ for full integration)",
     "bogus": "unknown target",
 }
@@ -129,6 +134,7 @@ _AGENTS_MD_TARGETS = [
     "claude",
     "codex",
     "cursor",
+    "devin",
     "gemini",
     "grok-build",
     "hermes",
@@ -198,6 +204,7 @@ _CROSS = {
     "codex": {".github/skills/": ".agents/skills/", ".github/agents/": ".codex/agents/"},
     "copilot": {".claude/skills/": ".github/skills/", ".claude/agents/": ".github/agents/"},
     "cursor": {".github/skills/": ".agents/skills/", ".github/agents/": ".cursor/agents/"},
+    "devin": {".github/skills/": ".agents/skills/"},
     "grok-bot": {".github/skills/": "agent-data/workflows/"},
     "grok-build": {".github/skills/": ".grok/skills/", ".github/agents/": ".grok/agents/"},
     "grok-cloud": {".github/skills/": ".grok/skills/"},
@@ -216,6 +223,7 @@ _PLACEMENT = [
     ".claude",
     ".codex",
     ".cursor",
+    ".devin",
     ".gemini",
     ".github",
     ".grok",
@@ -333,6 +341,7 @@ def test_default_governance_dirs_keep_the_pre_registry_list_and_add_pi() -> None
         ".opencode",
         ".kiro",
         ".pi",
+        ".devin",
     )
 
 

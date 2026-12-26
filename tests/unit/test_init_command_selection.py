@@ -445,5 +445,6 @@ def test_prompt_lists_every_folder_detected_target_in_detection_order(capsys):
         "8. [ ] kiro",
         "9. [ ] grok-build",
         "10. [x] pi  (detected .pi/)",
+        "11. [ ] devin",
     ]
     assert chosen == ["pi"]

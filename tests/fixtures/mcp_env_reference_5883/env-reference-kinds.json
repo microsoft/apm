@@ -9,6 +9,8 @@
   "copilot/user": "interpolate",
   "cursor/project": "interpolate",
   "cursor/user": "interpolate",
+  "devin/project": "interpolate",
+  "devin/user": "interpolate",
   "gemini/project": "interpolate",
   "gemini/user": "interpolate",
   "hermes/project": "resolves-at-install",

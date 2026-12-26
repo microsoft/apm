@@ -57,7 +57,7 @@ def test_path_template_matches_its_scope(target: str, source) -> None:
         assert not template.startswith(("/", "~", "$", "%")), (target, template)
     elif source.scope == "user":
         assert template.startswith(("~/", "${")), (target, template)
-        assert source.os == ("linux", "macos", "windows")
+        assert set(source.os) <= {"linux", "macos", "windows"} and source.os
     else:
         assert re.match(r"^(/|%[A-Za-z]+%/|\$\{[A-Z_]+:-/)", template), (target, template)
         assert set(source.os) <= {"linux", "macos", "windows"} and source.os

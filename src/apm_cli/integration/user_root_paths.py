@@ -38,6 +38,12 @@ class UserRootVariable:
     xdg_subdir: str = ""
     """For an XDG base variable, the root is ``<value>/<xdg_subdir>`` (``xdg_user_root``)."""
 
+    windows_env_var: str = ""
+    """Windows-only base environment variable (e.g. ``APPDATA``); root is ``<value>/<xdg_subdir>``."""
+
+    windows_default_dir: str = ""
+    """Windows home-relative default root when ``windows_env_var`` is unset."""
+
 
 _PI_DOCS = (
     "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
@@ -78,6 +84,15 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         evidence_url=OPENCODE_ROOTS_EVIDENCE,
         xdg_subdir="opencode",
     ),
+    "devin": UserRootVariable(
+        env_var="XDG_CONFIG_HOME",
+        default_dir=".config/devin",
+        tool_label="Devin",
+        evidence_url="https://docs.devin.ai/cli/reference/configuration/config-file#file-locations",
+        xdg_subdir="devin",
+        windows_env_var="APPDATA",
+        windows_default_dir="AppData/Roaming/devin",
+    ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
         default_dir=".copilot",
@@ -101,6 +116,11 @@ USER_ROOT_ENV_VARS: dict[str, str] = {
 """Targets whose user-scope root an environment variable selects, by variable name."""
 
 
+def _is_windows() -> bool:
+    """Return whether the current host uses Windows user-root locations."""
+    return os.name == "nt"
+
+
 def _default_user_dir(target: str) -> str:
     """Return *target*'s home-relative default user root.
 
@@ -109,6 +129,8 @@ def _default_user_dir(target: str) -> str:
     """
     variable = USER_ROOT_VARIABLES.get(target)
     if variable is not None:
+        if _is_windows() and variable.windows_default_dir:
+            return variable.windows_default_dir
         return variable.default_dir
     from apm_cli.integration.targets import KNOWN_TARGETS  # only targets without a variable
 
@@ -131,6 +153,15 @@ def configured_user_root(target: str) -> Path | None:
     variable = USER_ROOT_VARIABLES.get(target)
     if variable is None:
         return None
+    if _is_windows() and variable.windows_env_var:
+        raw_win = os.environ.get(variable.windows_env_var, "")
+        if not raw_win.strip():
+            return None
+        return xdg_user_root(
+            raw_win,
+            variable.xdg_subdir,
+            variable.windows_default_dir or variable.default_dir,
+        )
     raw = os.environ.get(variable.env_var, "")
     if not raw.strip():
         return None
