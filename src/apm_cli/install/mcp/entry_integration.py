@@ -173,6 +173,9 @@ def integrate_mcp_entry(
         conflict = exc
     new_names = MCPIntegrator.get_server_names([dep])
     new_configs = MCPIntegrator.get_server_configs([dep])
+    from apm_cli.policy.mcp_registry_allow import registries_by_server
+
+    new_registries = registries_by_server([dep])
     merged_names = old_servers | new_names
     merged_configs = dict(old_configs)
     merged_configs.update(new_configs)
@@ -224,6 +227,7 @@ def integrate_mcp_entry(
             mcp_configs=merged_configs,
             mcp_target_servers=merged_target_servers,
             mcp_config_provenance=merged_provenance,
+            mcp_registries=new_registries,
             native_hashes=native_hashes,
             logger=logger,
             fail_on_write_error=True,
@@ -255,6 +259,7 @@ def integrate_mcp_entry(
         mcp_configs=merged_configs,
         mcp_target_servers=merged_target_servers,
         mcp_config_provenance=merged_provenance,
+        mcp_registries=new_registries,
         native_hashes=native_hashes,
         logger=logger,
         fail_on_write_error=True,

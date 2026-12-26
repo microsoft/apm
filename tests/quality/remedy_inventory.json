@@ -6597,6 +6597,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/policy/mcp_registry_allow.py::check_mcp_registry_allow | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "mcp-registry-unrecorded"
+      ],
+      "step": "J06:7",
+      "outcome": "apm.lock.yaml records the server's registry in mcp_registries; apm audit --ci --policy ./apm-policy.yml then exits 0"
+    },
+    {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",
       "command": "apm policy status",
       "placeholders": [],

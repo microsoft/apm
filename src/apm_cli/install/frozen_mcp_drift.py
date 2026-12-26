@@ -51,8 +51,34 @@ def frozen_mcp_drift_reasons(
         else:
             reasons.append(f"  - MCP server {name!r} is no longer declared in apm.yml")
     reasons.extend(f"  - MCP server {note}" for note in (claims.notes() if claims else ()))
+    reasons.extend(_registry_reasons(current, lockfile))
     if set(current.configs) | pending | kept != set(lockfile.mcp_servers) and not reasons:
         reasons.append("  - MCP server names in apm.lock.yaml are out of sync with apm.yml")
+    return reasons
+
+
+def _registry_reasons(current: Any, lockfile: Any) -> list[str]:
+    """A server that now resolves against another registry than the lock recorded.
+
+    A server the lock has no registry for (a lock written before APM recorded
+    them) gets no reason here: ``apm audit`` reports that missing evidence.
+    """
+    recorded = getattr(lockfile, "mcp_registries", None) or {}
+    if not recorded:
+        return []
+    from apm_cli.policy.mcp_registry_allow import registries_by_server
+    from apm_cli.registry.client import redact_mcp_registry_url
+
+    reasons = []
+    resolved = registries_by_server(list(getattr(current, "dependencies", ()) or ()))
+    for name, url in sorted(resolved.items()):
+        locked = recorded.get(name)
+        if locked is not None and locked != url:
+            reasons.append(
+                f"  - MCP server {name!r} resolves against registry "
+                f"'{redact_mcp_registry_url(url)}', but apm.lock.yaml recorded "
+                f"'{redact_mcp_registry_url(locked)}'"
+            )
     return reasons
 
 

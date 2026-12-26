@@ -27,6 +27,7 @@ from .schema import (
     ManifestPolicy,
     MarketplacePolicy,
     McpPolicy,
+    McpRegistryPolicy,
     McpTransportPolicy,
     PolicyCache,
     RegistrySourcePolicy,
@@ -245,6 +246,10 @@ def _merge_mcp(parent: McpPolicy, child: McpPolicy) -> McpPolicy:
         allow=_intersect_allow(parent.allow, child.allow),
         transport=McpTransportPolicy(
             allow=_intersect_allow(parent.transport.allow, child.transport.allow),
+        ),
+        # A child can only narrow the registries its parent allows, never add one.
+        registry=McpRegistryPolicy(
+            allow=_intersect_allow(parent.registry.allow, child.registry.allow),
         ),
         self_defined=_escalate(_SELF_DEFINED_LEVELS, parent.self_defined, child.self_defined),
         trust_transitive=(

@@ -754,6 +754,9 @@ def run_mcp_integration(  # noqa: PLR0913
         new_mcp_servers = MCPIntegrator.get_server_names(mcp_deps) | retained
         new_mcp_configs = dict(current_view.configs) if current_view is not None else {}
         new_mcp_provenance = dict(current_view.provenance) if current_view is not None else {}
+        from apm_cli.policy.mcp_registry_allow import registries_by_server
+
+        new_mcp_registries = registries_by_server(mcp_deps)
 
         if conflict is not None:
             from apm_cli.install.mcp.ownership import retain_deferred_mcp_claims
@@ -777,6 +780,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 mcp_configs=new_mcp_configs,
                 mcp_target_servers=managed_target_servers,
                 mcp_config_provenance=new_mcp_provenance,
+                mcp_registries=new_mcp_registries,
                 native_hashes=native_hashes,
                 logger=logger,
                 fail_on_write_error=True,
@@ -897,6 +901,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 provenance=(new_mcp_provenance, old_mcp_provenance),
                 native_hashes=(native_hashes, old_native_hashes),
                 stamp_version=translated,
+                registries=new_mcp_registries,
             )
             mark_unowned_mcp_writes(project_root, user_scope, dropped, logger)
 
@@ -913,6 +918,7 @@ def run_mcp_integration(  # noqa: PLR0913
             mcp_configs=new_mcp_configs,
             mcp_target_servers=managed_target_servers,
             mcp_config_provenance=new_mcp_provenance,
+            mcp_registries=new_mcp_registries,
             native_hashes=native_hashes,
             logger=logger,
             fail_on_write_error=True,

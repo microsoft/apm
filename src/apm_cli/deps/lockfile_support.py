@@ -140,6 +140,17 @@ def _normalized_mcp_provenance(
     }
 
 
+def _parse_mcp_registries(raw: Any) -> dict[str, str]:
+    """Validate ``mcp_registries``: server name -> registry base URL."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not all(
+        isinstance(name, str) and isinstance(url, str) for name, url in raw.items()
+    ):
+        raise ValueError("lockfile mcp_registries must map MCP server names to registry URLs")
+    return dict(raw)
+
+
 def _normalize_exec_allowed_types(raw: Any) -> tuple[str, ...]:
     """Validate the executable types a partially gated row deployed (#3991)."""
     if raw is None:

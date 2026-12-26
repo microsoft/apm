@@ -51,6 +51,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -130,6 +133,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -211,6 +217,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -290,6 +299,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -369,6 +381,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -450,6 +465,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -531,6 +549,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -610,6 +631,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -689,6 +713,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -768,6 +795,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -852,6 +882,9 @@
       "deny": [
         "io.github.untrusted/*"
       ],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -934,6 +967,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1013,6 +1049,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1092,6 +1131,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1173,6 +1215,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1254,6 +1299,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1335,6 +1383,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1414,6 +1465,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1502,6 +1556,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1581,6 +1638,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1681,6 +1741,9 @@
         "io.github.modelcontextprotocol/*"
       ],
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
@@ -1765,6 +1828,9 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "registry": {
+        "allow": null
+      },
       "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {

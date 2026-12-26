@@ -319,6 +319,7 @@ def _is_policy_empty(policy: ApmPolicy) -> bool:
             policy.mcp.deny,
             policy.mcp.allow is not None,
             policy.mcp.transport.allow is not None,
+            policy.mcp.registry.allow is not None,
             policy.mcp.self_defined != "warn",
             policy.mcp.trust_transitive is not None,
             policy.mcp.require_pinned_version,

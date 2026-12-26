@@ -270,6 +270,7 @@ def _with_reconciled_services(previous: LockFile | None, committed: LockFile | N
     rollback.mcp_configs = copy.deepcopy(committed.mcp_configs)
     rollback.mcp_omissions = copy.deepcopy(committed.mcp_omissions)
     rollback.mcp_config_provenance = copy.deepcopy(committed.mcp_config_provenance)
+    rollback.mcp_registries = dict(committed.mcp_registries)
     rollback.lsp_servers = list(committed.lsp_servers)
     rollback.lsp_configs = copy.deepcopy(committed.lsp_configs)
     rollback.lsp_config_provenance = copy.deepcopy(committed.lsp_config_provenance)

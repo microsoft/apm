@@ -2060,6 +2060,7 @@ def _cleanup_stale_mcp(
         lockfile.mcp_servers = sorted(surviving_mcp_servers)
         lockfile.mcp_configs = surviving_configs
         lockfile.mcp_config_provenance = surviving_provenance
+        lockfile.prune_mcp_registries()
         DeploymentLedgerCodec.replace_mcp_target_servers(
             lockfile,
             contracted_target_servers,

@@ -4102,6 +4102,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The bundle gate constructs its own subjects with no roots, outside the owner.",
     ),
     MutationCase(
+        guard_id="install-deployment-policy-mcp-registry-evidence",
+        rule_id="install-deployment-policy-mcp-registry-evidence",
+        path="src/apm_cli/install/mcp/entry_integration.py",
+        old="new_registries = registries_by_server([dep])",
+        new="new_registries = {}",
+        intent="The single-server install writes the lock without the server's registry evidence.",
+    ),
+    MutationCase(
         guard_id="install-deployment-policy-mcp-transport-projection",
         rule_id="install-deployment-policy-mcp-transport-projection",
         path="src/apm_cli/policy/policy_checks.py",

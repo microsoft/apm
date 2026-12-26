@@ -70,6 +70,10 @@ KNOWN_LARGE_MODULES = {
     "drift.py": 1058,
     # The resolver takes its frozen pin mode from InstallService (#4012).
     "phases/resolve.py": 1001,
+    # #7668: every MCP lockfile write records the registry each server came
+    # from (``mcp_registries``), and the rebuilt lock carries it forward.
+    "phases/lockfile.py": 1001,
+    "mcp/integration.py": 1007,
 }
 
 

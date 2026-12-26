@@ -808,6 +808,7 @@ class LockfileBuilder:
             lockfile.mcp_config_provenance = copy.deepcopy(
                 self.ctx.existing_lockfile.mcp_config_provenance
             )
+            lockfile.mcp_registries = dict(self.ctx.existing_lockfile.mcp_registries)
             target_servers = self.ctx.existing_lockfile.mcp_target_servers
             from apm_cli.core._deployment_legacy import carry_pending_mcp_retirements
             from apm_cli.install.mcp.retired_destinations import lock_holds_untranslated_mcp_claims

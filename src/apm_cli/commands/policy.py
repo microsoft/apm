@@ -90,6 +90,7 @@ def _count_rules(policy: ApmPolicy | None) -> dict[str, int]:
         "mcp_deny": len(policy.mcp.deny),
         "mcp_allow": _allow_count(policy.mcp.allow),
         "mcp_transports_allowed": _allow_count(policy.mcp.transport.allow),
+        "mcp_registries_allowed": _allow_count(policy.mcp.registry.allow),
         "compilation_targets_allowed": _allow_count(policy.compilation.target.allow),
         "compilation_target_enforced": int(bool(target_enforce)),
         "compilation_strategy_enforced": int(bool(strategy_enforce)),
@@ -113,6 +114,7 @@ def _summarize_rules(counts: dict[str, int], policy: ApmPolicy | None = None) ->
         ("mcp_deny", "mcp denies"),
         ("mcp_allow", "mcp allow patterns"),
         ("mcp_transports_allowed", "mcp transport restrictions"),
+        ("mcp_registries_allowed", "allowed mcp registries"),
         ("compilation_targets_allowed", "compilation target restrictions"),
         ("compilation_target_enforced", "enforced compilation target"),
         ("compilation_strategy_enforced", "enforced compilation strategy"),
@@ -127,11 +129,17 @@ def _summarize_rules(counts: dict[str, int], policy: ApmPolicy | None = None) ->
             enforced_names["compilation_target_enforced"] = target_enforce
         if strategy_enforce:
             enforced_names["compilation_strategy_enforced"] = strategy_enforce
+    registries = policy.mcp.registry.allow if policy is not None else None
     summary: list[str] = []
     for key, label in labels:
         value = counts.get(key, -1)
-        if value > 0:
-            if key in enforced_names:
+        if key == "mcp_registries_allowed" and value == 0:
+            # An empty list denies every registry, so it is shown even at zero.
+            summary.append("no mcp registry allowed")
+        elif value > 0:
+            if key == "mcp_registries_allowed" and registries:
+                summary.append(f"{value} {label} ({', '.join(registries)})")
+            elif key in enforced_names:
                 summary.append(f"{label} ({enforced_names[key]})")
             else:
                 summary.append(f"{value} {label}")

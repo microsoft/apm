@@ -117,6 +117,7 @@ ACTIONABLE_POLICY_CASES = {
     ("mcp", "allow"): "mcp:\n  allow: [corp-mcp]\n",
     ("mcp", "deny"): "mcp:\n  deny: [bad-mcp]\n",
     ("mcp", "transport", "allow"): "mcp:\n  transport:\n    allow: [stdio]\n",
+    ("mcp", "registry", "allow"): "mcp:\n  registry:\n    allow: [https://registry.example.com]\n",
     ("mcp", "self_defined"): "mcp:\n  self_defined: deny\n",
     ("mcp", "trust_transitive"): "mcp:\n  trust_transitive: true\n",
     ("mcp", "require_pinned_version"): "mcp:\n  require_pinned_version: true\n",

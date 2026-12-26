@@ -44,6 +44,7 @@ TOP_LEVEL_FIELDS: Mapping[str, str] = MappingProxyType(
         "mcp_omissions": _A,
         "mcp_target_servers": _A,
         "mcp_config_provenance": _A,
+        "mcp_registries": _A,
         "lsp_servers": _A,
         "lsp_configs": _A,
         "lsp_target_servers": _A,

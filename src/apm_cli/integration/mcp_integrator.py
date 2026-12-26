@@ -1491,6 +1491,7 @@ class MCPIntegrator:
         mcp_configs: builtins.dict | None = None,
         mcp_target_servers: builtins.dict | None = None,
         mcp_config_provenance: builtins.dict | None = None,
+        mcp_registries: builtins.dict[str, str] | None = None,
         native_hashes: builtins.dict[str, builtins.dict[str, str]] | None = None,
         logger: CommandLogger | None = None,
         fail_on_write_error: bool = False,
@@ -1513,6 +1514,11 @@ class MCPIntegrator:
                          transitively-contributed servers). Passed in lockstep
                          with ``mcp_configs`` so the two never diverge (#2081).
                          ``None`` leaves the existing value untouched.
+            mcp_registries: Keyword-only. Registry each server this write
+                         installed was resolved against (name -> canonical URL),
+                         merged over the recorded ones. Entries for
+                         servers no longer recorded, or now self-defined, are
+                         pruned on every write.
             logger: Optional command logger for actionable creation failures.
             stamp_version: Record the running APM version, once this install
                          translated the lock's pre-0.37 MCP claims (see
@@ -1570,6 +1576,9 @@ class MCPIntegrator:
                 )
             if mcp_config_provenance is not None:
                 lockfile.mcp_config_provenance = mcp_config_provenance
+            if mcp_registries is not None:
+                lockfile.mcp_registries = {**lockfile.mcp_registries, **mcp_registries}
+            lockfile.prune_mcp_registries()
             # Invariant: provenance only carries entries that still have a live
             # config. Prune dangling keys unconditionally so a caller that
             # rewrites mcp_configs without an explicit provenance argument (e.g.

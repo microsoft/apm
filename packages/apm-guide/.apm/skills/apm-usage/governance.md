@@ -106,6 +106,8 @@ mcp:
   deny: []                              # denied patterns
   transport:
     allow: null                         # stdio | streamable-http | sse (http = streamable-http); checks the effective transport, registry servers included
+  registry:
+    allow: null                         # registry base URLs MCP servers may come from (null = no opinion; [] = none); exact canonical match; audit judges apm.lock.yaml mcp_registries
   self_defined: warn                    # deny | warn | allow
   trust_transitive: false               # false: transitive servers must match mcp.allow
   require_pinned_version: false         # when true, root registry MCP servers must name an exact version (no latest, ranges, wildcards)
