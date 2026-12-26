@@ -119,7 +119,10 @@ class TestDependencyReferenceSkillSubset:
     @pytest.mark.parametrize(
         ("skills", "message"),
         [
-            ("alpha", "'skills' field must be a list of skill names"),
+            (
+                "alpha",
+                "'skills' field must be a list of skill names or an object {exclude: [...]}",
+            ),
             (
                 [],
                 "skills: must contain at least one name; "

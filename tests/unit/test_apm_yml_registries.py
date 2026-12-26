@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+from apm_cli.models.dependency.reference import DependencyReference
 from tests.lifecycle.known import KnownFailure
 from tests.utils.config_cache import config_cache_for
 
@@ -679,3 +680,13 @@ class TestConfigJsonDefaultRegistry:
         assert pkg.registries["config-only"] == "https://config.example.com/apm"
         dep = pkg.dependencies["apm"][0]
         assert dep.registry_name == "project-main"
+
+
+def test_registry_entry_round_trips_skills_exclude():
+    """``skills: {exclude: [...]}`` parses and re-serializes on a registry entry (#3203)."""
+    entry = {"id": "acme/skills", "version": "1.0.0", "skills": {"exclude": ["lint", "build"]}}
+    dep = DependencyReference.parse_from_dict(entry)
+    assert dep.skill_exclude == ["build", "lint"] and dep.skill_subset is None
+    assert dep.to_apm_yml_entry()["skills"] == {"exclude": ["build", "lint"]}
+    with pytest.raises(ValueError, match="targets"):
+        DependencyReference.parse_from_dict({**entry, "targets": ["claude"]})

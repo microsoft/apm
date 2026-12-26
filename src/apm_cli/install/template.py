@@ -35,6 +35,7 @@ from apm_cli.install.services import (
     integrate_package_primitives,
     prepare_package_deployment,
 )
+from apm_cli.install.skill_exclusion import SkillExclusionError, resolve_skill_exclusion
 from apm_cli.install.sources import (
     DependencySource,
     Materialization,
@@ -137,6 +138,7 @@ def prepare_integration_materialization(
         try:
             materialization = source.acquire()
             if materialization is not None:
+                _resolve_exclusion_for_lock(source, materialization)
                 bind_locked_skill_set(
                     getattr(source, "ctx", None),
                     getattr(materialization, "dep_key", ""),
@@ -147,6 +149,24 @@ def prepare_integration_materialization(
         except DeclaredPluginComponentError as exc:
             source.ctx.diagnostics.error(str(exc), package=source.dep_key)
             return None, {}
+
+
+def _resolve_exclusion_for_lock(source: DependencySource, materialization: Materialization) -> None:
+    """Resolve a ``skills: {exclude}`` as soon as the package is acquired.
+
+    The lock row is formed from this reference whether or not anything deploys
+    (``apm lock``, a package no selected target receives), so the kept list is
+    settled here and not as a side effect of deployment.
+    """
+    dep_ref = source.dep_ref
+    if getattr(dep_ref, "skill_exclude", None) is None or materialization.package_info is None:
+        return
+    try:
+        resolve_skill_exclusion(dep_ref, materialization.package_info)
+    except AgentPluginTargetExcludedError:
+        resolve_skill_exclusion(dep_ref, materialization.package_info, enforce_boundary=False)
+    except SkillExclusionError:
+        pass  # deployment raises it with the package named, as an install always did
 
 
 def announce_package(source: DependencySource) -> None:
@@ -255,7 +275,7 @@ def deployment_plan_for(
 ) -> PackageDeploymentPlan:
     """The authorized deployment plan of *dep_ref* read from *package_info* (#5541 preview too)."""
     selection = effective_dependency_selection(
-        dep_ref, ctx, package_root=_selector_root(ctx, package_info)
+        dep_ref, ctx, package_root=_selector_root(ctx, package_info), package_info=package_info
     )
     return prepare_package_deployment(
         package_info,
@@ -378,7 +398,10 @@ def preflight_skill_materializations(
         except AgentPluginTargetExcludedError:
             continue
         selection = effective_dependency_selection(
-            source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
+            source.dep_ref,
+            ctx,
+            package_root=_selector_root(ctx, materialization.package_info),
+            package_info=materialization.package_info,
         )
         plan = dependency_deployment_plan(ctx, source, materialization)
         # Collisions are judged on the full plan, so a replaced team file is still refused.
@@ -779,7 +802,10 @@ def _integrate_materialization(
         # with the current CLI ``--skill`` values. ``--skill '*'`` resets
         # to the full bundle (None).
         selection = effective_dependency_selection(
-            dep_ref, ctx, package_root=_selector_root(ctx, m.package_info)
+            dep_ref,
+            ctx,
+            package_root=_selector_root(ctx, m.package_info),
+            package_info=m.package_info,
         )
         _persist_selector_folders(ctx, dep_ref, dep_key)
         from apm_cli.integration.skill_discovery import report_skill_discovery

@@ -1225,10 +1225,15 @@ def _records_as_locked(walk, key, row) -> bool:
     def flat(values) -> tuple[str, ...] | None:
         return tuple(sorted(values)) if values else None
 
-    if (flat(merged.skill_subset), flat(merged.target_subset)) != (
-        flat(row.skill_subset),
-        flat(row.target_subset),
-    ):
+    if merged.mode == "exclude":
+        # The row's kept list is resolved against the pinned package; the
+        # declared intent is what the surviving edges compare on.
+        if row.skill_exclude is None or tuple(sorted(row.skill_exclude)) != merged.skill_exclude:
+            return False
+    elif row.skill_exclude is not None or (
+        flat(merged.skill_subset),
+        flat(merged.target_subset),
+    ) != (flat(row.skill_subset), flat(row.target_subset)):
         return False
     return all(edge.alias == row.alias for edge in edges if not edge.parent_chain)
 

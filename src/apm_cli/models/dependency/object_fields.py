@@ -9,7 +9,7 @@ from typing import Any
 from ...core.remediation import DEPENDENCY_ALIAS_INVALID
 from ...utils.path_security import PathTraversalError, validate_path_segments
 from ..extension_keys import is_extension_key
-from .subsets import parse_skill_subset, parse_target_subset
+from .subsets import parse_skills_field, parse_target_subset, reject_exclude_with_targets
 
 _ALIAS_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
 _REMOTE_GIT_DEPENDENCY_FIELDS = frozenset(
@@ -91,8 +91,9 @@ def apply_optional_dependency_fields(dep: Any, entry: dict) -> None:
         dep.alias = alias
     skills_raw = entry.get("skills")
     if skills_raw is not None:
-        dep.skill_subset = parse_skill_subset(skills_raw)
+        dep.skill_subset, dep.skill_exclude = parse_skills_field(skills_raw)
     targets_raw = entry.get("targets")  # architecture-authority-exempt: dependency-target-subset
+    reject_exclude_with_targets(dep.skill_exclude, targets_raw)
     if targets_raw is not None:
         dep.target_subset = parse_target_subset(targets_raw)
 
@@ -102,6 +103,7 @@ def local_path_apm_yml_entry(
     alias: str | None,
     skill_subset: list[str] | None,
     target_subset: list[str] | None,
+    skill_exclude: list[str] | None = None,
 ) -> dict[str, object]:
     """Build the dict form for a local path dependency with optional fields."""
     entry: dict[str, object] = {"path": local_path}
@@ -109,6 +111,8 @@ def local_path_apm_yml_entry(
         entry["alias"] = alias
     if skill_subset:
         entry["skills"] = sorted(skill_subset)
+    if skill_exclude is not None:
+        entry["skills"] = {"exclude": sorted(skill_exclude)}
     if target_subset:
         entry["targets"] = sorted(target_subset)
     return entry

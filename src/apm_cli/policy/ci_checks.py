@@ -51,6 +51,7 @@ from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
     _check_removed_mcp_placeholders,
+    _exclusion_mismatch,
     _filter_gitignored,
     _PolicyRouteBlocks,
     _recorded_skill_subset_mismatch,
@@ -559,12 +560,16 @@ def _check_skill_subset_consistency(
             mismatches.append(f"{key}: {subset_mismatch}")
             continue
         selection = declared.selections.get(key)
-        expected_skills = list(selection.skill_subset or ()) if selection else []
-        expected_targets = list(selection.target_subset or ()) if selection else []
+        excluding = selection is not None and selection.mode == "exclude"
+        expected_skills = list(selection.skill_subset or ()) if selection and not excluding else []
+        expected_targets = (
+            list(selection.target_subset or ()) if selection and not excluding else []
+        )
         # An unrestricted declaration absorbs any declaration the walk could
         # not read, so only then is an incomplete walk still conclusive.
         absorbed = (
             selection is not None
+            and not excluding
             and selection.skill_subset is None
             and selection.target_subset is None
         )
@@ -573,6 +578,17 @@ def _check_skill_subset_consistency(
                 f"{key}: selection unverified -- the manifests that declare it could "
                 "not all be read"
             )
+            continue
+        if selection.mode == "exclude" or locked_dep.skill_exclude is not None:
+            problem = _exclusion_mismatch(selection, locked_dep, modules_root)
+            if problem:
+                mismatches.append(f"{key}: {problem}")
+                continue
+            if lock_targets != expected_targets:
+                mismatches.append(
+                    f"{key}: declared targets {expected_targets} != lockfile target_subset "
+                    f"{lock_targets}"
+                )
             continue
         if lock_skills != expected_skills:
             mismatches.append(
