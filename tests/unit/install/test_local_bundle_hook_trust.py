@@ -406,6 +406,10 @@ _SCRIPT = ".claude/hooks/hookpkg/hooks/scripts/x.sh"
         ("jq -r .tool_input.file_path | '/usr/bin/node' tools/check.js", False),
         ("date '+%F' >> /tmp/hook.log", False),
         ('grep -rn ".only(" tests', False),
+        (
+            "powershell -c \"(New-Object Media.SoundPlayer 'C:/Windows/Media/ding.wav').PlaySync()\"",
+            False,
+        ),
     ],
     ids=[
         "project-dir-anchor",
@@ -461,6 +465,7 @@ _SCRIPT = ".claude/hooks/hookpkg/hooks/scripts/x.sh"
         "script-that-reads-a-pipe-in-a-quoted-interpreter",
         "date-in-a-format",
         "text-looked-for",
+        "powershell-sound",
     ],
 )
 def test_script_references_resolve_under_any_spelling(command: str, runs: bool) -> None:
@@ -572,6 +577,8 @@ def _in_use_from_home(command: str, script: str = _SCRIPT) -> bool:
         "python -u tools\\lint.py -c C:\\tools\\lint.toml",
         "py -3 -Im pytest -c C:\\tools\\pytest.ini",
         "python -E C:\\tools\\lint.py",
+        "python -I C:\\tools\\lint.py -c C:\\tools\\lint.toml",
+        "perl -W C:\\tools\\lint.pl -e prod",
         "node -c C:\\tools\\lint.js",
         "C:\\python\\lint.exe -c C:\\tools\\lint.toml",
         "where python && C:\\tools\\lint.cmd",
@@ -580,10 +587,14 @@ def _in_use_from_home(command: str, script: str = _SCRIPT) -> bool:
         "type C:\\logs\\a.json | python C:\\tools\\check.py",
         "type C:\\logs\\a.json | python -m json.tool",
         "tasklist | findstr node && C:\\tools\\lint.cmd",
+        "type C:\\logs\\a.txt | grep -qE 'npm|node|ruby'",
+        'bash -c "cat notes.txt | grep -E \\"npm|node\\""',
+        "cat notes.txt | grep npm\\|node",
         "powershell -NoProfile -Command \"& 'C:\\tools\\lint.ps1' -Fix\"",
         "powershell -NoProfile -File C:\\tools\\lint.ps1 -e prod",
         "powershell -c \"(Get-Date).ToString('HH:mm') | Out-File C:\\logs\\a.txt -Encoding utf8\"",
         "pwsh -c \"(git diff --name-only) -join ' ' | Out-File C:\\logs\\diff.txt\"",
+        "powershell -c \"(New-Object Media.SoundPlayer 'C:\\Windows\\Media\\ding.wav').PlaySync()\"",
     ],
     ids=[
         "tool",
@@ -632,6 +643,8 @@ def _in_use_from_home(command: str, script: str = _SCRIPT) -> bool:
         "option-of-a-relative-python-script",
         "option-of-a-python-module-after-glued-switches",
         "python-without-its-environment",
+        "option-of-an-isolated-python-script",
+        "option-of-a-perl-script-with-warnings",
         "node-syntax-check",
         "tool-in-a-folder-called-python",
         "python-looked-for",
@@ -640,10 +653,14 @@ def _in_use_from_home(command: str, script: str = _SCRIPT) -> bool:
         "script-that-reads-a-pipe",
         "module-that-reads-a-pipe",
         "node-looked-for",
+        "node-looked-for-beside-other-names",
+        "node-looked-for-in-a-nested-shell",
+        "node-looked-for-without-quotes",
         "powershell-script-with-an-option",
         "powershell-script-with-its-own-e",
         "powershell-log",
         "powershell-joined-output",
+        "powershell-sound",
     ],
 )
 def test_a_backslash_that_reaches_no_script_is_not_in_use(command: str) -> None:
@@ -715,9 +732,28 @@ _REACHES_THE_SCRIPT = {
     "python-named-character": "python -c \"import os; os.system('sh x\\N{FULL STOP}sh')\"",
     "python-path-in-pieces": f"python -c \"import os; os.system(r'{_FOLDER}\\x.' 's' 'h')\"",
     "python-after-options": "py -3 -I -W ignore -c \"import os; os.system('sh x\\x2e' 'sh')\"",
+    "python-after-quoted-values": (
+        "python -W \"ignore:a b\" -W 'error:c d' -c \"import os; os.system('sh x\\x2e' 'sh')\""
+    ),
+    "python-after-a-folder": (
+        "python -X \"pycache_prefix=C:\\my cache\" -c \"import os; os.system('sh x.' 'sh')\""
+    ),
+    "perl-after-a-folder": "perl -I C:\\Strawberry\\lib -e \"system('sh x.' . 'sh')\"",
+    "ruby-after-the-folder-it-runs-in": "ruby -C lib -e \"system('sh x.' 'sh')\"",
+    "node-after-a-script-it-loads-first": "node -r .\\preload.js -e \"run('sh x.', 'sh')\"",
+    "node-after-scripts-it-loads-first": (
+        "node --require ./a.js --import ./b.mjs -e \"run('sh x.', 'sh')\""
+    ),
+    "node-from-a-pipe-after-a-script-it-loads-first": (
+        "echo \"run('sh x.', 'sh')\" | node -r ./preload.js"
+    ),
     "python-from-standard-input": "python3 - <<'EOF'\nimport os\nos.system('sh x\\x2e' 'sh')\nEOF",
     "python-here-document": "python3 <<EOF\nimport os\nos.system('sh x\\x2e' 'sh')\nEOF",
     "python-from-a-pipe": "echo \"import os; os.system('sh x\\x2e' 'sh')\" | python3",
+    "python-from-a-pipe-without-spaces": (
+        "echo \"import os; os.system('sh x\\x2e' 'sh')\"|python3"
+    ),
+    "python-from-a-file-without-spaces": "type C:\\tools\\check.py|python",
     "python-by-its-path-from-a-pipe": (
         "echo \"import os; os.system('sh x\\x2e' 'sh')\" | \"C:\\my tools\\python.exe\" -u > log.txt"
     ),
@@ -744,6 +780,11 @@ _REACHES_THE_SCRIPT = {
     "powershell-join": "pwsh -c \"sh ('x', 'sh' -join '.')\"",
     "powershell-replace": "pwsh -c \"sh ('x-sh' -replace '-', '.')\"",
     "powershell-method": "pwsh -c \"sh 'x-sh'.Replace('-', '.')\"",
+    "powershell-insert": "pwsh -c \"sh ('x.').Insert(2, 'sh')\"",
+    "powershell-pad": "pwsh -c \"sh '.sh'.PadLeft(4, 'x')\"",
+    "powershell-remove": "pwsh -c \"sh 'x.shy'.Remove(4)\"",
+    "powershell-substring": "pwsh -c \"sh 'max.sh'.Substring(2)\"",
+    "powershell-trim": "pwsh -c \"sh 'x.shy'.TrimEnd('y')\"",
     "powershell-format": "pwsh -c \"sh ('{0}.sh' -f 'x')\"",
     "powershell-encoded": "powershell -NoProfile -enc cwBoACAAeAAuAHMAaAA=",
     "python-in-capitals": "PYTHON.EXE -Ic \"import os; os.system('sh x\\x2e' 'sh')\"",
@@ -1046,6 +1087,7 @@ def test_no_path_on_a_server_is_looked_up(
         ('"{home}\\disk\\bin\\lint.exe"', True),
         ('"{home}\\locked\\bin\\lint.exe"', True),
         ('"{home}\\unread\\lint.exe"', True),
+        ('"{home}\\unknown\\lint.exe"', True),
     ],
     ids=[
         "tool",
@@ -1062,6 +1104,7 @@ def test_no_path_on_a_server_is_looked_up(
         "tool-behind-a-link-on-a-mounted-disk",
         "tool-in-a-folder-that-cannot-be-read",
         "tool-behind-a-link-that-cannot-be-read",
+        "tool-behind-a-link-of-an-unknown-kind",
     ],
 )
 def test_a_link_to_a_server_is_not_followed_and_keeps_the_script(
@@ -1087,7 +1130,8 @@ def test_a_link_to_a_server_is_not_followed_and_keeps_the_script(
         "v24\\bin": "\\\\server\\share",
         "disk\\bin": "\\\\server\\share",
         "loop": "loop",
-        "unread": "",
+        "unread": PermissionError(13, "Access is denied"),
+        "unknown": ValueError("not a symbolic link"),
     }
     for link in leads_to:
         _link_dir(tmp_path / link, here)
@@ -1100,8 +1144,8 @@ def test_a_link_to_a_server_is_not_followed_and_keeps_the_script(
 
     def reading(path, *args, **kwargs):
         target = leads_to.get(str(path))
-        if target == "":
-            raise PermissionError(13, "Access is denied", str(path))
+        if isinstance(target, Exception):
+            raise target
         return target or read_link(path, *args, **kwargs)
 
     def looking_up(path, *args, follow_symlinks: bool = True, **kwargs):
@@ -1122,6 +1166,42 @@ def test_a_link_to_a_server_is_not_followed_and_keeps_the_script(
     assert runs_script(command.replace("{home}", str(tmp_path)), refs, (tmp_path,), tmp_path) is (
         in_use
     )
+    assert followed == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows contacts a server to stat a path")
+def test_a_script_behind_a_link_to_a_server_is_kept_and_not_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7681: the folder all hooks share may itself be a link to a share."""
+    import os
+
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+
+    hooks, here = tmp_path / ".claude/hooks", tmp_path / "here"
+    script = here / _SCRIPT.removeprefix(".claude/hooks/")
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    hooks.parent.mkdir()
+    _link_dir(hooks, here)
+    read_link, look_up = os.readlink, os.stat
+    followed: list[Path] = []
+
+    def reading(path, *args, **kwargs):
+        if Path(path) == hooks:
+            return "\\\\?\\UNC\\server\\share"
+        return read_link(path, *args, **kwargs)
+
+    def looking_up(path, *args, **kwargs):
+        if Path(path).is_relative_to(hooks):
+            followed.append(Path(path))
+        return look_up(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", reading)
+    monkeypatch.setattr(os, "stat", looking_up)
+    refs = script_refs(tmp_path, [_SCRIPT])
+
+    assert runs_script("C:\\tools\\lint.exe", refs, (tmp_path,), tmp_path)
     assert followed == []
 
 

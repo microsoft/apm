@@ -68,27 +68,36 @@ _DECODES_ESCAPES = re.compile(
 # a script or a module may not. Code can build a name in ways no text shows (``'x' + '.sh'``).
 _PYTHON = r"(?i:py|python(?:w|\d[\d.]*t?)?)"
 _NODE = r"(?i:node|bun|perl|ruby)"
-_FLAGS = (
-    r"(?:\s+-(?!\w*m\b)\S+"
-    r"(?:\s+(?![A-Za-z]:|\S+\.(?:py|[cm]?[jt]s|pl|rb)\b)[^\s\"'\\-][^\s\\]*)?){0,19}?"
-)
-_OPTIONS = rf"(?i:\.exe)?[\"']?{_FLAGS}"
+
+
+def _options(valued: str) -> str:
+    """The options before the code; what follows a *valued* one is never a script."""
+    return (
+        rf"(?:\s+-(?:(?:{valued})\s+(?:\"[^\"]*\"|'[^']*'|\S+)|(?!(?:{valued})\s|\w*m\b)\S+"
+        r"(?:\s+(?![A-Za-z]:|\S+\.(?:py|[cm]?[jt]s|pl|rb)\b)[^\s\"'\\-][^\s\\]*)?)){0,19}?"
+    )
+
+
 _RUNS_CODE = re.compile(
     r"(?<![\w.-])(?:"
-    rf"{_PYTHON}{_OPTIONS}(?:\s+-(?:\w*c)?(?![\w-])|\s*<<)"
-    rf"|{_NODE}{_OPTIONS}(?:\s+-(?:\w*[eEp]|-eval|-print)?(?![\w-])|\s*<<)"
+    rf"{_PYTHON}(?i:\.exe)?[\"']?{_options('[WX]')}(?:\s+-(?:\w*c)?(?![\w-])|\s*<<)"
+    rf"|{_NODE}(?i:\.exe)?[\"']?{_options('[Ir]|-require|-import')}"
+    r"(?:\s+-(?:\w*[eEp]|-eval|-print)?(?![\w-])|\s*<<)"
     r"|(?i:php(?:\.exe)?[\"']?\s+-r|deno(?:\.exe)?[\"']?\s+eval)\b"
     r"|(?i:[gmn]?awk(?:\.exe)?)[\"']?(?:\s+-(?:[vF]\s+\S+|(?!f|-file|[vF]\s)\S+))*\s+(?![-&|;<>)]))"
     # At the end of a pipe, by its name or its path, with no script after it.
     r"|(?<!\|)(?:\s\|\s*|\|\s+)(?:&\s*)?"
     rf"(?:([\"'])(?:[^\"']*[\\/])?(?:{_PYTHON}|{_NODE})(?i:\.exe)?\1"
     rf"|(?:[^\s\"'|;&]*[\\/])?(?:{_PYTHON}|{_NODE})(?i:\.exe)?)"
-    rf"{_FLAGS}(?:\s*(?:$|[|;&)<>\n]|\d>)|[\"'])"
+    rf"{_options('r')}(?:\s*(?:$|[|;&)<>\n]|\d>)|[\"'])"
 )
-# PowerShell puts a string together with an operator or a method, or takes code in base64
-# (its own ``-e``, not one of the script it runs).
+# A pipe needs no space beside it, but one in quotes may be a pattern's (``'npm|node'``).
+_PIPE = re.compile(r"((?<!\\)\"(?:\\.|[^\"\\])*\"|'[^']*')|(?<![|\\])\|(?!\|)")
+# PowerShell puts a string together with an operator or one of the string's methods, or takes
+# code in base64 (its own ``-e``, not one of the script it runs).
 _BUILDS_A_NAME = re.compile(
-    r"[^\s\"'][\"']\)*(?:\s*\+\s*\(*\\*[\"'][^\s\"']|\s*-(?:join|[ci]?replace)\b|\.\w+\()"
+    r"[^\s\"'][\"']\)*(?:\s*\+\s*\(*\\*[\"'][^\s\"']|\s*-(?:join|[ci]?replace)\b"
+    r"|\.(?:insert|pad\w+|remove|replace|substring|trim\w*)\()"
     r"|\{0[^{}]*\}|(?<![\w.-])(?:powershell|pwsh)(?:\.exe)?[\"']?"
     r"(?:\s+-(?![cf])\w+(?:\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'-]\S*))?){0,9}?\s+-e(?:c|n\w*)?\s",
     re.IGNORECASE,
@@ -193,7 +202,7 @@ def runs_script(
     the bases are the handler's declared working directory, so ``./name``
     resolves from it (#5332); otherwise a bare name may be any directory's.
     A backslash is read as a path separator, as a shell escape and as a program
-    decodes it, and inline code runs every script (#7681).
+    decodes it, and code handed to an interpreter runs every script (#7681).
     """
     names, paths, files = refs
     pattern = _name_pattern(names)
@@ -207,6 +216,7 @@ def runs_script(
 
         text = _ANCHOR_VARIABLES.sub(anchor, command)
     escapes = "\\" in text
+    piped = _PIPE.sub(lambda match: match[1] or " | ", text)
     # An expansion left after the anchors may spell a name anywhere: fail closed,
     # even beside a literal path to another file of that name.
     if (
@@ -214,7 +224,7 @@ def runs_script(
         or _BUILDS_A_NAME.search(text)
         or any(
             _RUNS_CODE.search(form) or (escapes and _DECODES_ESCAPES.search(form))
-            for form in (text, _QUOTING.sub("", text))
+            for form in (piped, _QUOTING.sub("", piped))
         )
     ):
         return True
@@ -359,6 +369,8 @@ def _names_the_same_file(text: str, files: Collection[Path], bases: Collection[P
 
     A link, a short name or a ``subst`` drive leads there too (#7681).
     """
+    if any(map(_leads_to_a_server, files)):
+        return True
     roots = [base.parts for base in bases]
     own = {Path(*file.parts[:end]) for file in files for end in _own_folders(file.parts, roots)}
     identities = {_identity(path) for path in {*files, *own}} - {None}
@@ -416,10 +428,13 @@ def _leads_to_a_server(path: Path) -> bool:
             try:
                 if not is_link_stat(os.lstat(link)):
                     continue
-                target = os.readlink(link)
             except (OSError, ValueError) as error:
-                # What may not be read may lead anywhere; else nothing is there to follow.
+                # What may not be looked at may be a link; else nothing is there to follow.
                 return isinstance(error, PermissionError)
+            try:
+                target = os.readlink(link)
+            except (OSError, ValueError):
+                return True  # a link nobody can read may lead anywhere
             if not re.fullmatch(r"\\\\\?\\Volume\{[^\\]*\}\\?", target):
                 break  # not a disk mounted in a folder
         else:
