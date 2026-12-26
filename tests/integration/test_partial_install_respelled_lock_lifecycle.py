@@ -23,6 +23,7 @@ from tests.integration.test_lock_identity_case_matrix import (
     _skill_repo,
     _world,
 )
+from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
@@ -344,13 +345,13 @@ class _TwoSpellings:
         (folder.rename(folder.with_name(renamed)) / "SKILL.md").write_text(body, encoding="ascii")
         return self.repositories.commit(self.moving, message=renamed).sha
 
-    def run(self, *args: str, project: Path | None = None) -> tuple[int, str]:
+    def run(self, *args: str, project: Path | None = None) -> CommandResult:
         result, _ = _run(self.apm_binary, project or self.project, self.env, GHES, *args)
-        return result.returncode, result.stdout + result.stderr
+        return result
 
     def install(self, *args: str, project: Path | None = None) -> None:
-        code, output = self.run("install", *args, project=project)
-        assert code == 0, f"{args}: {output}"
+        result = self.run("install", *args, project=project)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
 
     def commits(self, project: Path | None = None) -> dict[str, str | None]:
         rows = _lock(project or self.project).dependencies
@@ -371,7 +372,8 @@ def test_a_second_spelling_beside_the_first_resolves_as_a_full_install_does(
     full = world.project.with_name("full")
     shutil.copytree(world.project, full)
     world.install(project=full)
-    world.install("org/repo")
+    result = world.run("install", "org/repo")
+    assert result.returncode == 0, result.stdout + result.stderr
 
     expected = {world.old: world.commit_a, world.new: world.commit_b}
     assert world.commits(full) == expected
@@ -424,8 +426,9 @@ def test_two_obsolete_spellings_at_different_commits_are_refused(
     before = lock_path.read_bytes()
 
     world.declare("ORG/Repo")
-    code, output = world.run("install", "ORG/Repo")
-    assert code == 1, output
+    result = world.run("install", "ORG/Repo")
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
     text = " ".join(output.split())
     assert "[x]" in text
     assert f"{world.third} matches {world.old} and {world.new} in apm.lock.yaml" in text
