@@ -317,26 +317,42 @@ class TestCreateFilesTable:
         assert result is None
 
     def test_dict_items(self):
+        from rich.table import Table
+
         from apm_cli.utils.console import _create_files_table
 
         result = _create_files_table(
             [{"name": "readme.md", "description": "Main readme"}],
             title="Test Files",
         )
-        # Rich is available; should return a Table object (non-None)
-        assert result is not None
+        assert isinstance(result, Table)
+        assert result.title == "Test Files"
+        assert [col.header for col in result.columns] == ["File", "Description"]
+        assert list(result.columns[0].cells) == ["readme.md"]
+        assert list(result.columns[1].cells) == ["Main readme"]
 
     def test_list_tuple_items(self):
+        from rich.table import Table
+
         from apm_cli.utils.console import _create_files_table
 
         result = _create_files_table([["script.py", "A script"], ("config.yaml", "Config")])
-        assert result is not None
+        assert isinstance(result, Table)
+        assert result.title == "Files"
+        assert [col.header for col in result.columns] == ["File", "Description"]
+        assert list(result.columns[0].cells) == ["script.py", "config.yaml"]
+        assert list(result.columns[1].cells) == ["A script", "Config"]
 
     def test_plain_string_items(self):
+        from rich.table import Table
+
         from apm_cli.utils.console import _create_files_table
 
         result = _create_files_table(["just_a_filename.txt"])
-        assert result is not None
+        assert isinstance(result, Table)
+        assert [col.header for col in result.columns] == ["File", "Description"]
+        assert list(result.columns[0].cells) == ["just_a_filename.txt"]
+        assert list(result.columns[1].cells) == [""]
 
     def test_returns_none_on_exception(self):
         from apm_cli.utils.console import _create_files_table
@@ -346,10 +362,15 @@ class TestCreateFilesTable:
         assert result is None
 
     def test_empty_list(self):
+        from rich.table import Table
+
         from apm_cli.utils.console import _create_files_table
 
         result = _create_files_table([])
-        assert result is not None  # Returns empty Table
+        assert isinstance(result, Table)
+        assert result.title == "Files"
+        assert [col.header for col in result.columns] == ["File", "Description"]
+        assert result.row_count == 0
 
 
 class TestShowDownloadSpinner:
