@@ -1,0 +1,21 @@
+{
+  "issue": 8036,
+  "pr": 8039,
+  "fixed_in": "Unreleased",
+  "summary": "`ScriptRunner` stripped `-p` with substring replacement (`args_before.replace(\"-p\", \"\")`) in `_build_copilot_command()` and the env-prefixed non-codex branch of `_parse_and_build_runtime_command()`, corrupting flags and values containing `-p` (such as `--model gpt-4-preview`, `--add-dir my-project`, and `--print`). A single quote-aware `_strip_prompt_flag()` helper now removes only unquoted standalone `-p` tokens across Copilot, Gemini, and env-prefixed runtime paths while preserving quoting.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "component_only": "pure-function: ScriptRunner's -p strip is string rewriting in the runtime command builders; the unit cells drive every call site (copilot, env-prefixed non-codex, gemini)",
+  "regression_tests": [
+    "tests/unit/core/test_script_runner_execution.py::TestParseAndBuildRuntimeCommand::test_env_prefix_preserves_flags_and_values_containing_p",
+    "tests/unit/core/test_script_runner_execution.py::TestParseAndBuildRuntimeCommand::test_env_prefix_preserves_quoted_values_containing_p_flag",
+    "tests/unit/core/test_script_runner_execution.py::TestBuildCommands::test_build_copilot_preserves_flags_and_values_containing_p",
+    "tests/unit/core/test_script_runner_execution.py::TestBuildCommands::test_build_copilot_preserves_quoted_p_flag_tokens"
+  ],
+  "why_missed": "No unit test passed runtime flags or quoted values containing `-p` through `_build_copilot_command()` or the env-prefixed branch of `_parse_and_build_runtime_command()`, and `test_llm_with_env_prefix_strips_p_flag` only checked `\"KEY=val\" in result` instead of the full command string.",
+  "negative_control": "On main 9f160127, both `test_env_prefix_preserves_flags_and_values_containing_p` and `test_build_copilot_preserves_flags_and_values_containing_p` fail (`gpt-4review`, `myroject`), and standalone `-p` removal controls (`test_env_prefix_strips_p_flag_for_copilot`, `test_llm_with_env_prefix_strips_p_flag`, `test_build_copilot_strips_p_flag`) pass before and after."
+}

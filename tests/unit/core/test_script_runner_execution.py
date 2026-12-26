@@ -306,6 +306,16 @@ class TestParseAndBuildRuntimeCommand:
         )
         assert result == "gemini"
 
+    def test_gemini_preserves_quoted_p_flag_with_and_without_env_prefix(self) -> None:
+        command = 'gemini --model gemini-pro --system "keep -p token" -p my.prompt.md'
+        expected = 'gemini --model gemini-pro --system "keep -p token"'
+        plain = self.runner._parse_and_build_runtime_command("gemini", command, "my.prompt.md")
+        prefixed = self.runner._parse_and_build_runtime_command(
+            "gemini", command, "my.prompt.md", env_prefix="DEBUG=1"
+        )
+        assert plain == expected
+        assert prefixed == f"DEBUG=1 {expected}"
+
     def test_returns_none_when_no_match(self) -> None:
         result = self.runner._parse_and_build_runtime_command(
             "codex", "some other command", "my.prompt.md"
@@ -339,7 +349,39 @@ class TestParseAndBuildRuntimeCommand:
             "my.prompt.md",
             env_prefix="KEY=val",
         )
-        assert "KEY=val" in result
+        assert result == "KEY=val llm"
+
+    def test_env_prefix_preserves_flags_and_values_containing_p(self) -> None:
+        copilot = self.runner._parse_and_build_runtime_command(
+            "copilot",
+            "copilot --model gpt-4-preview --add-dir my-project -p my.prompt.md",
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        llm = self.runner._parse_and_build_runtime_command(
+            "llm",
+            "llm -m gpt-4-preview -p my.prompt.md",
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        assert copilot == "DEBUG=1 copilot --model gpt-4-preview --add-dir my-project"
+        assert llm == "DEBUG=1 llm -m gpt-4-preview"
+
+    def test_env_prefix_preserves_quoted_values_containing_p_flag(self) -> None:
+        copilot = self.runner._parse_and_build_runtime_command(
+            "copilot",
+            'copilot --model "foo -p bar" -p my.prompt.md',
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        llm = self.runner._parse_and_build_runtime_command(
+            "llm",
+            "llm --system 'keep -p token' -p my.prompt.md",
+            "my.prompt.md",
+            env_prefix="DEBUG=1",
+        )
+        assert copilot == 'DEBUG=1 copilot --model "foo -p bar"'
+        assert llm == "DEBUG=1 llm --system 'keep -p token'"
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +413,42 @@ class TestBuildCommands:
     def test_build_copilot_strips_p_flag(self) -> None:
         result = self.runner._build_copilot_command("-p", "")
         assert "-p" not in result
+
+    def test_build_copilot_preserves_flags_and_values_containing_p(self) -> None:
+        assert (
+            self.runner._build_copilot_command("--model gpt-4-preview --add-dir my-project", "")
+            == "copilot --model gpt-4-preview --add-dir my-project"
+        )
+        assert (
+            self.runner._build_copilot_command("--print -p --model gpt-4-preview", "")
+            == "copilot --print --model gpt-4-preview"
+        )
+
+    def test_build_copilot_preserves_quoted_p_flag_tokens(self) -> None:
+        from apm_cli.core.script_runner import _strip_prompt_flag
+
+        assert (
+            self.runner._build_copilot_command('--model "foo -p bar"', "")
+            == 'copilot --model "foo -p bar"'
+        )
+        assert (
+            self.runner._build_copilot_command("--model 'foo -p bar' -p", "")
+            == "copilot --model 'foo -p bar'"
+        )
+        assert _strip_prompt_flag(r'--model "foo \" -p bar" -p', posix=True) == (
+            r'--model "foo \" -p bar"'
+        )
+        assert _strip_prompt_flag(r'--add-dir "C:\my -p dir\" -p', posix=False) == (
+            r'--add-dir "C:\my -p dir\"'
+        )
+        assert _strip_prompt_flag(r'foo "-p" \-p -p bar', posix=True) == "foo bar"
+        assert _strip_prompt_flag(r'foo "-p" \-p -p bar', posix=False) == r'foo "-p" \-p bar'
+        assert _strip_prompt_flag("--prompt-file a-p -p") == "--prompt-file a-p"
+        assert _strip_prompt_flag('foo "keep -p', posix=True) == 'foo "keep -p'
+
+    @patch("sys.platform", "linux")
+    def test_build_copilot_strips_escaped_prompt_flag(self) -> None:
+        assert self.runner._build_copilot_command(r"\-p --model x", "") == "copilot --model x"
 
     def test_build_copilot_with_env_prefix(self) -> None:
         result = self.runner._build_copilot_command("", "", "ENV=v")

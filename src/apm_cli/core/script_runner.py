@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -23,6 +24,58 @@ from .token_manager import setup_runtime_environment
 
 def _folded(path: Path) -> PurePath:
     return PurePath(str(path).casefold())
+
+
+def _runtime_posix() -> bool:
+    return sys.platform != "win32"
+
+
+def _split_runtime_command(command: str, *, posix: bool | None = None) -> list[str]:
+    """Use the runtime's quoting rules, preserving backslashes on Windows."""
+    return shlex.split(command, posix=_runtime_posix() if posix is None else posix)
+
+
+def _strip_prompt_flag(args: str, *, posix: bool | None = None) -> str:
+    """Remove tokens the executor parses as ``-p``, preserving other tokens verbatim."""
+    if posix is None:
+        posix = _runtime_posix()
+    tokens: list[str] = []
+    n = len(args)
+    i = 0
+    while i < n:
+        while i < n and args[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        start = i
+        quote: str | None = None
+        while i < n:
+            ch = args[i]
+            if quote is None:
+                if ch in ('"', "'"):
+                    quote = ch
+                    i += 1
+                elif posix and ch == "\\" and i + 1 < n:
+                    i += 2
+                elif ch.isspace():
+                    break
+                else:
+                    i += 1
+            elif posix and quote == '"' and ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == quote:
+                quote = None
+                i += 1
+            else:
+                i += 1
+        arg = args[start:i]
+        try:
+            if _split_runtime_command(arg, posix=posix) == ["-p"]:
+                continue
+        except ValueError:
+            pass  # Leave unbalanced fragments for the executor to diagnose.
+        tokens.append(arg)
+    return " ".join(tokens)
 
 
 class ScriptRunner:
@@ -374,7 +427,7 @@ class ScriptRunner:
         # In the env-var path, non-codex runtimes strip -p flags (matches
         # original behaviour where copilot and llm shared an else branch).
         if env_prefix is not None and runtime_cmd != "codex":
-            args_before = args_before.replace("-p", "").strip()
+            args_before = _strip_prompt_flag(args_before)
 
         descriptor = get_runtime_descriptor(runtime_cmd)
         builder = (
@@ -435,7 +488,7 @@ class ScriptRunner:
         result = f"{prefix}copilot"
         if args_before:
             # Remove any existing -p flag since we handle it in execution
-            cleaned_args = args_before.replace("-p", "").strip()
+            cleaned_args = _strip_prompt_flag(args_before)
             if cleaned_args:
                 result += f" {cleaned_args}"
         if args_after:
@@ -485,7 +538,7 @@ class ScriptRunner:
         prefix = f"{env_prefix} " if env_prefix else ""
         result = f"{prefix}gemini"
         if args_before:
-            cleaned_args = re.sub(r"(^|\s)-p(?=\s|$)", "", args_before).strip()
+            cleaned_args = _strip_prompt_flag(args_before)
             if cleaned_args:
                 result += f" {cleaned_args}"
         if args_after:
@@ -520,15 +573,7 @@ class ScriptRunner:
         Returns:
             subprocess.CompletedProcess: The result of the command execution
         """
-        import shlex
-
-        # Parse the command into arguments
-        if sys.platform == "win32":
-            # On Windows, use posix=False to preserve Windows quoting semantics
-            # (e.g., paths with spaces, quoted arguments like --model "gpt-4o mini")
-            args = shlex.split(command.strip(), posix=False)
-        else:
-            args = shlex.split(command.strip())
+        args = _split_runtime_command(command.strip())
 
         # Handle environment variables at the beginning of the command
         # Extract environment variables (key=value pairs) from the beginning of args
