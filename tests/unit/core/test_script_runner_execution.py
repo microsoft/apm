@@ -306,6 +306,16 @@ class TestParseAndBuildRuntimeCommand:
         )
         assert result == "gemini"
 
+    def test_gemini_preserves_quoted_p_flag_with_and_without_env_prefix(self) -> None:
+        command = 'gemini --model gemini-pro --system "keep -p token" -p my.prompt.md'
+        expected = 'gemini --model gemini-pro --system "keep -p token"'
+        plain = self.runner._parse_and_build_runtime_command("gemini", command, "my.prompt.md")
+        prefixed = self.runner._parse_and_build_runtime_command(
+            "gemini", command, "my.prompt.md", env_prefix="DEBUG=1"
+        )
+        assert plain == expected
+        assert prefixed == f"DEBUG=1 {expected}"
+
     def test_returns_none_when_no_match(self) -> None:
         result = self.runner._parse_and_build_runtime_command(
             "codex", "some other command", "my.prompt.md"

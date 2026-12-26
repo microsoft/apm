@@ -9,6 +9,7 @@
   "properties": [
     "outcome.status_matches_state"
   ],
+  "component_only": "pure-function: ScriptRunner's -p strip is string rewriting in the runtime command builders; the unit cells drive every call site (copilot, env-prefixed non-codex, gemini)",
   "regression_tests": [
     "tests/unit/core/test_script_runner_execution.py::TestParseAndBuildRuntimeCommand::test_env_prefix_preserves_flags_and_values_containing_p",
     "tests/unit/core/test_script_runner_execution.py::TestParseAndBuildRuntimeCommand::test_env_prefix_preserves_quoted_values_containing_p_flag",
