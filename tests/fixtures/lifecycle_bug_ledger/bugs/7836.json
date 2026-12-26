@@ -1,0 +1,18 @@
+{
+  "issue": 7836,
+  "pr": 8087,
+  "fixed_in": "Unreleased",
+  "summary": "When a Claude hook referenced a relative script missing from its package, apm install printed a plain message without the hook name or a warning count. The install now reports one warning naming the package, hook and missing script, and counts it in the successful installation summary.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/integration/test_refused_hook_file_writes_nothing_lifecycle.py::test_claude_relative_hook_script_warning[missing]",
+    "tests/integration/test_refused_hook_file_writes_nothing_lifecycle.py::test_claude_relative_hook_script_warning[present]"
+  ],
+  "why_missed": "Existing tests checked that missing hook scripts produce a message, but did not verify the warning symbol, hook event name and installation summary count together for a Claude project install.",
+  "negative_control": "On main ce9727a67a, the missing-script regression case fails because the message lacks the [!] symbol. The output also omits the hook name from the warning and the warning count from the installation summary. The script-present control passes. Both cases exit 0."
+}

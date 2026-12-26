@@ -155,7 +155,7 @@ from apm_cli.integration.hook_source_selection import (
     select_hook_sources,
 )
 from apm_cli.utils.console import _rich_warning
-from apm_cli.utils.diagnostics import printable_ascii_text
+from apm_cli.utils.diagnostics import WARNING_MISSING_HOOK_SCRIPT, printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, user_link_logical_path
 from apm_cli.utils.paths import portable_relpath
 
@@ -592,6 +592,8 @@ class HookIntegrator(BaseIntegrator):
         deploy_root: Path | None = None,
         source_key: str | None = None,
         home_reference: "UserHookHomeReference | None" = None,
+        event_name: str = "",
+        diagnostics=None,
     ) -> tuple[str, list[tuple[Path, str]]]:
         """Rewrite plugin-root and relative script references for a target."""
         scripts_to_copy = []
@@ -678,12 +680,22 @@ class HookIntegrator(BaseIntegrator):
             else:
                 # File absent: always warn (see ${PLUGIN_ROOT} branch above
                 # for the project-scope vs user-scope rationale).
-                self._warn_unless_planning(
-                    _rich_warning,
-                    "Hook script not found for package "
-                    f"'{printable_ascii_text(package_name)}': "
-                    f"{printable_ascii_text(str(source_file))}",
+                message = (
+                    f"Hook script not found for package '{printable_ascii_text(package_name)}'"
                 )
+                if target == "claude" and event_name:
+                    message += f", hook '{printable_ascii_text(event_name)}'"
+                message += f": {printable_ascii_text(str(source_file))}"
+
+                if target == "claude" and diagnostics is not None:
+                    if self._overwrite_plan is None:
+                        diagnostics.warn(
+                            message,
+                            severity=WARNING_MISSING_HOOK_SCRIPT,
+                        )
+                else:
+                    self._warn_unless_planning(_rich_warning, message)
+
                 if deploy_root is not None:
                     edits.append((*match.span(1), str(source_file)))
 
@@ -699,6 +711,7 @@ class HookIntegrator(BaseIntegrator):
         root_dir: str | None = None,
         deploy_root: Path | None = None,
         home_reference: "UserHookHomeReference | None" = None,
+        diagnostics=None,
     ) -> tuple[dict, list[tuple[Path, str]]]:
         """Rewrite all command paths in a hooks JSON structure.
 
@@ -745,6 +758,8 @@ class HookIntegrator(BaseIntegrator):
                             deploy_root=deploy_root,
                             source_key=key,
                             home_reference=home_reference and home_reference.for_handler(matcher),
+                            event_name=event_name,
+                            diagnostics=diagnostics,
                         )
                         if scripts:
                             _log.debug(
@@ -774,6 +789,8 @@ class HookIntegrator(BaseIntegrator):
                                 deploy_root=deploy_root,
                                 source_key=key if key != "command" else hook.get("shell"),
                                 home_reference=home_reference and home_reference.for_handler(hook),
+                                event_name=event_name,
+                                diagnostics=diagnostics,
                             )
                             if scripts:
                                 _log.debug(
@@ -1325,6 +1342,7 @@ class HookIntegrator(BaseIntegrator):
                 root_dir=root_dir,
                 deploy_root=_deploy_root_for_rewrite,
                 home_reference=_home_reference,
+                diagnostics=diagnostics,
             )
 
             event_map = _HOOK_EVENT_MAP.get(config.target_key, {})

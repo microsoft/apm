@@ -124,6 +124,9 @@ def render_post_install_summary(
         _rich_blank_line()
 
     error_count = _error_count(apm_diagnostics)
+    hook_warnings = getattr(apm_diagnostics, "missing_hook_script_count", 0)
+    if not isinstance(hook_warnings, int):
+        hook_warnings = 0
     if result is None:
         result = classify_post_install_result(
             apm_count=apm_count,
@@ -144,6 +147,7 @@ def render_post_install_summary(
         mcp_count=mcp_count,
         lsp_count=lsp_count,
         errors=error_count,
+        hook_warnings=hook_warnings,
         stale_cleaned=logger.stale_cleaned_total,
         elapsed_seconds=elapsed_seconds,
         disposition=result.disposition,

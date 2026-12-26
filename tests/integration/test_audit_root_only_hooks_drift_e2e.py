@@ -255,3 +255,34 @@ def test_audit_ci_unicode_detail_renders_path_and_pointer_apart(
     assert result.returncode == 1, text
     assert f"unicode: {_SETTINGS} at /hooks/Stop/0/hooks/0/prompt" in text, text
     assert f"{_SETTINGS}/hooks" not in text, text
+
+
+def test_root_only_claude_missing_hook_script_is_counted(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A missing root hook script is counted even without dependencies (#7836)."""
+    project = tmp_path / "hooks-only"
+    project.mkdir()
+    (project / ".claude").mkdir()
+    (project / "apm.yml").write_text(
+        "name: hooks-only\nversion: 1.0.0\ntargets: [claude]\n",
+        encoding="utf-8",
+    )
+    _write_json(
+        project / ".apm" / "hooks" / "root.json",
+        {"PreToolUse": [{"hooks": [{"type": "command", "command": "bash ./scripts/check.sh"}]}]},
+    )
+
+    result = _run(apm_binary_path, project, "install", "--no-policy")
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert output.isascii(), output
+
+    warnings = [line for line in output.splitlines() if "Hook script not found" in line]
+
+    assert len(warnings) == 1, output
+    assert "[!]" in warnings[0], output
+    assert "PreToolUse" in warnings[0], output
+    assert "scripts/check.sh" in warnings[0], output
+    assert "1 warning(s)" in output, output

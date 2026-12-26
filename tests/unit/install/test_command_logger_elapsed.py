@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from apm_cli.core.command_logger import InstallLogger
+from apm_cli.models.results import InstallDisposition
 
 pytestmark = pytest.mark.unit
 
@@ -74,3 +75,18 @@ def test_install_summary_with_errors_includes_elapsed(mock_warning):
     msg = mock_warning.call_args[0][0]
     assert "in 3.4s" in msg
     assert "with 1 error" in msg
+
+
+@patch("apm_cli.core.command_logger._rich_warning")
+def test_partial_success_summary_counts_hook_warnings(mock_warning):
+    logger = InstallLogger()
+    logger.install_summary(
+        apm_count=1,
+        mcp_count=0,
+        hook_warnings=1,
+        disposition=InstallDisposition.PARTIAL_SUCCESS,
+    )
+
+    message = mock_warning.call_args.args[0]
+    assert "1 warning(s)" in message
+    assert "some requested packages were skipped" in message

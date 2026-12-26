@@ -24,6 +24,7 @@ CATEGORY_COLLISION = "collision"
 CATEGORY_OVERWRITE = "overwrite"
 CATEGORY_WARNING = "warning"
 WARNING_AGENT_PLUGIN_TARGET_EXCLUDED = "agent_plugin_target_excluded"
+WARNING_MISSING_HOOK_SCRIPT = "missing_hook_script"
 # Reserved for agent source semantics dropped during target-format translation.
 CATEGORY_AGENT_LOSSY_COMPILATION = "agent_lossy_compilation"
 CATEGORY_ERROR = "error"
@@ -428,6 +429,15 @@ class DiagnosticCollector:
             1
             for d in self._diagnostics
             if d.category == CATEGORY_WARNING and d.severity == WARNING_AGENT_PLUGIN_TARGET_EXCLUDED
+        )
+
+    @property
+    def missing_hook_script_count(self) -> int:
+        """Return the number of missing hook script warnings."""
+        return sum(
+            1
+            for d in self._diagnostics
+            if d.category == CATEGORY_WARNING and d.severity == WARNING_MISSING_HOOK_SCRIPT
         )
 
     @property

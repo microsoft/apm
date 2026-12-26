@@ -239,3 +239,38 @@ def test_a_hook_command_warning_is_printed_once(
 
     assert result.returncode == 0, _output(result)
     assert _output(result).count(warning) == 1, _output(result)
+
+
+@pytest.mark.parametrize("script_present", [False, True], ids=["missing", "present"])
+def test_claude_relative_hook_script_warning(
+    tmp_path: Path, apm_binary_path: Path, script_present: bool
+) -> None:
+    """A missing relative hook script produces one counted warning (#7836)."""
+    world = _World(tmp_path, apm_binary_path, "project", "claude")
+    world.render("bash ./scripts/check.sh", _SCRIPT)
+
+    if script_present:
+        script = world.package / "scripts" / "check.sh"
+        script.write_text("#!/bin/sh\necho hi\n", encoding="ascii")
+        script.chmod(0o755)
+
+    result = world.run("install")
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert output.isascii(), output
+
+    warnings = [line for line in output.splitlines() if "Hook script not found" in line]
+
+    if script_present:
+        assert not warnings, output
+        return
+
+    assert len(warnings) == 1, output
+    assert "[!]" in warnings[0], output
+    assert "spaced" in warnings[0], output
+    assert "SessionStart" in warnings[0], output
+    assert "scripts/check.sh" in warnings[0], output
+    summary = [line for line in output.splitlines() if "Installed 1 APM dependency" in line]
+    assert len(summary) == 1, output
+    assert "1 warning(s)" in summary[0], output
