@@ -1,5 +1,6 @@
 {
   "issue": 7733,
+  "pr": 8053,
   "fixed_in": "Unreleased",
   "summary": "After apm prune kept an edited personal file of a dropped package and apm targets remove --local removed its harness, the next apm install printed the 'Kept your edited personal file' line twice: the removed-harness retirement and the dropped-package retirement both kept the file and each named it. The install's kept lines now go through the logger's warning_once, so each kept file is named once per command. Both retirements still run and the file is kept unchanged.",
   "failure_modes": [
