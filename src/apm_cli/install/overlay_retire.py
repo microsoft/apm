@@ -223,14 +223,14 @@ def retire_dead_at(project_root: Path, logger, withheld: Iterable[str] = ()) -> 
             withheld=withheld,
             named=logger.info if logger else None,
             counted=getattr(logger, "record_personal_changes", None),
-            noted=logger.warning if logger else None,
+            noted=logger.warning_once if logger else None,
         )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         if logger is not None:
             name_unreadable(error, logger.warning)
         return
     for note in notes if logger is not None else ():
-        logger.warning(note)
+        logger.warning_once(note)
 
 
 def name_kept_personal(ctx, kept: Iterable[str]) -> None:
@@ -247,6 +247,6 @@ def name_kept_personal(ctx, kept: Iterable[str]) -> None:
         kept = kept.kept_edited
     kept = tuple(kept)
     for line in kept_edit_lines(kept):
-        ctx.logger.warning(line)
+        ctx.logger.warning_once(line)
     if kept and getattr(ctx, "diagnostics", None) is not None:
         ctx.diagnostics.retract_skips(kept)  # this line is its one name (G4, J35 step 12)

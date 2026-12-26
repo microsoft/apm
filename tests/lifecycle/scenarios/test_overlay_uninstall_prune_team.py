@@ -335,3 +335,38 @@ def test_prune_after_a_pull_retires_my_personal_outputs_and_install_converges(
     assert carol.snapshot() == before, (
         f"PRUNE-PERSONAL install after prune is no byte no-op: {args}"
     )
+
+
+@pytest.mark.lifecycle_smoke
+def test_install_names_a_kept_edit_once_after_prune_and_a_removed_personal_harness(
+    tmp_path: Path,
+) -> None:
+    """The kept file's package is dropped and its harness removed: both retirements
+    of one install keep it, and its line prints once (#7733)."""
+    world = TeamWorld(tmp_path)
+    _team(world, tmp_path, "claude")
+    carol = _personal(world, tmp_path, "carol", "cursor")
+    notes = _mine(carol, "notes")
+    assert notes, _receipt(carol)
+    edited = notes[0]
+    _edit(carol, edited)
+    edited_bytes = (carol.project / edited).read_bytes()
+    _bob_drops_notes(world, tmp_path, by_hand=True)
+    carol.pull()
+    for argv in (("prune",), ("targets", "remove", "cursor", "--local")):
+        step = carol.apm(*argv)
+        assert step.returncode == 0, _args(carol, step)
+    assert _mine(carol, "notes") == [edited], ("precondition: still receipted", _receipt(carol))
+
+    result = carol.apm("install")
+
+    args = _args(carol, result)
+    assert result.returncode == 0, args
+    output = result.stdout + result.stderr
+    kept = [line for line in output.splitlines() if "Kept your edited personal file" in line]
+    assert len(kept) == 1 and edited in kept[0], (
+        f"PERSONAL-ORPHAN the kept edit is named {len(kept)} times: {args}"
+    )
+    assert (carol.project / edited).read_bytes() == edited_bytes, (
+        f"DATA-LOSS install changed the edited personal file {edited}: {args}"
+    )
