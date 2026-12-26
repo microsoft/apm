@@ -1058,7 +1058,7 @@ def test_strict_ssh_connection_failure_rejects_only_that_package(
     failure_world: _FailureWorld, host: str, cause: str
 ) -> None:
     """install --ssh A B, where SSH cannot reach A's host: A is rejected with the SSH
-    cause, B still installs, and the exit code is main's for the same inputs (#7448)."""
+    cause, B still installs, and the exit code reports the rejection (#7448, #7762)."""
     w = failure_world
     other = "gitlab.com" if host == "github.com" else "github.com"
     ssh_error, named = _NO_CONNECTION[cause]
@@ -1069,8 +1069,7 @@ def test_strict_ssh_connection_failure_rejects_only_that_package(
     result = w.run(argv, project, env, f"only-{host}-{cause}")
 
     output = result.stdout + result.stderr
-    # Main exits 0 when one requested package is rejected and the others install.
-    assert result.returncode == 0, output
+    assert result.returncode == 1, output
     assert (
         f"[x] {host}/acme/tools -- SSH connection for {host} failed: {named}; "
         "this SSH probe made no HTTPS request"

@@ -17,6 +17,7 @@ from filelock import FileLock
 from apm_cli.cli import cli
 from apm_cli.core.command_logger import _ValidationOutcome
 from apm_cli.install.locking import acquire_lifecycle_lock, lifecycle_lock
+from apm_cli.install.outcome import apply_install_command_outcome
 from apm_cli.install.transaction import InstallTransaction, resolution_for_context
 from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.path_security import PathTraversalError, safe_rmtree
@@ -139,7 +140,7 @@ def test_an_edit_made_while_every_package_fails_validation_is_kept(
 
 
 def test_mixed_validation_commits_as_partial_success(tmp_path: Path) -> None:
-    """A batch with survivors commits and keeps the existing warning policy."""
+    """A batch with survivors keeps them, and the command still exits 1 (#7762)."""
     transaction = _transaction(
         tmp_path,
         _ValidationOutcome(
@@ -151,8 +152,8 @@ def test_mixed_validation_commits_as_partial_success(tmp_path: Path) -> None:
     result = transaction.commit(InstallResult(installed_count=1))
 
     assert result.disposition is InstallDisposition.PARTIAL_SUCCESS
-    assert result.exit_code == 0
     assert result.committed is True
+    assert apply_install_command_outcome(result).exit_code == 1
 
 
 @pytest.mark.parametrize(
