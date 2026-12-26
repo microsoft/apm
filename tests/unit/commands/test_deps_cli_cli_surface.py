@@ -459,7 +459,7 @@ class TestResolveScopeDepsWithPackages:
         # Create the installed package where the declared dep lands
         pkg_dir = modules_dir / "owner" / "myrepo"
         pkg_dir.mkdir(parents=True)
-        (pkg_dir / APM_YML_FILENAME).write_text("name: myrepo\nversion: 1.0.0\n")
+        (pkg_dir / SKILL_MD_FILENAME).write_text("# My Repo Skill\n")
 
         installed, orphaned = _resolve_scope_deps(tmp_path, _make_logger())
         assert orphaned == []
