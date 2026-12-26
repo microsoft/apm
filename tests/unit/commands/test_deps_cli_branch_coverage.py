@@ -531,9 +531,7 @@ class TestDepsTreeCommand:
 
 
 class TestDepsCleanCommand:
-    def test_clean_no_modules_dir(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_clean_no_modules_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """No apm_modules/ -> early return with progress message."""
         from click.testing import CliRunner
 
