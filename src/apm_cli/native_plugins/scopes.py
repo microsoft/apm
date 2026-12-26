@@ -243,7 +243,8 @@ def locked_native_keys(
             continue
         if routed:  # any native route, as install's claude_native_keys records it
             # A recordless routed row is a parked plugin: deployed nowhere (as in 1.0.1).
-            keys[key] = withheld_service_harnesses(routed, effective, refused=True)
+            routed = frozenset({CLAUDE, COPILOT})
+            keys[key] = withheld_service_harnesses(routed, effective)
     return native_routes(keys)
 
 
