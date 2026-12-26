@@ -658,8 +658,14 @@ def _validate_and_add_packages_to_apm_yml(
             protocol_pref=protocol_pref,
             allow_protocol_fallback=allow_protocol_fallback,
         )
+        refused = {package for package, _reason in invalid_outcomes}
         dependencies_changed |= settle_cross_section_declarations(
-            cross_section, current_deps, other_deps, dry_run=dry_run, logger=logger
+            cross_section,
+            current_deps,
+            other_deps,
+            refused=[i for i, package in enumerate(packages) if package in refused],
+            dry_run=dry_run,
+            logger=logger,
         )
 
     prospective_package = None

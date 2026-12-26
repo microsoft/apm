@@ -1,0 +1,24 @@
+{
+  "issue": 8002,
+  "pr": 8071,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --dev moved a package declared in dependencies into devDependencies before validation, and kept the move when validation refused it while another package in the batch succeeded, printing 'Moved ... to devDependencies' beside the refusal; with every package refused apm.yml was kept but the Moved line still printed. settle_cross_section_declarations now undoes a refused request's move (install/cross_section_moves.py undo_refused_moves), returning the declaration to its place in dependencies, and reports moves only for accepted packages, at project and user scope.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_duplicate_declaration_lifecycle.py::test_install_dev_never_moves_a_refused_package[project]",
+    "tests/integration/test_duplicate_declaration_lifecycle.py::test_install_dev_never_moves_a_refused_package[user]",
+    "tests/integration/test_duplicate_declaration_lifecycle.py::test_install_dev_moves_every_accepted_package[project]",
+    "tests/integration/test_duplicate_declaration_lifecycle.py::test_install_dev_moves_every_accepted_package[user]",
+    "tests/integration/test_duplicate_declaration_lifecycle.py::test_install_dev_with_every_package_refused_changes_nothing[project]",
+    "tests/integration/test_duplicate_declaration_lifecycle.py::test_install_dev_with_every_package_refused_changes_nothing[user]",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_install_dev_keeps_a_refused_declaration_where_it_was[restricted]",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_install_dev_keeps_a_refused_declaration_where_it_was[pin]"
+  ],
+  "why_missed": "#3693's --dev cells moved only packages that validated; no cell refused a package declared in dependencies, so the move made before validation was never checked against the refusal.",
+  "negative_control": "On main ca36e761 src, the refused cells fail at both scopes: dependencies is left empty with c moved to devDependencies, and the all-refused cells print 'Moved git.example.test/test/c from dependencies to devDependencies'; the component cells [restricted] and [pin] lose acme/c from dependencies. The accepted-package controls pass on main and after. Mutations, each killed: reporting every move instead of accepted ones only (the four refused lifecycle cells); putting a refused declaration back at its original index instead of after the entries still kept (both component cells: acme/c lands after acme/d)."
+}

@@ -133,6 +133,80 @@ def test_cross_section_moves_keep_the_declared_pin(tmp_path: Path, apm_binary_pa
     world.cross_check(present={"test/c"})
 
 
+_D = f"{GENERIC_HOST}/test/d"
+_REFUSED_C = f"http://{_C}"  # refused at validation without --allow-insecure
+
+
+def _scoped_world(tmp_path: Path, apm_binary_path: Path, scope: str) -> tuple[World, Path, tuple]:
+    """c declared in ``dependencies`` and installed; d published, undeclared."""
+    world = World.create(tmp_path, apm_binary_path)
+    world.serve_on(GENERIC_HOST)
+    world.publish("c")
+    world.publish("d")
+    world.manifest([_C])
+    flags: tuple[str, ...] = ()
+    manifest = world.project / "apm.yml"
+    if scope == "user":
+        flags, manifest = ("-g",), world.isolated.config_root / "apm.yml"
+        (world.project / "apm.yml").replace(manifest)
+    world.apm("install", *flags)
+    return world, manifest, flags
+
+
+def _declared(manifest: Path) -> tuple[list[object], list[object]]:
+    data = load_yaml(manifest)
+    prod = (data.get("dependencies") or {}).get("apm") or []
+    dev = (data.get("devDependencies") or {}).get("apm") or []
+    return prod, dev
+
+
+def _assert_ascii(result) -> None:
+    (result.stdout + result.stderr).encode("ascii")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_install_dev_never_moves_a_refused_package(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#8002: a refused package keeps its ``dependencies`` declaration; d is still added."""
+    world, manifest, flags = _scoped_world(tmp_path, apm_binary_path, scope)
+
+    result = world.apm("install", *flags, "--dev", _REFUSED_C, _D)
+    assert _declared(manifest) == ([_C], [_D])
+    lines = [line.strip() for line in (result.stdout + result.stderr).splitlines()]
+    assert lines.count(f"[x] {_REFUSED_C} -- HTTP dependency (unencrypted)") == 1, lines
+    assert "Moved" not in result.stdout, result.stdout
+    _assert_ascii(result)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_install_dev_moves_every_accepted_package(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#8002 control: when both are accepted, c moves and d is added, as before."""
+    world, manifest, flags = _scoped_world(tmp_path, apm_binary_path, scope)
+
+    result = world.apm("install", *flags, "--dev", _C, _D)
+    assert _declared(manifest) == ([], [_C, _D])
+    _assert_printed_once(result, f"[i] Moved {_C} from dependencies to devDependencies")
+    _assert_ascii(result)
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_install_dev_with_every_package_refused_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#8002 control: the only package refused leaves apm.yml byte for byte."""
+    world, manifest, flags = _scoped_world(tmp_path, apm_binary_path, scope)
+    before = manifest.read_bytes()
+
+    result = world.apm("install", *flags, "--dev", _REFUSED_C, expect=1)
+    assert manifest.read_bytes() == before
+    assert "All packages failed validation" in result.stdout + result.stderr
+    assert "Moved" not in result.stdout, result.stdout
+    _assert_ascii(result)
+
+
 def _local_skill_package(world: World) -> None:
     skill = world.project / "vendor" / "a" / ".apm" / "skills" / "a-skill"
     skill.mkdir(parents=True)
