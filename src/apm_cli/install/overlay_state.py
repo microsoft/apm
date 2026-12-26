@@ -831,7 +831,7 @@ def exclude_kept_on_failure(project_root: Path):
 
 
 def retire_personal(
-    project_root: Path, keep: Iterable[str], *, settled: bool = False
+    project_root: Path, keep: Iterable[str], *, settled: bool = False, kept: Iterable[str] = ()
 ) -> RetireResult:
     """Remove personal files no longer wanted: only bytes APM recorded writing.
 
@@ -844,6 +844,7 @@ def retire_personal(
     a receipt the state folder refuses is returned as ``unsaved`` and the exclude block
     keeps only the surviving entries, so the next run has nothing left to change (#7029);
     otherwise the block is restored byte for byte (Law C, a refused command).
+    *kept* (#7911): still-shipped files left unwritten; never deleted, named as any other.
     """
     from apm_cli.install.overlay_withhold import establish_exclude
 
@@ -867,7 +868,7 @@ def retire_personal(
     denied: list[str] = []
     from apm_cli.install.overlay_rehome import keep_orphaned
 
-    wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
+    wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked) | set(kept)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
             if name not in locked:  # force-added: the claim stays, so it is never an orphan

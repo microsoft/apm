@@ -33,6 +33,7 @@ from apm_cli.utils.paths import portable_relpath
 
 if TYPE_CHECKING:
     from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.native_plugins.scopes import NativeRoutes
 
 _log = logging.getLogger(__name__)
 
@@ -363,7 +364,7 @@ class LSPIntegrator:
         lock_path: Path | None = None,
         logger=None,
         diagnostics=None,
-        claude_native_keys: frozenset[str] = frozenset(),
+        claude_native_keys: NativeRoutes | None = None,
     ) -> list:
         """Collect LSP dependencies from resolved APM packages listed in apm.lock.
 

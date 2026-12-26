@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -54,3 +54,6 @@ class World:
     cache_root: Path | None = None
     # Optional extra: a directory with no apm.yml, the cwd of user-scope commands.
     user_cwd: Path | None = None
+    # Optional extra: folders outside project, HOME and APM_HOME a command could reach
+    # (a user root's link target); Law C watches them too (law_c.world_roots).
+    watched: dict[str, Path] = field(default_factory=dict)

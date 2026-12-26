@@ -898,6 +898,76 @@ def _check_codex_lifecycle(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(findings)
 
 
+_RID_WITHHELD = "marketplace-integrations-native-service-withheld"
+_SCOPES = "src/apm_cli/native_plugins/scopes.py"
+_WITHHELD_DIFFERENCE = re.compile(
+    r"\{\s*(CLAUDE\s*,\s*COPILOT|COPILOT\s*,\s*CLAUDE)\s*\}\s*\)?\s*-(?!=)"
+)
+
+
+def _check_native_service_withheld(provider: FactsProvider) -> tuple[Violation, ...]:
+    """One computation decides which harnesses a native plugin's servers stay out of
+    (#7465): scopes.withheld_service_harnesses; install, update and the commit gate
+    consume it, so none can grow a parallel harness set."""
+    inv = frozenset(provider.inventory)
+    findings: list[Violation] = []
+    count = _count_across(
+        provider,
+        inv,
+        _RID_WITHHELD,
+        _src_python(provider),
+        re.compile(r"^def withheld_service_harnesses\("),
+    )
+    if count != 1:
+        findings.append(
+            violation(
+                _RID_WITHHELD,
+                _SCOPES,
+                f"withheld_service_harnesses must have exactly one owner, found {count}",
+            )
+        )
+    findings.extend(
+        _forbid_scan(
+            provider,
+            inv,
+            _RID_WITHHELD,
+            tuple(p for p in _src_python(provider) if p != _SCOPES),
+            _WITHHELD_DIFFERENCE,
+            "The harnesses a native plugin's servers stay out of are computed only in "
+            "native_plugins/scopes.py (withheld_service_harnesses)",
+            exempt=False,
+        )
+    )
+    for path, needles in (
+        (
+            _SCOPES,
+            (
+                "return frozenset(routed) | (frozenset({CLAUDE, COPILOT}) - names)",
+                "keys[key] = withheld_service_harnesses(routed, effective)",
+                "or withheld_service_harnesses(plan.claude_native.harnesses, targets)",
+            ),
+        ),
+        (
+            "src/apm_cli/claude_plugins/admission.py",
+            (
+                "withheld = withheld_service_harnesses(harnesses, targets)",
+                'withheld = getattr(plugin, "service_withheld", None) or plugin.harnesses',
+            ),
+        ),
+    ):
+        findings.extend(
+            _require_subs(
+                provider,
+                inv,
+                _RID_WITHHELD,
+                path,
+                needles,
+                "Install, update and the commit gate must consume the one withheld set",
+            )
+        )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         id=_RID_CONSTRUCTION,
@@ -957,6 +1027,16 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(_RID_CLAUDE,),
         description="Native Claude registration has one owner and never auto-enables plugins.",
         check=_check_claude_ownership,
+    ),
+    Rule(
+        id=_RID_WITHHELD,
+        group=GROUP,
+        guard_ids=(_RID_WITHHELD,),
+        description=(
+            "One computation decides the harnesses a native plugin's MCP and LSP servers "
+            "stay out of; install, update and the commit gate consume it."
+        ),
+        check=_check_native_service_withheld,
     ),
 )
 

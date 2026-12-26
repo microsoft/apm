@@ -284,16 +284,11 @@ def vcs_metadata_remedy(*, user_scope: bool) -> remediation.Remediation:
 
     ``--frozen`` and ``apm audit --ci`` print it for deployed ``.git`` metadata.
     """
-    from apm_cli.core.scope import get_source_root_override
-    from apm_cli.install.manifest_journal import shell_words
-
     remedy = remediation.FROZEN_VCS_METADATA_DEPLOYED
     if user_scope:
         return remedy.with_command("apm install --global --no-frozen")
-    if get_source_root_override() is not None:
-        # Under --root the command runs in DIR; name it absolutely so it runs from anywhere.
-        root = shell_words([str(Path.cwd())])
-        return remedy.with_command(f"apm install --root {root} --no-frozen")
+    # Under --root the rendered remedy repeats the bound --root word (relative spelling
+    # first, else <deploy-root> and what to type there: root_redirect, 5050152709).
     return remedy
 
 

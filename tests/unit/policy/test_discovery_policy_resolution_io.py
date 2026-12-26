@@ -12,10 +12,12 @@ import requests
 
 from apm_cli.policy.discovery import (
     PolicyFetchResult,
+    _cache_key,
     _derive_leaf_host,
     _detect_garbage,
     _fetch_from_repo,
     _fetch_from_url,
+    _get_cache_dir,
     _read_cache_entry,
     _resolve_and_persist_chain,
     _write_cache,
@@ -311,9 +313,9 @@ class TestFetchFromRepo:
                 return_value=(None, "connection error"),
             ),
         ):
-            result = _fetch_from_repo("owner/.github", tmp_path, no_cache=True)
-        # Should fall back to stale cache
-        assert result.cached is True or result.outcome == "cache_miss_fetch_fail"
+            result = _fetch_from_repo("owner/.github", tmp_path)
+        assert result.outcome == "cached_stale"
+        assert result.policy is policy
 
     def test_garbage_body_returns_garbage_outcome(self, tmp_path: Path) -> None:
         with (
@@ -421,25 +423,44 @@ class TestReadCacheEntryExpectedHash:
 
 
 class TestWriteCacheOsError:
-    def test_policy_write_os_error_returns_gracefully(self, tmp_path: Path) -> None:
-        """OSError writing policy file -> returns without raising."""
-        policy = _make_test_policy()
-        with patch("pathlib.Path.write_text", side_effect=OSError("no space")):
-            _write_cache("owner/.github", policy, tmp_path)
-        # No exception raised
-
-    def test_meta_write_os_error_returns_gracefully(self, tmp_path: Path) -> None:
-        """OSError writing meta sidecar after policy write -> returns without raising."""
-        policy = _make_test_policy()
-        call_count = [0]
+    @staticmethod
+    def _write_cache_on_a_full_disk(tmp_path: Path, policy: ApmPolicy, suffix: str) -> list[str]:
+        """Run ``_write_cache`` with writes to ``*suffix`` cut short; return the suffixes written."""
+        attempted: list[str] = []
         original_write = Path.write_text
 
-        def selective_fail(self, *args, **kwargs):
-            call_count[0] += 1
-            if call_count[0] > 1:
-                raise OSError("no space on meta write")
-            return original_write(self, *args, **kwargs)
+        def write_text(self: Path, data: str, *args, **kwargs) -> int:
+            attempted.append(
+                ".meta.json.tmp" if self.name.endswith(".meta.json.tmp") else ".yml.tmp"
+            )
+            if self.name.endswith(suffix):
+                original_write(self, data[:10], *args, **kwargs)
+                raise OSError("no space")
+            return original_write(self, data, *args, **kwargs)
 
-        with patch.object(Path, "write_text", selective_fail):
+        with patch.object(Path, "write_text", write_text):
             _write_cache("owner/.github", policy, tmp_path)
-        # No exception raised
+        return attempted
+
+    def test_policy_write_os_error_returns_gracefully(self, tmp_path: Path) -> None:
+        """OSError writing policy file -> the earlier cache pair stays as it was."""
+        _write_cache("owner/.github", _make_test_policy(), tmp_path)
+        cache_dir = _get_cache_dir(tmp_path)
+        before = {path.name: path.read_bytes() for path in cache_dir.iterdir()}
+        newer = _make_test_policy(VALID_POLICY_YAML.replace("test-policy", "newer-policy"))
+
+        attempted = self._write_cache_on_a_full_disk(tmp_path, newer, ".yml.tmp")
+
+        assert attempted == [".yml.tmp"]
+        assert {path.name: path.read_bytes() for path in cache_dir.iterdir()} == before
+
+    def test_meta_write_os_error_returns_gracefully(self, tmp_path: Path) -> None:
+        """OSError writing meta sidecar -> the policy file is left alone, and never read."""
+        attempted = self._write_cache_on_a_full_disk(
+            tmp_path, _make_test_policy(), ".meta.json.tmp"
+        )
+
+        assert attempted == [".yml.tmp", ".meta.json.tmp"]
+        cached = [path.name for path in _get_cache_dir(tmp_path).iterdir()]
+        assert cached == [f"{_cache_key('owner/.github')}.yml"]
+        assert _read_cache_entry("owner/.github", tmp_path) is None

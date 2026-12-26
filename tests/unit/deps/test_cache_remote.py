@@ -130,6 +130,170 @@ def test_the_bare_cache_reader_keys_the_remote_the_ssh_writer_filled() -> None:
     assert L2BareRevParse(None, cli_pref=ProtocolPreference.SSH)._cache_remote(dep) == written
 
 
+@pytest.fixture
+def _fresh_ssh_sources():
+    from apm_cli.core import ssh_origins
+
+    saved = dict(ssh_origins._SSH_SOURCES)
+    ssh_origins.forget_ssh_sources()
+    yield
+    ssh_origins.forget_ssh_sources()
+    ssh_origins._SSH_SOURCES.update(saved)
+
+
+@pytest.mark.parametrize(
+    ("source", "row", "remote", "contact"),
+    [
+        (
+            "ssh://alice@github.com/o/r.git",
+            "o/r",
+            "https://github.com/o/r",
+            "alice@github.com:o/r.git",
+        ),
+        (
+            "ssh://alice@gitlab.example.com/o/r.git",
+            "gitlab.example.com/o/r",
+            "alice@gitlab.example.com:o/r.git",
+            "alice@gitlab.example.com:o/r.git",
+        ),
+        ("ssh://git@github.com/o/r.git", "o/r", "https://github.com/o/r", "git@github.com:o/r.git"),
+        (None, "o/r", "https://github.com/o/r", "https://github.com/o/r"),
+    ],
+    ids=["github-alice", "gitlab-alice", "github-git-control", "shorthand-control"],
+)
+def test_a_shorthand_row_an_ssh_source_named_keys_its_remote_and_contacts_its_user(
+    _fresh_ssh_sources, monkeypatch, source: str | None, row: str, remote: str, contact: str
+) -> None:
+    """The lock row an ``ssh://user@host`` command-line source rereads as shorthand keeps
+    github.com's HTTPS cache key, and the cache contacts that source's user, never
+    ``git@`` (PR #7725 review, #7482)."""
+    from apm_cli.core.ssh_origins import note_ssh_source
+    from apm_cli.deps.cache_remote import ssh_source_contact
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    if source is not None:
+        note_ssh_source(DependencyReference.parse(source))
+    dep = DependencyReference.parse(row)
+
+    key = cache_remote(dep)
+    reached = ssh_source_contact(GitHubPackageDownloader(), dep, key) or key
+
+    assert key == remote
+    assert reached == contact
+
+
+@pytest.mark.parametrize(
+    ("declared", "ssh_flag", "contact"),
+    [
+        ("ssh://git@github.com/o/r.git", True, "git@github.com:o/r.git"),
+        ("ssh://alice@github.com/o/r.git", True, "alice@github.com:o/r.git"),
+        ("ssh://git@github.com/o/r.git", False, "git@github.com:o/r.git"),
+        ("https://github.com/o/r.git", True, "https://github.com/o/r"),
+    ],
+    ids=["ssh-git", "ssh-alice", "ssh-without-flag", "https-control"],
+)
+def test_a_user_written_ssh_reference_contacts_its_ssh_remote(
+    monkeypatch, declared: str, ssh_flag: bool, contact: str
+) -> None:
+    """A dependency the user wrote as ``ssh://`` keeps github.com's HTTPS cache key
+    and the cache contacts its SSH URL, with or without ``--ssh``, so a cold install
+    makes no HTTPS cache clone first; an explicit ``https://`` reference keeps
+    contacting HTTPS (#7483 review)."""
+    from apm_cli.deps.cache_remote import ssh_source_contact
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    dep = DependencyReference.parse(declared)
+    pref = ProtocolPreference.SSH if ssh_flag else ProtocolPreference.NONE
+    downloader = GitHubPackageDownloader(protocol_pref=pref)
+
+    key = cache_remote(dep, cli_pref=pref) if ssh_flag else cache_remote(dep)
+
+    assert key == "https://github.com/o/r"
+    assert (ssh_source_contact(downloader, dep, key) or key) == contact
+
+
+@pytest.mark.parametrize(
+    ("source", "row", "noted"),
+    [
+        ("ssh://deploy@git.corp.example/Team/Tool.git", "git.corp.example/Team/tool", None),
+        ("ssh://deploy@git.corp.example/Team/Tool.git", "git.corp.example/Team/Tool", "deploy"),
+        ("ssh://alice@github.com/Acme/Tools.git", "acme/tools", "alice"),
+    ],
+    ids=["case-sensitive-other-repo", "case-sensitive-same-repo", "github-case-insensitive"],
+)
+def test_an_ssh_source_marks_only_the_repository_it_names(
+    _fresh_ssh_sources, source: str, row: str, noted: str | None
+) -> None:
+    """On a host whose paths are case-sensitive, ``Team/Tool`` and ``Team/tool`` are two
+    repositories: only the one the SSH source named inherits SSH. github.com paths
+    are case-insensitive, so any casing does (#7482 review)."""
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+
+    note_ssh_source(DependencyReference.parse(source))
+    dep = DependencyReference.parse(row)
+
+    assert noted_ssh_user(dep.host, dep.port, dep.repo_url) == noted
+
+
+@pytest.mark.parametrize("prefer_ssh", [False, True], ids=["default", "ssh-flag"])
+@pytest.mark.parametrize(
+    ("source", "contact"),
+    [
+        (
+            "ssh://deploy@git.example.com:2222/team/repo.git",
+            "ssh://deploy@git.example.com:2222/team/repo.git",
+        ),
+        ("ssh://deploy@git.example.com/team/repo.git", "deploy@git.example.com:team/repo.git"),
+    ],
+    ids=["declared-port", "default-port"],
+)
+def test_a_reread_ssh_source_keeps_its_user_and_port_at_the_url_boundary(
+    _fresh_ssh_sources, monkeypatch, source: str, contact: str, prefer_ssh: bool
+) -> None:
+    """The shorthand row an ``ssh://user@host[:port]`` command-line source is written
+    as builds its SSH URL with that source's user and port, with or without --ssh
+    (#7482 review: the shared URL-building boundary restores the noted reference)."""
+    from apm_cli.core.ssh_origins import note_ssh_source
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+    from apm_cli.deps.transport_selection import ProtocolPreference
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    declared = DependencyReference.parse(source)
+    note_ssh_source(declared)
+    row = DependencyReference.parse(declared.to_canonical())
+    downloader = GitHubPackageDownloader(
+        protocol_pref=ProtocolPreference.SSH if prefer_ssh else None
+    )
+
+    assert downloader._build_repo_url(row.repo_url, use_ssh=True, dep_ref=row) == contact
+
+
+def test_a_marketplace_derived_ssh_reference_keeps_mains_cache_contact(monkeypatch) -> None:
+    """Control (#7483 review, QL ruling): a reference a marketplace resolved to an
+    ``ssh://`` source keeps main's cache contact; only a user-written one switches."""
+    from dataclasses import replace
+
+    from apm_cli.deps.cache_remote import ssh_source_contact
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    for name in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    dep = replace(
+        DependencyReference.parse("ssh://git@github.com/o/r.git"), marketplace_name="corp-market"
+    )
+
+    key = cache_remote(dep)
+
+    assert key == "https://github.com/o/r"
+    assert ssh_source_contact(GitHubPackageDownloader(), dep, key) is None
+
+
 @pytest.mark.parametrize(
     ("declared", "contact"),
     [
@@ -168,3 +332,85 @@ def test_every_other_dependency_contacts_its_key(declared: str) -> None:
     dep = DependencyReference.parse(declared)
     pref = ProtocolPreference.SSH
     assert cache_contact(dep, cli_pref=pref) == cache_remote(dep, cli_pref=pref)
+
+
+def test_an_ssh_source_never_outlives_its_invocation(_fresh_ssh_sources) -> None:
+    """#7546 review: the SSH source one command named is forgotten when that command
+    ends, so a later invocation in the same process (embedded use, several commands)
+    reads the shorthand under its own preference, never the earlier SSH user."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+    from apm_cli.deps.transport_selection import ProtocolPreference, initial_transport_scheme
+
+    shorthand = DependencyReference.parse("o/r")
+    with invocation_scope():
+        note_ssh_source(DependencyReference.parse("ssh://alice@github.com/o/r.git"))
+        assert initial_transport_scheme(shorthand) == "ssh"
+
+    with invocation_scope():
+        assert noted_ssh_user("github.com", None, "o/r") is None
+        assert initial_transport_scheme(shorthand, ProtocolPreference.HTTPS) == "https"
+
+
+def test_overlapping_invocations_never_read_each_other_s_ssh_source(_fresh_ssh_sources) -> None:
+    """#7546 review: while invocation scopes overlap (threads, nested runners) no run
+    reads an SSH source another noted, as no run reads another's memo (#6940 review),
+    so each reads the shorthand under its own preference."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+    from apm_cli.deps.transport_selection import ProtocolPreference, initial_transport_scheme
+
+    shorthand = DependencyReference.parse("o/r")
+    with invocation_scope():
+        note_ssh_source(DependencyReference.parse("ssh://alice@github.com/o/r.git"))
+        assert noted_ssh_user("github.com", None, "o/r") == "alice"
+        with invocation_scope():  # a second invocation overlaps the first
+            assert noted_ssh_user("github.com", None, "o/r") is None
+            assert initial_transport_scheme(shorthand, ProtocolPreference.HTTPS) == "https"
+
+
+def test_a_read_racing_a_new_overlapping_invocation_returns_no_ssh_user(
+    _fresh_ssh_sources,
+) -> None:
+    """#7546 review: a reader past the overlap check, waiting for the notes' lock while a
+    second invocation starts and notes another user, reads nothing once it gets the
+    lock: the overlap is checked again after the copy."""
+    import inspect
+    import sys
+    import threading
+    import time
+
+    from apm_cli.core import ssh_origins
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.ssh_origins import note_ssh_source, noted_ssh_user
+
+    lines, first = inspect.getsourcelines(noted_ssh_user)
+    lock_line = first + next(i for i, line in enumerate(lines) if "with _LOCK" in line)
+    read: list[str | None] = []
+    with invocation_scope():
+        note_ssh_source(DependencyReference.parse("ssh://alice@github.com/o/r.git"))
+        with ssh_origins._LOCK:
+            reader = threading.Thread(
+                target=lambda: read.append(noted_ssh_user("github.com", None, "o/r"))
+            )
+            reader.start()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:  # the reader waits on the lock
+                frame = sys._current_frames().get(reader.ident)
+                while frame is not None and frame.f_code is not noted_ssh_user.__code__:
+                    frame = frame.f_back
+                if frame is not None and frame.f_lineno == lock_line:
+                    break
+                time.sleep(0.001)
+            else:
+                pytest.fail("the reader never reached the notes' lock")
+            with invocation_scope():  # a second invocation overlaps, noting bob
+                key = next(iter(ssh_origins._SSH_SOURCES))
+                ssh_origins._SSH_SOURCES[key] = "bob"
+                ssh_origins._LOCK.release()
+                try:
+                    reader.join(timeout=10)
+                finally:
+                    ssh_origins._LOCK.acquire()
+
+    assert read == [None], read

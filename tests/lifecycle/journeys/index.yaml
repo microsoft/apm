@@ -2155,6 +2155,267 @@ journeys:
     files: []
     oracles:
     - O6
+  - n: 10
+    cmd: create ../twin-a and ../twin-b (two hook bundles named nb-inst) && cd ../twin-a
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 11
+    cmd: apm install && apm pack && cd ../twin-b
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 12
+    cmd: apm install && apm pack && cd ../project
+    argv:
+    - - apm
+      - install
+    - - apm
+      - pack
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 13
+    cmd: apm install <bundle A>; apm install <bundle B> (B replaces A in slot nb-inst)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    - - apm
+      - install
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 14
+    cmd: apm uninstall <bundle A> (refused, naming B's path)
+    argv:
+    - - apm
+      - uninstall
+      - <bundle>
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 15
+    cmd: apm uninstall <bundle B> (step 14's printed remedy, run as printed)
+    argv:
+    - - apm
+      - uninstall
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 16
+    cmd: apm install <bundle A>; apm install <bundle B>
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    - - apm
+      - install
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 17
+    cmd: drop the local bundle record (as APM 1.0.0 left a keyless install)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 18
+    cmd: apm uninstall <bundle A> (refused by the installed name)
+    argv:
+    - - apm
+      - uninstall
+      - <bundle>
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 19
+    cmd: apm uninstall nb-inst (step 18's printed remedy, run as printed)
+    argv:
+    - - apm
+      - uninstall
+      - nb-inst
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 20
+    cmd: copy bundle A into the folder ./nb-inst
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 21
+    cmd: apm install <bundle B>; apm install ./nb-inst --as other
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    - - apm
+      - install
+      - <bundle>
+      - --as
+      - other
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 22
+    cmd: apm uninstall nb-inst (refused, the name and ./nb-inst name two bundles)
+    argv:
+    - - apm
+      - uninstall
+      - nb-inst
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 23
+    cmd: move ./nb-inst aside (step 22's printed remedy, first half)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 24
+    cmd: apm uninstall nb-inst (step 22's printed remedy, run as printed)
+    argv:
+    - - apm
+      - uninstall
+      - nb-inst
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 25
+    cmd: copy bundle A into the folder ./nb-inst again
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 26
+    cmd: apm install <bundle B>
+    argv:
+    - - apm
+      - install
+      - <bundle>
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 27
+    cmd: apm uninstall _local/nb-inst-1.0.0 (the line names the move-aside step)
+    argv:
+    - - apm
+      - uninstall
+      - _local/nb-inst-1.0.0
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 28
+    cmd: move ./nb-inst aside (step 27's printed remedy, first half)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 29
+    cmd: apm uninstall nb-inst (step 27's printed remedy, run as printed)
+    argv:
+    - - apm
+      - uninstall
+      - nb-inst
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 30
+    cmd: apm install <bundle> --target claude --skill <name> (refused, names the command without --skill)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+      - --target
+      - claude
+      - --skill
+      - <name>
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 31
+    cmd: apm install <bundle> --target claude (step 30's printed command, run as printed)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J12
   persona: consumer
   title: Local edit, drift and recovery
@@ -5399,6 +5660,48 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 6
+    cmd: apm update --yes
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 7
+    cmd: apm list
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 8
+    cmd: apm update
+    argv:
+    - - apm
+      - update
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J34
   persona: consumer
   title: Empty-team lifecycle with org policy, teammates, a bot and CI
@@ -7424,3 +7727,223 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 17
+    cmd: replace the .claude/skills link with the developer's own live skill; apm install --target claude keeps it and names the way out for claude only; move its skill folder aside
+    argv:
+    - - apm
+      - install
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 18
+    cmd: apm install --target claude (step 17's way out, as printed) deploys the package's skill for claude only
+    argv:
+    - - apm
+      - install
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+- id: J39
+  persona: consumer
+  title: Personal overlay x an edited file of a personal skill
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/targets.md
+  fixtures:
+  - './packages/review: a local skill shipping SKILL.md and guide.md, committed for claude'
+  - 'A: a personal cursor'
+  steps:
+  - n: 1
+    cmd: apm targets add cursor --local; apm install
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)'
+    forbidden_lines:
+    - '[x]'
+    - Not deploying
+    files:
+    - .agents/skills/review/SKILL.md
+    - .agents/skills/review/guide.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 2
+    cmd: edit the personal .agents/skills/review/guide.md; apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - Your edited personal file .agents/skills/review/guide.md
+    forbidden_lines:
+    - '[x]'
+    - Removed
+    - Cleaned
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 3
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - Removed
+    - Cleaned
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+- id: J42
+  persona: consumer
+  title: Special file at a deployed path
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/install.md
+  fixtures:
+  - a local package with one skill; a named pipe (POSIX only)
+  steps:
+  - n: 1
+    cmd: apm install ./team-pkg
+    argv:
+    - - apm
+      - install
+      - ./team-pkg
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 2
+    cmd: a named pipe replaces the deployed SKILL.md; apm install (refused)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 3
+    cmd: mv .claude/skills/team-review/SKILL.md ../moved-aside
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: apm install (step 2's printed remedy); apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O8a
+    - O9
+  - n: 5
+    cmd: git add .
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: a named pipe replaces the package's source SKILL.md; CI=true apm install (refused)
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 7
+    cmd: git checkout -- team-pkg/.apm/skills/team-review/SKILL.md
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: CI=true apm install (step 6's printed remedy); CI=true apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O8a
+    - O9

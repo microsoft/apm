@@ -1,0 +1,19 @@
+{
+  "issue": 7483,
+  "pr": 7546,
+  "fixed_in": "Unreleased",
+  "summary": "Under an SSH preference a GitHub or GitLab install that succeeded over SSH still ran git-remote-https against the dependency host: the persistent cache keyed and contacted the canonical HTTPS remote, failed where HTTPS is blocked and fell back to a direct SSH fetch. GitCache now takes this run's contact URL from the transport owner (SSH under an SSH preference) for every git operation, while the cache key and the bare's origin stay canonical and a contact is never stored.",
+  "failure_modes": [
+    "outcome",
+    "cache"
+  ],
+  "properties": [
+    "outcome.transport_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_ssh_install_fills_the_persistent_cache_over_ssh",
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_cache_filled_over_ssh_is_contacted_over_https_without_a_preference"
+  ],
+  "why_missed": "Every SSH transport cell ran with APM_NO_CACHE=1, and the cache's failed HTTPS clone was silent because the downloader fell back to a direct SSH fetch, so no oracle saw the git-remote-https exec.",
+  "negative_control": "Red on #7517 5d04b865 (installed CLI, cache on, GIT_TRACE): test_ssh_install_fills_the_persistent_cache_over_ssh[github, gitlab] records ('clone', 'https://<host>/acme/tools') and 2 git-remote-https execs; the no-preference control passes on both heads."
+}

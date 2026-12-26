@@ -177,3 +177,23 @@ def _absent_ancestors(path: Path) -> tuple[Path, ...]:
         missing.append(parent)
         parent = parent.parent
     return tuple(missing)
+
+
+def snapshot_kind(path: Path) -> str:
+    """What the deployment snapshot keeps of *path*: ``absent``, ``symlink``, ``dir`` or ``file``.
+
+    One ``lstat``, which never opens *path*. A FIFO, socket or device is refused here,
+    before any writer copies or opens it, so no write blocks on it or fails with the
+    copy's raw error (#7554). A path ``lstat`` cannot reach reads as absent, as before.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+    except (OSError, ValueError):
+        return "absent"
+    for test, kind in ((stat.S_ISLNK, "symlink"), (stat.S_ISDIR, "dir"), (stat.S_ISREG, "file")):
+        if test(mode):
+            return kind
+    from apm_cli.utils.file_ops import refuse_special_file
+
+    refuse_special_file(path)
+    return "file"

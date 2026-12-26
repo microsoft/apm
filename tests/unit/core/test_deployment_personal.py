@@ -338,3 +338,40 @@ def test_a_promoted_claim_without_a_ledger_record_is_left_to_the_team_install(
     )
 
     assert adopted == frozenset() and session._claims == {}
+
+
+class _UnscannedRecords(dict):
+    """Receipt records a lookup may read, but no scan of every receipt."""
+
+    def values(self):
+        raise AssertionError("scanned every receipt record")
+
+    def items(self):
+        raise AssertionError("scanned every receipt record")
+
+    def __iter__(self):
+        raise AssertionError("scanned every receipt record")
+
+
+def _claims_session(claims: list) -> tuple[SimpleNamespace, SimpleNamespace]:
+    receipt = SimpleNamespace(locator=SimpleNamespace(key="k"))
+    records = _UnscannedRecords({"k": receipt, **{f"other-{n}": object() for n in range(50)}})
+    return SimpleNamespace(_records=records, _claims={"v": [*claims, receipt]}), receipt
+
+
+@pytest.mark.parametrize("lock_claims", [0, 1], ids=["receipt-only", "lock-claims-too"])
+def test_the_team_row_check_reads_each_claim_once_never_every_receipt(lock_claims: int) -> None:
+    """#7697 (Copilot 5049280198): a kept member's team-row check looks up each claim
+    under its own locator key: a claim this clone's receipt holds is its own; any
+    other claim (the lockfile's, even under the same key) is the team's. Red when the
+    check scans every receipt record per member."""
+    from apm_cli.core.deployment_personal import team_row_under_personal_write, writing_for
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+
+    lock_record = SimpleNamespace(locator=SimpleNamespace(key="k"))
+    session, _receipt = _claims_session([lock_record] * lock_claims)
+    with invocation_scope():
+        invocation_memo("personal-tracked-outputs")["writers"] = {"claude"}
+        with writing_for("claude"):
+            assert team_row_under_personal_write(session, "v") is bool(lock_claims)
+            assert team_row_under_personal_write(session, "unclaimed") is False

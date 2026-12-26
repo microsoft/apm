@@ -1,0 +1,24 @@
+{
+  "issue": 7860,
+  "pr": 7277,
+  "fixed_in": "Unreleased",
+  "summary": "A keyless reinstall from path B into the slot of A wrote B's hooks first and forgot A's kept source after; when that source write failed the install warned and exited 0, A's source stayed recorded, and apm uninstall <A> then removed B's hooks. The install now forgets A's source ahead of the deploy (write-ahead): a failed forget refuses with nothing changed, a later failure puts the forget back with the deploy journal, and a path uninstall of A refuses and prints the name step that removes B.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_a_keyless_replace_whose_source_keep_fails_never_lets_the_old_path_select_it",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_a_keyless_replace_whose_kept_source_cannot_be_forgotten_installs_nothing",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_a_keyless_replace_whose_deploy_fails_keeps_the_replaced_source",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_a_keyless_replace_put_back_after_deploy_keeps_the_replaced_source",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_a_hook_only_keyless_bundle_uninstalls_by_the_path_just_installed",
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_a_keyless_replace_over_an_unreadable_source_record_never_lets_the_old_path_select_it"
+  ],
+  "why_missed": "Every keyless replace cell let the kept-source write succeed or refused it up front from a read-only check; none failed the write itself after B's hooks deployed, so the order (deploy, then forget) was never driven (law: a command never removes what another owner deployed).",
+  "negative_control": "On ec88a9ce the source-keep-fails cell fails at assert _SLOT not in _kept(...): after B installs with its source keep failed, A's source is still recorded for nb-inst, the state in which apm uninstall <A> removes B. The cannot-be-forgotten cell fails too (the install exits 0). Moving the forget back after the deploy (mutant M1) or deleting it (M2) turns them red. The successful-keep control (uninstall by the path just installed) passes on ec88a9ce and here. On 96b741ab the unreadable-source cell fails at assert refused.returncode == 1 (both fault timings): an unreadable kept-source file read as empty, so B installed over A and A's path then removed B's hooks; treating that file as holding no replaced source (M8), or dropping the check at the forget (M9, at-forget), turns it red."
+}

@@ -272,7 +272,7 @@ def _assert_sharded_macos_arm_lane(workflow: dict) -> None:
     assert job["strategy"]["fail-fast"] is False
     assert job["timeout-minutes"] == 60
     step = workflow_step(job, MACOS_SUBSET_STEP)
-    assert step["timeout-minutes"] == 50
+    assert step["timeout-minutes"] == 58
     assert "if" not in step and not step.get("continue-on-error", False)
     assert step["env"]["PYTEST_TARGETS"] == "@shard-files.txt"
     args = re.findall(r"\$\{\{.*?\}\}|\S+", step["env"]["PYTEST_EXTRA_ARGS"])

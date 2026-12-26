@@ -97,6 +97,7 @@ from apm_cli.integration.hook_native_formats import (
 from apm_cli.integration.hook_ownership import (
     EarlierBundleMarkers,
     LocalBundleMarkers,
+    _refuse_non_text_marker,
     canonical_hook_order,
     clean_source_entries,
     cleanup_config_target,
@@ -104,7 +105,6 @@ from apm_cli.integration.hook_ownership import (
     dependency_hook_sources,
     drop_dependency_owned_entries,
     drop_source_entries,
-    legacy_source_marker_is_unambiguous,
     local_bundle_hook_source_marker,
     read_cleanup_hook_configs,
     read_merged_hook_config,
@@ -144,6 +144,7 @@ from apm_cli.integration.hook_source_cleanup import (
     still_owned,
     suppressed_hook_result,
 )
+from apm_cli.integration.hook_source_markers import resolve_hook_source_markers
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
@@ -907,26 +908,20 @@ class HookIntegrator(BaseIntegrator):
             project_root,
             package_name,
         )
-        legacy: set[str] = set()
         root_local = HookIntegrator._is_root_local_package(package_info, project_root)
-        root_legacy_is_unambiguous = False
-        if root_local:
-            known_dependency_sources = (
-                dependency_sources
-                if dependency_sources is not None
-                else dependency_hook_sources(project_root)
-            )
-            root_legacy_is_unambiguous = package_name not in known_dependency_sources
-        if primary != package_name and (
-            root_legacy_is_unambiguous
-            or legacy_source_marker_is_unambiguous(
-                package_info,
-                project_root,
-                package_name,
-            )
-        ):
-            legacy.add(package_name)
-        return primary, frozenset(legacy)
+        try:
+            dependency_ref = vars(package_info).get("dependency_ref")
+        except TypeError:
+            dependency_ref = None
+        return resolve_hook_source_markers(
+            primary,
+            package_name,
+            project_root,
+            root_local=root_local,
+            dependency_ref=dependency_ref,
+            package_info=package_info,
+            dependency_sources=dependency_sources,
+        )
 
     @staticmethod
     def _hook_entry_content_key(entry: dict) -> str:
@@ -1294,6 +1289,7 @@ class HookIntegrator(BaseIntegrator):
         sidecar_data: dict = {}
         if config.schema_strict and os.path.lexists(sidecar_path):  # a dead link too
             sidecar_data = read_merge_record(sidecar_path, project_root, user_scope=user_scope)
+            _refuse_non_text_marker(sidecar_data, sidecar_path)  # else a second copy (#7890)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:

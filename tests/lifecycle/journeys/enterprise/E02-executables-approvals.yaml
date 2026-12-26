@@ -28,7 +28,8 @@ steps:
     key_lines:
       - "1 package(s) with unapproved or changed executables:"
       - "[not approved]"
-      - "Review each definition, then run 'apm approve <package>' to pin its executables."
+      # The keys are known, so the remedy names them, never the <package> template (#7541).
+      - "Review each definition, then run 'apm approve lifecycle/p-exec' to pin its executables."
   # Step 3 runs the approve hint step 1 printed, as printed (#6277 lane 3).
   - n: 3
     hint: {from: 1, advice: apm approve lifecycle/p-exec}

@@ -14,7 +14,8 @@ The URL the cache *contacts* can differ from the one it keys (#7754): under
 ``--ssh`` a GitLab, generic Git or Azure DevOps Server shorthand keys its
 canonical HTTPS URL, so existing caches keep working, and contacts its SSH URL,
 so the cache never runs ``git credential fill`` or opens an HTTPS connection.
-:func:`cache_contact` is that decision's one owner.
+:func:`cache_contact` decides it; where it names none, :func:`ssh_source_contact`
+gives a GitHub shorthand under ``--ssh`` and an SSH source its SSH URL (#7483, #7482).
 """
 
 from __future__ import annotations
@@ -150,3 +151,58 @@ def _cache_contact(
         # GitHub shorthands keep their transport; Azure DevOps Services keys SSH (#7307).
         return key
     return backend.build_clone_ssh_url(ssh_port_reference(dep_ref, prefer_ssh=True))
+
+
+def ssh_source_contact(downloader: Any, dep_ref: DependencyReference, remote: str) -> str | None:
+    """The SSH URL this run's cache reaches when :func:`cache_contact_url` names none (#7483).
+
+    The transport owner decides it with this run's preference: under an SSH
+    preference, an ``ssh://`` reference the user wrote (apm.yml or the command
+    line) or an SSH command-line source of this run, the cache fetches the SSH clone
+    URL while *remote* keeps keying the cache. A marketplace-derived reference, and
+    any other explicit scheme, keeps :func:`cache_remote`'s contact (#7304).
+    ``None`` means the cache contacts *remote*.
+    """
+    from .transport_selection import initial_transport_scheme
+
+    pref = getattr(downloader, "_protocol_pref", None)
+    explicit = (getattr(dep_ref, "explicit_scheme", None) or "").lower()
+    from_marketplace = bool(
+        getattr(dep_ref, "is_marketplace", False)
+        or getattr(dep_ref, "marketplace_name", None)
+        or getattr(dep_ref, "marketplace_plugin_name", None)
+    )
+    if dep_ref.artifactory_prefix or (explicit and (explicit != "ssh" or from_marketplace)):
+        return None
+    if initial_transport_scheme(dep_ref, pref) != "ssh":
+        return None
+    contact = downloader._build_repo_url(dep_ref.repo_url, use_ssh=True, dep_ref=dep_ref)
+    return None if contact == remote else contact
+
+
+def ssh_contact_env(downloader: Any) -> dict[str, str]:
+    """The git env of an SSH cache contact: no HTTPS credential is looked up (as the clone)."""
+    from ..utils.git_env import clear_git_platform_token_env
+
+    env = downloader._build_noninteractive_git_env()
+    clear_git_platform_token_env(env, remove=True)
+    return env
+
+
+def contact_checkout(downloader, cache, dep_ref, remote, ref, locked_sha, sparse_paths):
+    """The cache checkout reached over this run's SSH source contact, or None (#7483).
+
+    Only for a dependency :func:`cache_contact_url` gives no contact (#7754 owns those).
+    """
+    contact = ssh_source_contact(downloader, dep_ref, remote)
+    if contact is None:
+        return None
+    return cache.get_checkout(
+        remote,
+        ref,
+        locked_sha=locked_sha,
+        env=ssh_contact_env(downloader),
+        sparse_paths=sparse_paths,
+        label=dep_ref.get_unique_key(),
+        contact_url=contact,
+    )

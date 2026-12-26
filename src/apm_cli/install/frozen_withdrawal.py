@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
 
@@ -82,15 +82,18 @@ def after_frozen_verdict(action: Callable[[], None]) -> bool:
 
 
 @contextmanager
-def held_until_released() -> Iterator[None]:
+def held_until_released(ctx: Any = None) -> Iterator[None]:
     """Hold the verdict-queued actions (personal publish) of the block until it ends
-    without raising, then queue them on: the frozen verdict, else the lockfile commit.
+    without raising, then queue them on: the frozen verdict, else the services
+    verdict of *ctx* when only it decides the run, else the lockfile commit.
 
     With an unchanged lockfile nothing is staged, so "once the lockfile commits" runs
-    at once; the ``unmanaged_files`` release gate refuses later (#6980). A refused
-    install, which raises out of the block, never runs them (Law C).
+    at once; the ``unmanaged_files`` release gate refuses later (#6980), and so may
+    the services verdict (#7570). A refused install, which raises out of the block,
+    never runs them (Law C).
     """
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+    from apm_cli.install.phases.services import verdict_queue
 
     held: list[Callable[[], None]] = []
     token = _VERDICT.set(held)
@@ -98,8 +101,13 @@ def held_until_released() -> Iterator[None]:
         yield
     finally:
         _VERDICT.reset(token)
+    queue = verdict_queue(ctx) if ctx is not None and held else None
     for action in held:
-        if not after_frozen_verdict(action):
+        if after_frozen_verdict(action):
+            continue
+        if queue is not None:
+            queue.append(action)
+        else:
             after_lockfile_commit(action)
 
 

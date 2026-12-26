@@ -18,7 +18,7 @@ def share_remedy(name: str, lead: str = "To share {name} with the team") -> str:
     return f"{lead.format(name=name)}, run: apm targets add {name}"
 
 
-def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
+def name_conflict_withholds(logger, kept: dict, collided: dict, *, legacy: bool = False) -> None:
     """Name each personal harness withheld for a preflight conflict, once.
 
     *kept* maps a harness to files APM did not write; *collided* to team-owned
@@ -27,11 +27,15 @@ def name_conflict_withholds(logger, kept: dict, collided: dict) -> None:
     """
     if not logger:
         return
-    for name, paths in sorted(kept.items()):
-        logger.warning(
-            f"Not deploying your {name}: {', '.join(sorted(set(paths)))} already "
-            f"exists and APM did not write it, so it is kept. {share_remedy(name)}"
+    from apm_cli.core.remediation import personal_kept_notice
+
+    for name, entries in sorted(kept.items()):  # *legacy*: the install's --legacy-skill-paths
+        notice, details = personal_kept_notice(
+            name, entries, team=share_remedy(name), legacy=legacy
         )
+        logger.warning(notice)
+        for line in details:
+            logger.verbose_detail(line)
     for name, paths in sorted(collided.items()):
         logger.warning(
             f"Not deploying your {name}: a team file owns {', '.join(sorted(set(paths)))}, "

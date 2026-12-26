@@ -21,7 +21,6 @@ from apm_cli.core.scope import links_for_install_scope
 from . import deployed_paths as _paths
 from .deployed_paths import bundle_entry_within, log_package_tail, team_paths
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
-from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
 from .deployed_paths import log_hook_display_payloads as _log_hook_display_payloads
 from .deployed_paths import skill_summary_paths as _skill_summary_paths
@@ -101,7 +100,7 @@ def _label_and_deploy_dir(prim_name: str, mapping, target, deploy_dir: str) -> t
     if prim_name == "hooks":
         if target.hooks_config_display:
             deploy_dir = _paths.hooks_config_path(target)
-        return "hook(s)", deploy_dir
+        return _paths.HOOK_LABEL, deploy_dir
     if prim_name == "canvas":
         return "canvas extension(s)", deploy_dir
     return prim_name, deploy_dir
@@ -619,21 +618,14 @@ def integrate_package_primitives(  # noqa: PLR0913
         if _prim_name not in _per_kind:
             continue
         _info = _per_kind[_prim_name]
-        # Build the verb + count phrase. Adoption (a file already holding the
-        # render) changes nothing, so it is silent unless --verbose: a repeat
-        # install is a quiet no-op (#4382/#4360, I2).
-        _files = _info["files"]
-        _adopted = _info["adopted"] if _verbose else 0
-        _noun = _info["label"].removesuffix("s") if (_files or _adopted) == 1 else _info["label"]
-        if _files > 0:
-            _verb_phrase = f"{_files} {_noun} integrated"
-            if _adopted > 0:
-                _verb_phrase = f"{_verb_phrase} ({_adopted} adopted)"
-        else:
-            _verb_phrase = f"{_adopted} {_noun} adopted" if _adopted else ""
-        if _verb_phrase:
-            for line in _destination_tree_lines(_verb_phrase, _info["paths"], _verbose):
-                _log_integration(line)
+        _paths.log_integration(
+            _log_integration,
+            _info["label"],
+            _info["files"],
+            _info["paths"],
+            _verbose,
+            _info["adopted"],
+        )
         # Emit per-hook-file action summaries for the hooks primitive.
         # display_payloads reflects post-path-rewrite data (what is
         # actually written to disk and executed), so this is faithful.
@@ -1204,6 +1196,8 @@ def integrate_local_bundle(
         "agents": 0,
         "commands": 0,
         "hooks": hook_result.hook_files,
+        "hook_paths": hook_result.integrated_paths,
+        "hook_state": hook_result.state_paths,
         "hook_config_files": hook_result.configs,
         "verified_hook_config_files": hook_result.verified_configs,
         "instructions": 0,

@@ -9,6 +9,7 @@ instead of waited on.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from apm_cli.utils.path_security import (
@@ -24,6 +25,19 @@ def regular_bytes(path: Path) -> bytes:
         return handle.read()
 
 
+def named_link(path: Path, shown: str) -> str:
+    """*shown*, followed by `` -> <target>`` when *path* is a link (printable ASCII).
+
+    A link refusal names both the link and where it points (#5587, #5578).
+    """
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        return printable_ascii_text(f"{shown} -> {os.readlink(path)}")
+    except OSError:
+        return printable_ascii_text(shown)
+
+
 def shown_config_path(path: Path, project_root: Path | None, *, user_scope: bool) -> str:
     """A hook config path as every refusal names it, in printable ASCII (R81).
 
@@ -32,7 +46,6 @@ def shown_config_path(path: Path, project_root: Path | None, *, user_scope: bool
     absolute. A link is named ``link -> target`` (#5587).
     """
     from apm_cli.core.scope import InstallScope, get_deploy_root
-    from apm_cli.integration.hook_ownership import named_link
     from apm_cli.utils.diagnostics import printable_ascii_text
     from apm_cli.utils.paths import relative_posix
 
