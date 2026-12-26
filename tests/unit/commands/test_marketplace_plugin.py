@@ -721,8 +721,8 @@ class TestPackageSetApmYmlBranch:
             marketplace,
             ["package", "set", "existing-package", "--ref", "HEAD"],
         )
-        # Either resolves or errors, but line 69 should have been hit
-        assert result.exit_code in (0, 1, 2), result.output
+        assert result.exit_code == 2, result.output
+        assert "Failed to resolve HEAD for 'acme/existing-package'" in result.output
 
 
 # ---------------------------------------------------------------------------
