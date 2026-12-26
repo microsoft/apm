@@ -222,3 +222,52 @@ def test_modified_primitive_and_apm_yml_rebuild_with_debounce(tmp_path: Path) ->
     handler.on_modified(_event(manifest))
     assert rebuilt == [str(rule), str(manifest)]
     assert manifest.read_text(encoding="ascii") == "name: p\nversion: 1.0.0\n"
+
+
+@pytest.mark.parametrize("name", ["style.instructions.md", "SKILL.md"])
+@pytest.mark.parametrize("moved", [False, True], ids=["removed", "moved-away"])
+def test_a_primitive_edited_while_apm_yml_is_missing_warns_once_until_it_is_back(
+    tmp_path: Path, name: str, moved: bool
+) -> None:
+    manifest = tmp_path / "apm.yml"
+    rule = tmp_path / ".apm" / name
+    rule.parent.mkdir()
+    rule.write_text("rule\n", encoding="ascii")
+    handler, rebuilt, warning = _handler(root=tmp_path)
+
+    if moved:  # the move's own event already warned: the edits below add no second line
+        handler.on_moved(_event(manifest, tmp_path / "apm.yml.bak"))
+    for _ in range(2):
+        handler.on_modified(_event(rule))
+        handler.on_created(_event(rule))
+
+    assert rebuilt == []
+    assert warning.call_count == 1, warning.call_args_list
+    assert warning.call_args.args[0].startswith("Manifest missing, skipping rebuild: ")
+    assert warning.call_args.args[0].endswith("apm.yml")
+
+    manifest.write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
+    handler.on_created(_event(manifest))  # a skipped edit never uses up the debounce window
+    assert rebuilt == [str(manifest)]
+    handler.last_compile = 0.0
+    handler.on_modified(_event(rule))
+    assert rebuilt == [str(manifest), str(rule)]
+    assert warning.call_count == 1, warning.call_args_list
+
+    manifest.unlink()  # a new disappearance warns again
+    handler.on_modified(_event(rule))
+    assert warning.call_count == 2, warning.call_args_list
+    assert rebuilt == [str(manifest), str(rule)]
+    assert rule.read_text(encoding="ascii") == "rule\n"
+
+
+def test_an_unrelated_file_edited_while_apm_yml_is_missing_stays_silent(tmp_path: Path) -> None:
+    readme = tmp_path / "README.md"
+    readme.write_text("x", encoding="ascii")
+    handler, rebuilt, warning = _handler(root=tmp_path)
+
+    handler.on_modified(_event(readme))
+
+    assert rebuilt == []
+    warning.assert_not_called()
+    assert readme.read_text(encoding="ascii") == "x"

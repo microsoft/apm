@@ -233,7 +233,7 @@ class APMFileHandler:
         return manifest_file(Path(path).parent.resolve()) == manifest_file(self.root)
 
     def _warn_missing_manifest(self, path: str) -> None:
-        """Warn once per disappearance when apm.yml is moved away or missing (#7833)."""
+        """Warn once per disappearance, however apm.yml went missing (#7833, #8011)."""
         if not self._missing_manifest_warned:
             self._missing_manifest_warned = True
             self.logger.warning(f"Manifest missing, skipping rebuild: {path}")
@@ -257,6 +257,11 @@ class APMFileHandler:
             # see why an edit produced no recompile. Silent at default.
             if src_path:
                 self.logger.verbose_detail(f"Skipping non-primitive change: {basename}")
+            return
+        if self.root is not None and not os.path.lexists(manifest_file(self.root)):
+            # No project to rebuild from: say so once, before the debounce, so the event
+            # that brings apm.yml back is never dropped (#8011).
+            self._warn_missing_manifest(f".{os.sep}{manifest_file(Path())}")
             return
         saved = _save_signature(src_path) if is_manifest else None
         if saved is not None and saved[2] == 0:
