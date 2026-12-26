@@ -253,21 +253,16 @@ _TRACKED = (
 )
 
 
-def _hooked_bundle_world(
-    tmp_path: Path, apm_binary_path: Path, hooks: bool, *, approve: bool = True, alias: str = ""
-):
-    """Pack bundle ``kit`` 1.0.0 (a skill, plus a hook when *hooks*) and install it
-    from its path into a project that allows its hooks."""
+def _pack_bundle(world, tmp_path: Path, name: str, hooks: bool) -> tuple[Path, str]:
+    """Pack bundle *name* 1.0.0 (a skill, plus a hook when *hooks*); its path and key."""
     from apm_cli.bundle.local_bundle import detect_local_bundle
     from apm_cli.security.executables import local_bundle_approval_key
-    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-    from tests.integration._marketplace_pack_kit import MarketplacePackWorld, write
+    from tests.integration._marketplace_pack_kit import write
 
-    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    producer = world.isolated.work_root / "kit"
+    producer = world.isolated.work_root / name
     write(
         producer / "apm.yml",
-        "name: kit\nversion: 1.0.0\ndescription: k\nlicense: MIT\ntargets: [claude]\n"
+        f"name: {name}\nversion: 1.0.0\ndescription: k\nlicense: MIT\ntargets: [claude]\n"
         "dependencies:\n  apm: []\n",
     )
     write(producer / ".apm" / "skills" / "s0" / "SKILL.md", _SKILL)
@@ -275,15 +270,28 @@ def _hooked_bundle_world(
         hook = {"type": "command", "command": "./scripts/x.sh"}
         config = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}
         write(producer / ".apm" / "hooks" / "hooks.json", json.dumps(config))
-        write(producer / ".apm" / "hooks" / "scripts" / "x.sh", "#!/bin/sh\necho hi\n")
+        write(producer / ".apm" / "hooks" / "scripts" / "x.sh", f"#!/bin/sh\necho {name}\n")
     (producer / ".claude").mkdir()
     world.apm(producer, "install", "--no-policy")
     world.apm(producer, "pack", "-o", str(tmp_path / "out"))
-    bundle = tmp_path / "out" / "kit-1.0.0"
+    bundle = tmp_path / "out" / f"{name}-1.0.0"
     info = detect_local_bundle(bundle)
     key = local_bundle_approval_key(
         info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
     )
+    return bundle, key
+
+
+def _hooked_bundle_world(
+    tmp_path: Path, apm_binary_path: Path, hooks: bool, *, approve: bool = True, alias: str = ""
+):
+    """Pack bundle ``kit`` 1.0.0 (a skill, plus a hook when *hooks*) and install it
+    from its path into a project that allows its hooks."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+    from tests.integration._marketplace_pack_kit import MarketplacePackWorld
+
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _pack_bundle(world, tmp_path, "kit", hooks)
     consumer = world.consumer("consumer", targets=("claude",))
     manifest = load_yaml(consumer / "apm.yml")
     manifest["executables"] = {"allow": {key: {"hooks": True}}} if approve else {}
@@ -333,7 +341,7 @@ def test_a_deployed_local_bundle_is_never_called_not_installed(
         ("lost-lockfile", "_local/kit-1.0.0", "Run 'apm uninstall kit'"),
         ("unapproved-hooks", "_local/kit-1.0.0", None),
         ("bare-suffix", "kit-1", None),
-        ("option-alias", "_local/-g-1.0.0", "Run 'apm uninstall <installed-name>'"),
+        ("option-alias", "_local/-g-1.0.0", "Run 'apm uninstall -- -g'"),
     ],
 )
 def test_the_bundle_line_prints_only_a_step_that_removes_that_bundles_hooks(
@@ -342,7 +350,9 @@ def test_the_bundle_line_prints_only_a_step_that_removes_that_bundles_hooks(
     """#7534 review: a bundle whose hooks are deployed is present even when
     apm.lock.yaml is lost; a recorded bundle with no hooks deployed, or a bare name
     that only starts with a bundle's name, gets no step; an option-shaped bundle name
-    is never printed as a command option. Every case exits 1 and changes nothing."""
+    is never printed as a command option (#7944: ``--`` ends the options, and the step,
+    run as printed, removes that bundle's hooks). Every case exits 1 and changes
+    nothing."""
     world, consumer = _hooked_bundle_world(
         tmp_path,
         apm_binary_path,
@@ -366,3 +376,77 @@ def test_the_bundle_line_prints_only_a_step_that_removes_that_bundles_hooks(
         assert step in said, _evidence(result)
     assert "apm uninstall -g'" not in said, _evidence(result)
     assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture({"project": consumer}))
+    if case == "option-alias":
+        done = world.apm(consumer, "uninstall", "--", "-g")
+        assert "Removed hooks from local bundle '-g'" in done.stdout, _evidence(done)
+        assert not (consumer / ".claude" / "hooks" / "-g").exists(), _evidence(done)
+
+
+def test_the_printed_step_never_selects_a_same_named_bundle_folder(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7944: bundle kit has hooks, and the folder ./kit holds another bundle (okit),
+    installed as 'other'. A bare 'apm uninstall kit' would select that folder as a
+    path, so the line for ``_local/kit-1.0.0`` says to move it aside first. Doing what
+    it says removes kit's hooks only: other's hooks and record, the user's own hook
+    and key, and the folder stay byte for byte. (The step without a same-named folder
+    is pinned by test_a_deployed_local_bundle_is_never_called_not_installed.)"""
+    import re
+    import shutil
+
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    world, consumer = _hooked_bundle_world(tmp_path, apm_binary_path, True)
+    okit, key = _pack_bundle(world, tmp_path, "okit", True)
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"]["allow"][key] = {"hooks": True}
+    dump_yaml(manifest, consumer / "apm.yml")
+    shutil.copytree(okit, consumer / "kit")
+    world.apm(consumer, "install", "./kit", "--as=other", "--no-policy")
+    settings = consumer / ".claude" / "settings.json"
+    config = json.loads(settings.read_text(encoding="utf-8"))
+    mine = {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo mine"}]}
+    config["hooks"]["PreToolUse"].append(mine)
+    config["userKey"] = "kept"
+    settings.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    kit_hooks, other_hooks = (consumer / ".claude" / "hooks" / n for n in ("kit", "other"))
+    assert kit_hooks.is_dir() and other_hooks.is_dir()
+    record = consumer / "apm_modules" / ".local-bundle-pending.json"
+
+    def other_state() -> tuple:
+        bundles = json.loads(record.read_text(encoding="utf-8"))["bundles"]
+        files = {
+            p.relative_to(consumer).as_posix(): p.read_bytes()
+            for p in other_hooks.rglob("*")
+            if p.is_file()
+        }
+        hooks = json.loads(settings.read_text(encoding="utf-8"))
+        merged = [e for e in hooks["hooks"]["PreToolUse"] if "other" in json.dumps(e)]
+        return bundles.get("other"), files, merged
+
+    folder = {
+        p.relative_to(consumer).as_posix(): p.read_bytes()
+        for p in (consumer / "kit").rglob("*")
+        if p.is_file()
+    }
+    before_other = other_state()
+    assert all(before_other), before_other  # other's record, hook files and merged entry
+    before = ArtifactSnapshotSet.capture({"project": consumer})
+
+    result = world.apm(consumer, "uninstall", "_local/kit-1.0.0", expect=1)
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert "Rename or move ./kit, then run 'apm uninstall kit'" in said, _evidence(result)
+    assert_snapshot_set_unchanged(before, ArtifactSnapshotSet.capture({"project": consumer}))
+    moved = tmp_path / "moved-kit"
+    shutil.move(str(consumer / "kit"), str(moved))
+    step = re.search(r"then run '(apm uninstall [^']+)'", said).group(1)
+    done = world.apm(consumer, *step.split()[1:])
+    assert "Removed hooks from local bundle 'kit'" in done.stdout, _evidence(done)
+    assert not kit_hooks.exists(), _evidence(done)
+    assert other_state() == before_other, _evidence(done)
+    kept = json.loads(settings.read_text(encoding="utf-8"))
+    assert kept["userKey"] == "kept" and mine in kept["hooks"]["PreToolUse"], _evidence(done)
+    assert {
+        p.relative_to(moved).as_posix(): p.read_bytes() for p in moved.rglob("*") if p.is_file()
+    } == {rel.removeprefix("kit/"): data for rel, data in folder.items()}, _evidence(done)

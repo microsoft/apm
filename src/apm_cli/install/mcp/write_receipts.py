@@ -628,14 +628,14 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
     def save(self) -> None:
         """Persist the evidence when it changed; an empty record leaves no file behind."""
         from apm_cli.install.mcp.adopted_entries import dump_adopted
-        from apm_cli.integration.write_seam import atomic_write_text, mkdir
+        from apm_cli.integration.write_seam import atomic_write_text, mkdir, unlink
 
         if not self._dirty:
             return
         self._dirty = False
         if not self.writes and not self.adopted:
-            if self._existed:
-                self.path.unlink(missing_ok=True)
+            if self._existed:  # through the seam, so a rolled-back run restores it
+                unlink(self.path, missing_ok=True)
                 self._existed = False
             return
         # binding() validates every evidence path (containment, no symlinks),

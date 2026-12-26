@@ -1,0 +1,92 @@
+# J42 A named pipe where a deployed skill file goes, nightly (#7554, #6277 lane 3).
+# Schema: test_journeys.py. Install refuses without reading the pipe and names one
+# remedy; the user moves it aside and runs the same install again, and the audit is clean.
+# Under CI the install is frozen: a pipe in the package's source is answered by restoring
+# the locked content, since moving a locked file aside changes what the lock records.
+schema: 1
+id: J42
+persona: consumer
+title: Special file at a deployed path
+docs: [reference/cli/install.md]
+posix_only: true  # Windows has no named pipes in the file system
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target claude"
+steps:
+  - n: 1
+    edit:
+      - {append: .gitignore, text: "apm_modules/\n"}
+      - {append: team-pkg/apm.yml, text: "name: team-pkg\nversion: 1.0.0\n"}
+      - append: team-pkg/.apm/skills/team-review/SKILL.md
+        text: "---\nname: team-review\ndescription: Team review.\n---\nTeam review.\n"
+    run: [apm install ./team-pkg]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .gitattributes, apm_modules/, .claude/skills/team-review/SKILL.md]
+    forbidden_lines: ["[x]"]
+  # Step 2: the deployed file is now a named pipe; install names it and changes nothing.
+  - n: 2
+    edit:
+      - {fifo: .claude/skills/team-review/SKILL.md}
+    run: [apm install]
+    exit: 1
+    drift: true
+    files: []
+    key_lines:
+      - ".claude/skills/team-review/SKILL.md is not a regular file (it is a named pipe), so it was not read."
+      - "Move it aside, then run the same 'apm install' command again to finish the install."
+  # Step 3: the user moves it aside, as step 2 says.
+  - n: 3
+    run: [mv .claude/skills/team-review/SKILL.md ../moved-aside]
+    exit: 0
+    files: [.claude/skills/team-review/SKILL.md]
+  # Step 4 runs step 2's install again: the skill file is back and the audit passes.
+  - n: 4
+    hint:
+      from: 2
+      advice: apm install
+      values: {}
+      outcome:
+        has: {.claude/skills/team-review/SKILL.md: [Team review.]}
+    run: [apm install, apm audit --ci]
+    exit: 0
+    files: [.claude/skills/team-review/SKILL.md]
+    forbidden_lines: ["[x]"]
+  # Step 5: the team tracks the package and its lock.
+  - n: 5
+    run: [git add .]
+    exit: 0
+    files: []
+  # Step 6: under CI the package's own source file is a named pipe; the frozen install says
+  # to restore the locked content.
+  - n: 6
+    edit:
+      - {fifo: team-pkg/.apm/skills/team-review/SKILL.md}
+    env: {CI: "true"}
+    run: [apm install]
+    exit: 1
+    drift: true
+    files: []
+    key_lines:
+      - "team-pkg/.apm/skills/team-review/SKILL.md is not a regular file (it is a named pipe), so it was not read."
+      - "Restore the locked local content, then run the same 'apm install' command again to finish the install."
+    forbidden_lines: ["aside", "--no-frozen' to accept"]
+  # Step 7: the user restores the tracked file, as step 6 says.
+  - n: 7
+    run: [git checkout -- team-pkg/.apm/skills/team-review/SKILL.md]
+    exit: 0
+    files: [team-pkg/.apm/skills/team-review/SKILL.md]
+  # Step 8 runs step 6's install again, still under CI: it finishes and the audit passes.
+  - n: 8
+    hint:
+      from: 6
+      advice: apm install
+      values: {}
+      outcome:
+        has: {.claude/skills/team-review/SKILL.md: [Team review.]}
+    env: {CI: "true"}
+    run: [apm install, apm audit --ci]
+    exit: 0
+    files: []
+    forbidden_lines: ["[x]"]

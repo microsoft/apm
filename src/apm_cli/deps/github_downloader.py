@@ -374,13 +374,15 @@ class GitHubPackageDownloader:
         sparse_paths: list[str] | None = None,
     ) -> Path:
         """Return a persistent checkout using the canonical auth fallback."""
-        from .cache_remote import cache_contact_url
+        from .cache_remote import cache_contact_url, contact_checkout
         from .git_auth_env import GitAuthEnvBuilder
 
         cache_remote = self._persistent_cache_remote(dep_ref, repository_url)
         pref = getattr(self, "_protocol_pref", None)
         contact_url = cache_contact_url(dep_ref, self.auth_resolver, pref)
-        if (
+        source = (self, cache, dep_ref, cache_remote, ref, locked_sha, sparse_paths)
+        checkout = None if contact_url else contact_checkout(*source)  # SSH source (#7483)
+        if checkout is None and (
             self.auth_resolver.uses_public_github_anonymous_first(
                 dep_ref.host or default_host(),
                 port=dep_ref.port,
@@ -420,7 +422,7 @@ class GitHubPackageDownloader:
                 base_env=self.git_env,
             )
 
-        else:
+        elif checkout is None:
             checkout = cache.get_checkout(
                 cache_remote,
                 ref,

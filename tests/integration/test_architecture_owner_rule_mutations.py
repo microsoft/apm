@@ -1887,8 +1887,14 @@ def test_gated_hooks_retire_and_replay_through_trust_owner(path: str, old: str, 
         ),
         (
             "src/apm_cli/commands/approve.py",
-            "        lambda d: pkg == d.package_name,",
-            "        lambda d: pkg == d.package_name or d.package_name.startswith(pkg),",
+            "    found = find_declaration(declarations, pkg)",
+            "    found = next((d for d in declarations if (lambda d: pkg == d.package_name)(d)), None)",
+        ),
+        (
+            "src/apm_cli/security/approve_remedy.py",
+            '        lambda d: pkg == getattr(d, "package_name", None),',
+            '        lambda d: pkg == getattr(d, "package_name", None)\n'
+            '        or str(getattr(d, "package_name", "")).startswith(pkg),',
         ),
         (
             "src/apm_cli/install/local_bundle_handler.py",
@@ -2608,6 +2614,40 @@ def test_overwrite_evidence_guard_is_closed_world(path: str, old: str, new: str)
 
     assert report.failures == ()
     assert any(violation.rule_id == rule_id for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "    _grant_bundles(allow, bundles)\n    if (successes or bundles) and not user_scope:\n",
+            "    if (successes or bundles) and not user_scope:\n",
+        ),
+        (
+            "    pending, bundles, effective, ctx = _pending_set(manifest, logger=logger)\n",
+            "    pending, bundles, effective, ctx = [], [], None, None\n",
+        ),
+        (
+            "        bundles = _without_denied_bundles(manifest, user_scope, deny, bundles, "
+            "logger=logger)\n",
+            "        pass\n",
+        ),
+    ],
+    ids=["all-skips-bundles", "pending-lists-its-own-set", "all-lifts-a-deny"],
+)
+def test_approve_pending_and_all_share_one_pending_set(old: str, new: str) -> None:
+    """#7371: --all approves exactly what --pending lists, through one owner."""
+    path = "src/apm_cli/commands/approve.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new)
+
+    report = run_selected_rules(
+        ROOT, ("install-deployment-approve-command",), source_overrides={path: mutated}
+    )
+
+    assert report.failures == ()
+    assert any("_pending_set" in violation.message for violation in report.violations)
 
 
 @dataclass(frozen=True)
@@ -4349,7 +4389,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skill-adoption-trusted-receipt",
         rule_id="install-deployment-skill-adoption-trusted-receipt",
         path="src/apm_cli/integration/skill_adoption.py",
-        old="    if all_files_receipted(destination, session.receipt_held):\n",
+        old="    if all_files_receipted(destination, session.receipt_held, receipted):\n",
         new='    if session.receipt_held(destination / "SKILL.md"):\n',
         intent="Adoption bails on another checkout's receipt and refuses unchanged skill bytes.",
     ),
@@ -6342,6 +6382,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="transport-platform-url-path-security",
         rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/commands/deps/cli.py",
+        old="    if is_link(str(apm_modules_path)):\n",
+        new="    if apm_modules_path.is_symlink():\n",
+        intent="apm deps clean judges a linked apm_modules with is_symlink, missing a junction (#7889).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
+        path="src/apm_cli/utils/file_ops.py",
+        old="        return is_link_stat(os.lstat(path))\n",
+        new="        return os.path.islink(path)\n",
+        intent="file_ops.is_link classifies a link itself, not through path_security.is_link_stat (#7889).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-url-path-security",
+        rule_id="transport-platform-url-path-security",
         path="src/apm_cli/install/local_bundle_hook_trust.py",
         old="            ) or runs_through_cwd(document, project_root, scripts):\n",
         new=(
@@ -7601,6 +7657,66 @@ PACK_LOCK_EXPORTER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# #7918: a kept skill folder is trusted only through skill_adoption.trusted_output.
+SKILL_ADOPTION_TRUST_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_preflight.py",
+        old="and not trusted_output(",
+        new="and not tree_equals_install_output(",
+        intent="Preflight trusts a kept skill folder on equal bytes alone, without its baseline (#7697).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old="unchanged = may_adopt and trusted_output(",
+        new="unchanged = may_adopt and skill_output_trusted(",
+        intent="The skill copy path decides folder trust with its own helper (#7697).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_adoption.py",
+        old="digest = owned_baseline(member, targets)",
+        new="digest = session.baseline(member, targets)",
+        intent="A kept folder recovers a rowless member on any valid owner's receipt (#7990).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-skill-adoption-baseline",
+        rule_id="install-deployment-skill-adoption-baseline",
+        path="src/apm_cli/integration/skill_adoption.py",
+        old="vouched = {path: own(path, targets) for",
+        new="vouched = {path: session.baseline(path, targets) for",
+        intent="The rowless adoption trusts any valid owner's receipt (#7990).",
+    ),
+)
+
+# 'apm uninstall <bundle>' and every printed name step select a local bundle by name
+# through the one bare-name rule (#7277); this edge extends the retirement guard and
+# allocates no competing one.
+LOCAL_BUNDLE_NAME_RULE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-local-bundle-hook-retirement",
+        rule_id="install-deployment-local-bundle-hook-retirement",
+        path="src/apm_cli/commands/uninstall/local_bundle.py",
+        old="    if name_selects(slug, installed):\n",
+        new="    if slug in installed:\n",
+        intent="A replaced-path refusal prints a name step from an inline name compare, "
+        "not the one bare-name rule.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-local-bundle-hook-retirement",
+        rule_id="install-deployment-local-bundle-hook-retirement",
+        path="src/apm_cli/commands/uninstall/local_bundle.py",
+        old="    step = f\"then run '{name_step(slugs, user_scope=user)}' again\"\n",
+        new="    step = f\"then run 'apm uninstall {' '.join(slugs)}' again\"\n",
+        intent="A retry step prints the bundle names inline, without the '--' name_step "
+        "owns for a slug that reads as an option.",
+    ),
+)
+
 # Catalog prose with no 'apm' command in it, routed by an owned-prose needle.
 REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
@@ -7626,6 +7742,24 @@ REMEDIATION_PROSE_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# #7884: HookRecordReplay must route marker disambiguation through hook_source_markers.
+HOOK_SOURCE_MARKER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="hooks-integrations-neutral-hook-contract",
+        rule_id="mutation_writes.neutral_hook_contract",
+        path="src/apm_cli/install/drift_replay_support.py",
+        old="        from apm_cli.integration.hook_source_markers import (\n",
+        new=(
+            "        from apm_cli.integration.hook_source_markers import (\n"
+            "            _leaf_identities,\n"
+        ),
+        intent=(
+            "HookRecordReplay reimplements legacy marker disambiguation "
+            "instead of calling hook_source_markers."
+        ),
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + REMEDIATION_PROSE_EDGE_MUTATIONS
@@ -7636,6 +7770,9 @@ _EDGE_MUTATIONS = (
     + POLICY_ORIGIN_EDGE_MUTATIONS
     + SSH_ORIGIN_SEND_EDGE_MUTATIONS
     + PACK_LOCK_EXPORTER_EDGE_MUTATIONS
+    + SKILL_ADOPTION_TRUST_EDGE_MUTATIONS
+    + LOCAL_BUNDLE_NAME_RULE_EDGE_MUTATIONS
+    + HOOK_SOURCE_MARKER_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)
@@ -8651,7 +8788,7 @@ def test_frozen_preflight_uses_selected_lockfile_store() -> None:
         ),
         (
             "src/apm_cli/install/service_integration.py",
-            "    return ServiceIntegrationResult(mcp_count, lsp_count, target_decision)",
+            "    return ServiceIntegrationResult(mcp_count, lsp_count, target_decision, runtime, mcp_decision)",
             "    raise FrozenInstallError('second frozen authority')",
         ),
         (

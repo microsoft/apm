@@ -37,13 +37,14 @@ def owes_elapsed_line(summary_rendered: bool, logger: Any) -> bool:
     """Whether an install exit path still owes the elapsed-time line.
 
     An install whose every ``--target`` is a disabled experimental target
-    prints only its enable hints (#6328).
+    prints only its enable hints (#6328); a local bundle install refused for
+    its flags prints only the refusal (#7538).
     """
-    from .errors import NoEnabledTargetRequested
+    from .errors import LocalBundleFlagRefusal, NoEnabledTargetRequested
 
     if summary_rendered or logger is None:
         return False
-    return not isinstance(sys.exc_info()[1], NoEnabledTargetRequested)
+    return not isinstance(sys.exc_info()[1], (NoEnabledTargetRequested, LocalBundleFlagRefusal))
 
 
 def restore_apm_verbose(previous: str | None) -> None:

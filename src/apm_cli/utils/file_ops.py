@@ -110,10 +110,105 @@ def retry_on_sharing_violation(operation: Callable[[], T], description: str) -> 
 _OBSTRUCTION_ERRNOS = frozenset({errno.EISDIR, errno.ENOTDIR, errno.EEXIST, errno.ENOENT})
 
 
+_SPECIAL_KINDS = (
+    (stat.S_ISFIFO, "a named pipe"),
+    (stat.S_ISSOCK, "a socket"),
+    (stat.S_ISCHR, "a device"),
+    (stat.S_ISBLK, "a device"),
+)
+
+
+def special_file_message(path: Path, *, package: Path | None = None) -> str | None:
+    """Install's refusal of a named pipe, socket or device at *path*, or ``None`` (#7554).
+
+    One ``stat``, which never opens *path*: any other file, or none, is not refused here.
+    The one owner of the kind, the shown path and the remedy for every path install reads
+    or writes; the sentence is compile's (``special_file_refusal``). The remedy never
+    repeats the packages and options the user gave: their values can hold secrets.
+
+    In a *package* source whose links lead to *path*, the refusal names one of them too and
+    the remedy replaces the file: moved aside, it would leave each link dangling.
+    """
+    found = _special_file(path, package)
+    if found is None:
+        return None
+    from apm_cli.core.remediation import DEPLOYED_PATH_NOT_REGULAR, LINKED_FILE_NOT_REGULAR
+
+    refusal, linked = found
+    remedy = LINKED_FILE_NOT_REGULAR.bind(path=linked) if linked else DEPLOYED_PATH_NOT_REGULAR
+    return f"{refusal} {remedy.same_command_sentence()}"
+
+
+def _special_file(path: Path, package: Path | None) -> tuple[str, str | None] | None:
+    """The refusal alone, and *path* as shown when a link in *package* leads to it."""
+    try:
+        mode = os.stat(path).st_mode
+    except (OSError, ValueError):
+        return None
+    if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+        return None
+    kind = next((name for test, name in _SPECIAL_KINDS if test(mode)), "a special file")
+    from apm_cli.compilation.output_writer import special_file_refusal
+
+    from .diagnostics import printable_ascii_text
+
+    shown = printable_ascii_text(_shown_to_user(Path(os.path.abspath(path))))
+    link = _first_link_to(path, package) if package is not None else None
+    if link is None:
+        return special_file_refusal(shown, "install", f"it is {kind}"), None
+    chain = f"{printable_ascii_text(_shown_to_user(Path(os.path.abspath(link))))} -> {shown}"
+    return special_file_refusal(chain, "install", f"it is {kind}"), shown
+
+
+def _first_link_to(path: Path, package: Path) -> Path | None:
+    """The first link below *package*, by path, that leads to *path*. Opens no file."""
+    from apm_cli.security.gate import is_vcs_metadata_name
+
+    real, found = os.path.realpath(path), []
+    for folder, folders, files in os.walk(package):  # never enters a linked folder
+        folders[:] = [name for name in folders if not is_vcs_metadata_name(name)]
+        entries = (Path(folder, name) for name in files if not is_vcs_metadata_name(name))
+        found += [e for e in entries if e.is_symlink() and os.path.realpath(e) == real]
+    return min(found, default=None)
+
+
+def _shown_to_user(path: Path) -> str:
+    """*path* below the working folder, else ``~/`` below HOME, else absolute."""
+    cwd, home = Path(os.path.abspath(Path.cwd())), Path(os.path.abspath(Path.home()))
+    if path.is_relative_to(cwd) and cwd != home:
+        return path.relative_to(cwd).as_posix()
+    if path.is_relative_to(home):
+        return "~/" + path.relative_to(home).as_posix()
+    return path.as_posix()
+
+
+def refuse_special_file(
+    path: Path, *, mode: int | None = None, package: Path | None = None
+) -> None:
+    """Raise install's refusal when *path* is a named pipe, socket or device (#7554).
+
+    *mode* is the ``st_mode`` a caller already read, so a regular file costs no second ``stat``.
+    """
+    if mode is not None and (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+        return
+    message = special_file_message(path, package=package)
+    if message is not None:
+        from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
+
+        found = _special_file(path, package)
+        raise CompiledOutputSpecialFileError(message, refusal=found[0] if found else None)
+
+
 def obstructed_path_message(path: Path, root: Path, *, blocker: str) -> str:
-    """Name a path whose existing *blocker* ("file"/"directory") stops a write."""
+    """Name a path whose existing *blocker* ("file"/"directory") stops a write.
+
+    A named pipe, socket or device there is named as what it is instead (#7554).
+    """
     from .paths import portable_relpath
 
+    special = special_file_message(path)
+    if special is not None:
+        return special
     return (
         f"{portable_relpath(path, root)} is a {blocker} that blocks an APM-managed "
         "path. Move it aside, then run the command again."
@@ -250,10 +345,19 @@ def _debug_file_op(message: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _is_link(path: str) -> bool:
-    """Whether *path* is a symlink or a Windows junction (never its target)."""
-    isjunction = getattr(os.path, "isjunction", None)
-    return os.path.islink(path) or bool(isjunction and isjunction(path))
+def is_link(path: str) -> bool:
+    """Whether *path* is a symlink or a Windows junction (never its target).
+
+    One ``lstat``, classified by :func:`apm_cli.utils.path_security.is_link_stat`:
+    a junction is a name-surrogate reparse point on every Python version, where
+    ``os.path.isjunction`` exists only from 3.12. A path that cannot be read is no link.
+    """
+    from .path_security import is_link_stat  # path_security imports this module
+
+    try:
+        return is_link_stat(os.lstat(path))
+    except OSError:
+        return False
 
 
 def _without_trailing_separators(path: str) -> str:
@@ -375,7 +479,7 @@ def _on_readonly_retry(
         if root is not None and parent and os.path.normcase(path) != os.path.normcase(root):
             # The guard above proved the parent a real directory inside the tree.
             _grant_owner_access(parent)
-        if func is os.path.islink or _is_link(path):
+        if func is os.path.islink or is_link(path):
             _remove_link(path)  # the link itself: its target is never followed or changed
             return
         if not _is_walk_lookup(func):

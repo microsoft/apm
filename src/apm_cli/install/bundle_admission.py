@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from ..utils.credential_rendering import UNPRINTED_BUNDLE_PATH
+
 if TYPE_CHECKING:
     from functools import partial
 
@@ -541,12 +543,6 @@ def record_unpacked_files(output_dir: Path, files: Sequence[str], logger: Any) -
     lockfile.write(lockfile_path)
 
 
-# Printed for a bundle path that ASCII output cannot show: the user types their own.
-UNPRINTED_BUNDLE_PATH = "<your-bundle-path>"
-# Printed for a package argument that ASCII output cannot show or that holds a credential.
-UNPRINTED_PACKAGE = "<your-package>"
-
-
 def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     """The step that clears a changed bundle for whoever is installing it (#7593).
 
@@ -558,7 +554,13 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     """
     from ..core.remediation import BUNDLE_COPY_CHANGED, BUNDLE_INTEGRITY_FAILED
     from ..core.scope import InstallScope, get_source_root
-    from ..utils.credential_rendering import redact_secrets, redact_url_userinfo
+    from ..utils.credential_rendering import (
+        UNPRINTED_PACKAGE,
+        holds_credential,
+        operand_placeholder,
+        printable_package,
+        unrecorded_package_step,
+    )
     from ..utils.diagnostics import printable_ascii_text
     from .manifest_journal import shell_words
     from .typed_options import typed_install_options, typed_install_packages
@@ -566,15 +568,10 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
     def exact(text: str) -> bool:
         return printable_ascii_text(text) == text
 
-    def safe(word: str) -> bool:
-        # A package argument can carry a credential (URL userinfo, a query token): the
-        # step never reprints one; the reader types their own (#7874).
-        return exact(word) and redact_url_userinfo(word) == word == redact_secrets(word)
-
     options = typed_install_options()
     if options is None:
         options = _RUN_OPTIONS
-    words: list[str] = []
+    words: list[str | tuple[str, str]] = []
     if bundle_arg is not None:
         # Under --root the cwd is the deploy root; 'apm pack' runs where the user is.
         if _is_bundle_source(get_source_root(InstallScope.PROJECT), bundle_info):
@@ -585,20 +582,29 @@ def _changed_bundle_step(bundle_info: Any, bundle_arg: str | None) -> str:
         words.append(f"./{path}" if path.startswith("-") else path)
         # Output is ASCII: a word it cannot show would name something else. The path is
         # then a placeholder, which installs nothing if the command is run as printed.
-        if not all(exact(text) for text in (path, *(value or "" for _, value in options))):
+        # A path holding a credential is never repeated either (5049858513).
+        if holds_credential(path) or not all(
+            exact(text) for text in (path, *(value or "" for _, value in options))
+        ):
             words = [UNPRINTED_BUNDLE_PATH]
     else:
         packages = typed_install_packages()
         if packages is None:
             packages = _RUN_PACKAGES
-        words.extend(word if safe(word) else UNPRINTED_PACKAGE for word in packages)
-    for option, value in options:
-        words.append(option)
-        if value is not None:
-            words.append(value if exact(value) else f"<your {option} value>")
+        # A package argument can carry a credential (URL userinfo, a query token): the
+        # step never reprints one; the reader types their own (#7874).
+        words.extend(printable_package(word) for word in packages)
+    for option, value in options:  # a value prints as its own placeholder (5053946208)
+        if value is None:
+            words.append(option)
+        else:
+            words.append((option, value if exact(value) else operand_placeholder(option)))
     if not words:
         return BUNDLE_COPY_CHANGED.bind(bundle="").with_command("apm install").sentence()
-    return BUNDLE_COPY_CHANGED.bind(bundle=shell_words(words)).sentence()
+    # A word a Windows shell would expand prints as the placeholder of what it stands for.
+    shown = UNPRINTED_PACKAGE if bundle_arg is None else UNPRINTED_BUNDLE_PATH
+    rendered = shell_words(words, placeholder=shown)
+    return BUNDLE_COPY_CHANGED.bind(bundle=rendered).sentence() + unrecorded_package_step(rendered)
 
 
 def _is_bundle_source(directory: Path, bundle_info: Any) -> bool:
