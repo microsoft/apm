@@ -158,8 +158,11 @@ def test_update_dry_run_and_declined_run_no_hooks(tmp_path: Path, monkeypatch) -
     assert declined_fired == []
 
 
-def test_update_disabled_hooks_skips_post_install_callback(tmp_path: Path, monkeypatch) -> None:
-    """When hooks are disabled (e.g. removal-only update), ``post_install`` is skipped."""
+def test_update_removal_only_runs_post_install_callback_without_hooks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """On a removal-only update (``enabled=False``), ``result.post_install`` still
+    runs (it carries the withheld lockfile verdict), while lifecycle hooks do not."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "apm.yml").write_text(
         yaml.safe_dump(
@@ -175,25 +178,39 @@ def test_update_disabled_hooks_skips_post_install_callback(tmp_path: Path, monke
         encoding="utf-8",
     )
     (tmp_path / "apm.lock.yaml").write_text(
-        yaml.safe_dump({"lockfile_version": "1", "dependencies": []}),
+        yaml.safe_dump(
+            {
+                "lockfile_version": "1",
+                "dependencies": [
+                    {
+                        "repo_url": "org/pkg",
+                        "resolved_commit": "a" * 40,
+                        "resolved_ref": "main",
+                    }
+                ],
+            }
+        ),
         encoding="utf-8",
     )
-    fired: list[str] = []
+    callback_called: list[str] = []
+    hooks_fired: list[str] = []
     entry = PlanEntry(dep_key="org/pkg", display_name="org/pkg", action="remove")
     plan = UpdatePlan(entries=(entry,))
 
     def fake_install(*_args, **kwargs):
         plan_cb = kwargs.get("plan_callback")
-        proceed = plan_cb(plan) if plan_cb is not None else False
+        if plan_cb is not None:
+            plan_cb(plan)
         res = InstallResult(installed_count=0)
-        if proceed:
-            res.post_install = lambda: fired.append("post-install")
+        res.post_install = lambda: callback_called.append("post_install_callback")
         return res
 
     with (
         patch(
             "apm_cli.commands.update._fire_update_scripts",
-            side_effect=lambda ev, **kw: fired.append(ev) if kw.get("enabled", True) else None,
+            side_effect=lambda ev, **kw: (
+                hooks_fired.append(ev) if kw.get("enabled", True) else None
+            ),
         ),
         patch("apm_cli.commands.install._install_apm_dependencies", side_effect=fake_install),
         patch("apm_cli.commands.install.APM_DEPS_AVAILABLE", True),
@@ -207,7 +224,8 @@ def test_update_disabled_hooks_skips_post_install_callback(tmp_path: Path, monke
         result = CliRunner().invoke(cli, ["update", "--yes"])
 
     assert result.exit_code == 0, result.output
-    assert fired == []
+    assert callback_called == ["post_install_callback"]
+    assert hooks_fired == []
 
 
 def test_update_with_changes_runs_post_install_before_summary(tmp_path: Path, monkeypatch) -> None:

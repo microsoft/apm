@@ -1867,13 +1867,15 @@ def _fire_post_install_hook(
     verbose: bool,
     enabled: bool,
 ) -> None:
-    """Pair ``post-install`` with an update that ran pre-hooks (#7043)."""
-    if not enabled:
-        return
+    """Run ``result.post_install`` (which also carries the withheld lockfile verdict)
+    whenever set, and gate only hook firing on ``enabled`` (#7043)."""
     post_install = getattr(result, "post_install", None)
     if post_install is not None:
         post_install()
-    elif state.pre_update_fired:
+        return
+    if not enabled:
+        return
+    if state.pre_update_fired:
         _fire_update_scripts(
             "post-install",
             apm_package=apm_package,
