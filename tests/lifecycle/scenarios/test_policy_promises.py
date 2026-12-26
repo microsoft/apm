@@ -3,6 +3,8 @@
 PROMISE: P-INV-I4 -- an org policy restriction never widens what install deploys
 (source: docs/src/content/docs/reference/policy-schema.md).
 PROMISE: P-INV-I7 -- a refused or restricted install names its cause.
+PROMISE: P-LAW-outcome.status_matches_state -- an install that policy refuses never
+says apm.yml was updated (source: tests/fixtures/lifecycle_bug_ledger/property_catalog).
 
 Each row authors its own packages and serves its own ``apm-policy.yml`` from a
 unique org (``_serve_policy``), so the shared world variants stay untouched.
@@ -30,7 +32,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.lifecycle_smoke,
-    pytest.mark.promise("P-INV-I4", "P-INV-I7"),
+    pytest.mark.promise("P-INV-I4", "P-INV-I7", "P-LAW-outcome.status_matches_state"),
 ]
 
 _PRIVATE = "see private tracking"
@@ -2636,3 +2638,110 @@ def test_require_is_satisfied_on_a_fresh_checkout_with_committed_outputs(
     assert _UNDECLARED not in mcp_text, mcp_text
     assert _configured(lifecycle_world, "p-inline"), mcp_text
     assert skill.read_bytes() == skill_bytes, mcp_text
+
+
+# -- #8014: the "Updated apm.yml" line waits for the policy verdict -----------------
+
+_UPDATED = "Updated apm.yml with 1 new package(s)"
+
+
+def _publish_skill(world, spec: str) -> None:
+    """Serve *spec* (``owner/repo``) as a remote package with one skill."""
+    name = spec.partition("/")[2]
+    factory = LocalPackageFactory(world.root / "g8014")
+    package = factory.create(name, version="1.0.0")
+    _skill(factory, package, name)
+    world.services.publish(spec, package.root, tag=None)
+
+
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        pytest.param({"dependencies": {"deny": ["g8014/denied"]}}, id="dependency-denylist"),
+        pytest.param({"compilation": {"target": {"allow": ["windsurf"]}}}, id="target-allowlist"),
+    ],
+)
+def test_a_policy_blocked_add_never_says_apm_yml_was_updated(lifecycle_world, restriction) -> None:
+    """The refused add leaves apm.yml byte-equal and claims no update (#8014)."""
+    world = lifecycle_world
+    _publish_skill(world, "g8014/denied")
+    _serve_policy(
+        world,
+        "policy-g8014",
+        {"name": "g8014", "version": "1.0", "enforcement": "block", **restriction},
+    )
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+
+    result = driver.run(world, ["install", "g8014/denied"])
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "blocked by org policy" in output.lower(), output
+    assert "Updated apm.yml" not in output, output
+    assert manifest.read_bytes() == before
+    assert output.isascii(), output
+
+
+def test_an_add_refused_for_its_mcp_server_never_says_apm_yml_was_updated(lifecycle_world) -> None:
+    """The MCP policy check runs after the packages deploy; the line waits for it too (#8014)."""
+    world = lifecycle_world
+    parent, child, _name = _author(world, "registry")
+    before = (world.project / "apm.yml").read_bytes()
+
+    result = _install_under_policy(world, "registry", parent, child, trust_transitive=False)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "trust_transitive" in output, output
+    assert "Updated apm.yml" not in output, output
+    assert (world.project / "apm.yml").read_bytes() == before
+
+
+def test_an_add_that_fails_never_says_apm_yml_was_updated(lifecycle_world) -> None:
+    """A plugin with a missing component path fails the add; only the restore shows (#8014)."""
+    world = lifecycle_world
+    plugin = world.root / "g8014" / "broken-paths"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "broken-paths", "version": "1.0.0", "commands": ["./missing-commands/"]}\n',
+        encoding="utf-8",
+    )
+    world.services.publish("g8014/broken-paths", plugin, tag=None)
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+
+    result = driver.run(world, ["install", "g8014/broken-paths"])
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "missing-commands" in output, output
+    assert "Updated apm.yml" not in output, output
+    assert "apm.yml restored to its previous state." in output, output
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("with_policy", [True, False], ids=["policy", "no-policy"])
+def test_an_allowed_add_says_once_that_apm_yml_was_updated(lifecycle_world, with_policy) -> None:
+    """Control: an add nothing refuses still reports the update, once (#8014)."""
+    world = lifecycle_world
+    _publish_skill(world, "g8014/allowed")
+    if with_policy:
+        _serve_policy(
+            world,
+            "policy-g8014",
+            {
+                "name": "g8014",
+                "version": "1.0",
+                "enforcement": "block",
+                "dependencies": {"deny": ["g8014/denied"]},
+            },
+        )
+
+    result = driver.run(world, ["install", "g8014/allowed"])
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert output.count(_UPDATED) == 1, output
+    assert "g8014/allowed" in (world.project / "apm.yml").read_text(encoding="utf-8")
+    assert output.isascii(), output

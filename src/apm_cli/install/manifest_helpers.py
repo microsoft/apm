@@ -89,9 +89,8 @@ def _merge_packages_into_yml(
         if not publish_journaled_manifest(apm_yml_path, data):
             dump_yaml_roundtrip(data, apm_yml_path)
         if logger:
-            logger.success(
-                f"Updated {APM_YML_FILENAME} with {len(validated_packages)} new package(s)"
-            )
+            # Printed once org policy allows the add; a refused add is restored (#8014).
+            logger.hold_manifest_update(len(validated_packages))
     except Exception as e:
         (logger or InstallLogger()).error(f"Failed to write {APM_YML_FILENAME}: {e}")
         sys.exit(1)

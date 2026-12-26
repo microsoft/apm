@@ -6,13 +6,13 @@ $ apm install -g p-skill@lifecycle-market
 [*] Validating 1 package...
 [!] Plugin 'p-skill' also found in marketplace 'lifecycle-mirror'. Verify you are installing from the intended source.
 [+] lifecycle/p-skill#v1.0.0
-[*] Updated apm.yml with 1 new package(s)
 [>] Installing 1 new package...
 [>] Resolving lifecycle/p-skill...
   [+] <user scope> (local)
   |-- (files unchanged)
   [+] lifecycle/p-skill #v1.0.0 @<SHA8>
   |-- 1 skill(s) integrated -> .agents/skills/
+[*] Updated apm.yml with 1 new package(s)
 
 [*] Installed 1 APM dependency in <DUR>.
 --- stderr

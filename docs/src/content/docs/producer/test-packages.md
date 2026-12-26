@@ -19,12 +19,12 @@ apm install ../my-skills
 
 ```text frame="none"
 [+] ../my-skills
-[*] Updated apm.yml with 1 new package(s)
 ...
 [i] Targets: claude, copilot  (source: apm.yml)
   [+] ../my-skills (local)
   |-- 1 skill(s) integrated -> .agents/skills/, .claude/skills/
 ...
+[*] Updated apm.yml with 1 new package(s)
 [*] Installed 1 APM dependency in 0.4s.
 ```
 
