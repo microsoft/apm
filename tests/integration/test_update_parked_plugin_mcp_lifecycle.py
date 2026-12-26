@@ -451,6 +451,15 @@ def _assert_frozen_and_audit_agree(world: _UserWorld, expected: tuple[set[str], 
     assert _servers_by_harness(world.home) == expected, _evidence(audited)
 
 
+_PARKED_COPILOT_7465 = KnownFailure(
+    "#7465",
+    "a parked plugin's servers stay out of Copilot at user scope, where its skills and hooks "
+    "deploy loose (as in 1.0.1)",
+    r"\(set\(\), set\(\)\) == \(set\(\), \{'echo-(srv|lsp)'\}\)",
+)
+
+
+@_PARKED_COPILOT_7465.mark()
 def test_mixed_targets_configure_the_server_for_the_harness_it_deploys_to_loose(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -537,8 +546,15 @@ def _lsp_by_harness(home: Path) -> tuple[set[str], set[str]]:
 
 @pytest.mark.parametrize(
     ("targets", "expected"),
-    [("[claude]", (set(), set())), (_MIXED_TARGETS, (set(), {_LSP_SERVER}))],
-    ids=["claude", "claude-copilot"],
+    [
+        pytest.param("[claude]", (set(), set()), id="claude"),
+        pytest.param(
+            _MIXED_TARGETS,
+            (set(), {_LSP_SERVER}),
+            id="claude-copilot",
+            marks=_PARKED_COPILOT_7465.mark(),
+        ),
+    ],
 )
 def test_update_withholds_a_parked_plugin_lsp_server_as_install_does(
     tmp_path: Path, apm_binary_path: Path, targets: str, expected: tuple[set[str], set[str]]
@@ -706,3 +722,100 @@ def test_project_update_keeps_the_loose_plugin_server_install_wrote(
     updated = apm(project, "update", "-y")
     assert updated.returncode == 0, _evidence(updated)
     assert config.read_bytes() == written, _evidence(updated)
+
+
+def _declare_gated(world: _UserWorld, *, skills: bool, own_copilot_server: bool = False) -> None:
+    """Targets [claude, copilot] with the executables gate on (no grant yet)."""
+    selection = "\n      skills: ['*']" if skills else ""
+    (world.home / ".apm" / "apm.yml").write_text(
+        f"name: user\nversion: 1.0.0\ntargets: {_MIXED_TARGETS}\n"
+        "executables:\n  allow: {}\n"
+        f"dependencies:\n  apm:\n    - path: {world.bundle.as_posix()}{selection}\n",
+        encoding="utf-8",
+    )
+
+
+def _every_harness_server(
+    home: Path,
+) -> tuple[tuple[set[str], set[str]], tuple[set[str], set[str]]]:
+    return _servers_by_harness(home), _lsp_by_harness(home)
+
+
+_NONE = ((set(), set()), (set(), set()))
+
+
+def _approve_then_change(world: _UserWorld) -> tuple[CommandResult, CommandResult]:
+    """Install (parked: nothing approved yet), approve the plugin, install it, then
+    change one byte of its content and repack; return the approved and changed installs."""
+    world.run("install", "-g")
+    world.run("approve", "-g", world.bundle.as_posix())
+    approved = world.run("install", "-g")
+    script = world.producer / "scripts" / "check.sh"
+    script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    repacked = world.apm(world.producer, "pack")
+    assert repacked.returncode == 0, _evidence(repacked)
+    return approved, world.run("install", "-g")
+
+
+def test_a_plugin_parked_for_changed_content_keeps_its_servers_out_of_copilot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """At [claude, copilot] an approved plugin's servers reach Copilot, where it deploys
+    loose (#7465). Once its content changes since approval it is parked and deployed
+    nowhere, so install, update, --frozen and audit --ci keep its MCP and LSP servers
+    out of Copilot too, as before #7835. Red when the park withholds them only from
+    the harness that loads the plugin natively."""
+    world = _UserWorld(tmp_path, apm_binary_path, lsp=True)
+    _declare_gated(world, skills=False)
+
+    approved, installed = _approve_then_change(world)
+
+    assert _PARKED not in approved.stdout + approved.stderr, _evidence(approved)
+    assert "content changed since approval" in installed.stdout + installed.stderr, _evidence(
+        installed
+    )
+    assert _every_harness_server(world.home) == _NONE, _evidence(installed)
+    updated = world.run("update", "-g", "-y")
+    assert _every_harness_server(world.home) == _NONE, _evidence(updated)
+    _assert_frozen_and_audit_agree(world, (set(), set()))
+    assert _lsp_by_harness(world.home) == (set(), set())
+
+
+def test_a_plugin_parked_for_its_skills_selection_and_unapproved_content_keeps_its_servers_out_of_both(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Both reasons park the plugin: its skills selection, and content changed since
+    approval. Whichever reason wins, the trust verdict refuses it, so install and
+    update keep its MCP and LSP servers out of both harnesses. Red when a skills
+    selection park withholds them only from Claude."""
+    world = _UserWorld(tmp_path, apm_binary_path, lsp=True)
+    _declare_gated(world, skills=True)
+
+    _approved, installed = _approve_then_change(world)
+
+    assert _PARKED in installed.stdout + installed.stderr, _evidence(installed)
+    assert _every_harness_server(world.home) == _NONE, _evidence(installed)
+    updated = world.run("update", "-g", "-y")
+    assert _every_harness_server(world.home) == _NONE, _evidence(updated)
+
+
+def test_the_commit_gate_keeps_an_unapproved_parked_plugin_server_out_of_copilot(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The commit gate reads the same rule: a server of the user's own in
+    ~/.copilot/mcp-config.json under the parked plugin's server name is no collision,
+    so install succeeds and leaves that file byte-equal. Red when the gate projects the
+    parked plugin's server into Copilot (it refuses the collision)."""
+    world = _UserWorld(tmp_path, apm_binary_path)
+    _declare_gated(world, skills=False)
+    config = world.home / ".copilot" / "mcp-config.json"
+    config.write_text(
+        json.dumps({"mcpServers": {_SERVER: {"command": "my-own-echo"}}}), encoding="utf-8"
+    )
+    before = config.read_bytes()
+
+    ran = world.run("install", "-g")
+
+    assert _PARKED in ran.stdout + ran.stderr, _evidence(ran)
+    assert config.read_bytes() == before, _evidence(ran)
+    assert _claude_servers(world.home) == set(), _evidence(ran)
