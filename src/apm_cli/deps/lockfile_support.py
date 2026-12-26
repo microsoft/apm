@@ -140,6 +140,86 @@ def _normalized_mcp_provenance(
     }
 
 
+def mcp_origin_fields(lock: Any) -> dict[str, Any]:
+    """The fields that say where a lock's MCP servers come from, as written; empty ones are left out."""
+    fields: dict[str, Any] = {}
+    if lock.mcp_config_provenance:
+        fields["mcp_config_provenance"] = _normalized_mcp_provenance(lock.mcp_config_provenance)
+    if lock.mcp_registries:
+        fields["mcp_registries"] = dict(sorted(lock.mcp_registries.items()))
+    return fields
+
+
+def record_mcp_registries(lock: Any, installed: Mapping[tuple[str, str], str]) -> None:
+    """Merge the registry of each ``(runtime, server name)`` an install wrote into the rows.
+
+    A row stands for every target that holds the server. When an install brings
+    only some of them to another registry, no single URL is true, so the row is
+    dropped and audit fails until an install reaches them all.
+    """
+    reached: dict[str, dict[str, str]] = {}
+    for (runtime, name), url in installed.items():
+        reached.setdefault(name, {})[runtime] = url
+    held: dict[str, set[str]] = {}
+    for runtime, names in lock.mcp_target_servers.items():
+        for name in names:
+            held.setdefault(name, set()).add(runtime)
+    for name, urls in reached.items():
+        url = next(iter(urls.values()))
+        if held.get(name, set()) <= urls.keys():
+            lock.mcp_registries[name] = url
+        elif lock.mcp_registries.get(name) != url:
+            lock.mcp_registries.pop(name, None)
+
+
+def prune_mcp_registries(lock: Any) -> None:
+    """Drop ``mcp_registries`` rows for servers no longer recorded or now self-defined."""
+    live = set(lock.mcp_servers)
+    lock.mcp_registries = {
+        name: url
+        for name, url in lock.mcp_registries.items()
+        if name in live and (lock.mcp_configs.get(name) or {}).get("registry") is not False
+    }
+
+
+# The first release that writes ``mcp_registries``.
+_FIRST_RELEASE_WITH_MCP_REGISTRIES = "1.1.0"
+
+
+def _writes_mcp_registries(generator: object) -> bool:
+    """Whether the APM named *generator* maintains ``mcp_registries``.
+
+    Prereleases of the first release count. The running APM always does: a
+    development build still carries the version of the last release.
+    """
+    from ..utils.version_checker import release_precedence
+    from .lockfile import installed_apm_version
+
+    if not isinstance(generator, str) or generator == "unknown":
+        return False
+    if generator == installed_apm_version():
+        return True
+    release = release_precedence(generator)
+    first = release_precedence(_FIRST_RELEASE_WITH_MCP_REGISTRIES)
+    return release is not None and first is not None and release[:3] >= first[:3]
+
+
+def recorded_mcp_registries(data: Mapping[str, Any]) -> dict[str, str]:
+    """The ``mcp_registries`` evidence a parsed lockfile holds: server name -> registry base URL.
+
+    An older APM carries the rows over unchanged while it installs servers from
+    elsewhere, so rows in a lockfile it wrote count as missing.
+    """
+    raw = data.get("mcp_registries")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not all(
+        isinstance(name, str) and isinstance(url, str) for name, url in raw.items()
+    ):
+        raise ValueError("lockfile mcp_registries must map MCP server names to registry URLs")
+    return dict(raw) if _writes_mcp_registries(recorded_generator(data)) else {}
+
+
 def _normalize_exec_allowed_types(raw: Any) -> tuple[str, ...]:
     """Validate the executable types a partially gated row deployed (#3991)."""
     if raw is None:

@@ -66,12 +66,24 @@ class McpTransportPolicy:
 
 
 @dataclass(frozen=True)
+class McpRegistryPolicy:
+    """MCP registries a registry server may be resolved from.
+
+    ``allow`` holds canonical registry base URLs (the parser normalizes them);
+    ``None`` is no opinion and ``()`` denies every registry.
+    """
+
+    allow: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
 class McpPolicy:
     """Rules governing MCP server references."""
 
     allow: tuple[str, ...] | None = None
     deny: tuple[str, ...] = ()
     transport: McpTransportPolicy = field(default_factory=McpTransportPolicy)
+    registry: McpRegistryPolicy = field(default_factory=McpRegistryPolicy)
     self_defined: str = "warn"  # deny | warn | allow
     # None: not set (effective false); an explicit value makes the policy non-empty.
     trust_transitive: bool | None = None

@@ -81,4 +81,32 @@ steps:
         outcome:
           lacks: {apm.lock.yaml: ["value: stray"]}
     rerun: [apm audit --ci]
+  - n: 7
+    edit:
+      - append: apm-policy.yml
+        text: |
+          name: registry-policy
+          version: "1.0.0"
+          enforcement: block
+          mcp:
+            registry:
+              allow: ["https://mcp-registry.lifecycle.test"]
+      - replace: apm.lock.yaml
+        old: "deployments:\n- kind: uri\n  target: mcp\n  value: stray\n  runtime: claude\n  scope: project\n  owners:\n  - .\n  active_owner: .\n"
+        new: "deployments:\n"
+      - replace: apm.lock.yaml
+        old: "mcp_registries:\n  io.github.github/github-mcp-server: https://mcp-registry.lifecycle.test\n"
+        new: ""
+    run: [apm audit --ci --policy ./apm-policy.yml]
+    exit: 1
+    note: step 6's stray row is dropped; a lock written before mcp.registry.allow records no registry, so audit cannot judge the server (#7668); its printed 'apm install' records it
+    files: []
+    key_lines:
+      - "| [x]      | mcp-registry"
+      - "run 'apm install' to record the registry each MCP server comes from"
+    remediate:
+      - advice: apm install
+        outcome:
+          has: {apm.lock.yaml: ["io.github.github/github-mcp-server: https://mcp-registry.lifecycle.test"]}
+    rerun: [apm audit --ci --policy ./apm-policy.yml]
 known_cells:

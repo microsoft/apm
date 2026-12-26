@@ -802,24 +802,22 @@ class LockfileBuilder:
         if self.ctx.existing_lockfile:
             # MCPIntegrator.update_lockfile runs after this phase and reconciles
             # these carried-forward fields against the current manifest.
-            lockfile.mcp_servers = list(self.ctx.existing_lockfile.mcp_servers)
-            lockfile.mcp_configs = copy.deepcopy(self.ctx.existing_lockfile.mcp_configs)
-            lockfile.mcp_omissions = copy.deepcopy(self.ctx.existing_lockfile.mcp_omissions)
-            lockfile.mcp_config_provenance = copy.deepcopy(
-                self.ctx.existing_lockfile.mcp_config_provenance
-            )
-            target_servers = self.ctx.existing_lockfile.mcp_target_servers
+            existing = self.ctx.existing_lockfile
+            lockfile.mcp_servers = list(existing.mcp_servers)
+            lockfile.mcp_configs = copy.deepcopy(existing.mcp_configs)
+            lockfile.mcp_omissions = copy.deepcopy(existing.mcp_omissions)
+            lockfile.mcp_config_provenance = copy.deepcopy(existing.mcp_config_provenance)
+            lockfile.mcp_registries = dict(existing.mcp_registries)
+            target_servers = existing.mcp_target_servers
             from apm_cli.core._deployment_legacy import carry_pending_mcp_retirements
             from apm_cli.install.mcp.retired_destinations import lock_holds_untranslated_mcp_claims
 
-            carry_pending_mcp_retirements(lockfile, self.ctx.existing_lockfile)
+            carry_pending_mcp_retirements(lockfile, existing)
 
             # Until the MCP phase translates them, these claims mean what the
             # recorded version meant; restamping would make the heal skip them.
-            if lock_holds_untranslated_mcp_claims(
-                self.ctx.existing_lockfile.apm_version, target_servers
-            ):
-                lockfile.apm_version = self.ctx.existing_lockfile.apm_version
+            if lock_holds_untranslated_mcp_claims(existing.apm_version, target_servers):
+                lockfile.apm_version = existing.apm_version
             # The codec rebuild is linear in deployment rows and also marks the
             # compatibility view present, so skip it when there is no target
             # state to preserve.
@@ -829,9 +827,7 @@ class LockfileBuilder:
                 DeploymentLedgerCodec.replace_mcp_target_servers(
                     lockfile,
                     copy.deepcopy(target_servers),
-                    native_hashes=DeploymentLedgerCodec.mcp_native_hashes(
-                        self.ctx.existing_lockfile
-                    ),
+                    native_hashes=DeploymentLedgerCodec.mcp_native_hashes(existing),
                 )
             if self.ctx.logger:
                 server_count = len(lockfile.mcp_servers)

@@ -597,6 +597,13 @@
       "guards": ["install-deployment-policy-mcp-pin-roots"]
     },
     {
+      "id": "policy-mcp-registry-evidence",
+      "decision": "Which registry each MCP server came from, what apm.lock.yaml records as mcp_registries, and how mcp.registry.allow judges it at install, --frozen and audit (#7668)",
+      "owner": "policy/mcp_registry_allow.py (resolved_registry, registries_by_server, installed_registries, mcp_registry_checks), reached through install/mcp/integration.py (run_mcp_integration), install/mcp/entry_integration.py (integrate_mcp_entry) and install/frozen_mcp_drift.py (registry_reasons); only policy/policy_checks.py (mcp_policy_checks) runs the check",
+      "selectors": ["src/apm_cli/policy/mcp_registry_allow.py"],
+      "guards": ["install-deployment-policy-mcp-registry-evidence"]
+    },
+    {
       "id": "policy-mcp-transport-projection",
       "decision": "Org policy mcp.transport.allow evaluated on the effective canonical MCP transport (stdio, streamable-http, sse), with the allow list canonicalized once at parse",
       "owner": "integration/mcp_transport_resolution.py (resolve_effective_mcp_transports) projecting through the mcp-remote-transport-normalization owner mcp_transport.py (canonical_transport_names, server_write_transports)",

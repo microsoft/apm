@@ -1,0 +1,48 @@
+# apm journey golden v1: J06 step 7
+$ apm audit --ci --policy ./apm-policy.yml
+[exit 1]
+--- stdout
+[i] audit: not run -- checks after the first failure: the audit stopped after mcp-registry failed; run with --no-fail-fast to run them
+[i] config-consistency: not run -- deployed MCP config files: this check compares the MCP servers apm.yml declares with apm.lock.yaml and does not read the config files the servers were written to
+
+                                          [>] APM Policy Compliance
++------------------------------------------------------------------------------------------------------------+
+| Status   | Check                         | Message                                                         |
+|----------+-------------------------------+-----------------------------------------------------------------|
+| [+]      | lockfile-exists               | Lockfile present                                                |
+| [+]      | ref-consistency               | All dependency refs match lockfile                              |
+| [+]      | deployment-ledger-owners      | All deployment ledger owners are valid                          |
+| [+]      | lockfile-mirror-consistent    | Lockfile hash mirror agrees with deployments                    |
+| [+]      | deployed-files-present        | All deployed files present on disk                              |
+| [+]      | no-orphaned-packages          | No orphaned packages in lockfile                                |
+| [+]      | lockfile-targets-current      | Lockfile records only declared targets                          |
+| [+]      | skill-subset-consistency      | Skill subset selections match lockfile                          |
+| [+]      | config-consistency            | MCP declarations agree with apm.lock.yaml                       |
+| [+]      | native-mcp-ownership          | No unrecorded native MCP entries differ from their declarations |
+| [+]      | content-integrity             | No critical hidden Unicode or hash drift detected               |
+| [+]      | local-bundle-hooks            | Local bundle hooks are approved                                 |
+| [+]      | hook-approval-pins            | Deployed hooks match their approval pins                        |
+| [+]      | exec-status-current           | Recorded executables decisions match the executables gate       |
+| [+]      | includes-consent              | No local content deployed -- includes consent check skipped     |
+| [+]      | dependency-allowlist          | No dependency allow list configured                             |
+| [+]      | dependency-denylist           | No dependency deny list configured                              |
+| [+]      | required-packages             | No required packages configured                                 |
+| [+]      | required-packages-deployed    | No required packages to verify deployment                       |
+| [+]      | required-executable-untrusted | No required executables to verify                               |
+| [+]      | required-package-version      | No version-pinned required packages                             |
+| [+]      | transitive-depth              | No transitive depth limit configured                            |
+| [+]      | registry-source               | No registry source policy                                       |
+| [+]      | dependency-pinned-constraint  | Pinned-constraint requirement disabled                          |
+| [+]      | mcp-allowlist                 | No MCP allow list configured                                    |
+| [+]      | mcp-denylist                  | No MCP deny list configured                                     |
+| [+]      | mcp-transport                 | No MCP transport restrictions configured                        |
+| [x]      | mcp-registry                  | 1 MCP server(s) with no recorded registry                       |
+| [+]      | drift                         | no drift detected against lockfile                              |
++------------------------------------------------------------------------------------------------------------+
+--- stderr
+[>] Diffing scratch vs working tree...
+[+] No drift detected
+[i] Policy: file:apm-policy.yml -- enforcement=block
+  mcp-registry details:
+    - io.github.github/github-mcp-server: no registry recorded in apm.lock.yaml; run 'apm install' to record the registry each MCP server comes from
+[x] 1 of 29 check(s) failed

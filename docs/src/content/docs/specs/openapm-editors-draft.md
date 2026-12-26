@@ -51,6 +51,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.104 | #3110 | Substantive, not behavior-neutral (Section 9.2) | [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) (clause (d) revised in place), [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) (revised in place); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-17, on the CEO ruling relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056); no Section 9.3 panel (review panels are not run before 1.0) |
 | 0.1.105 | #6981 (epic #6609) | Substantive clarification of a proposed requirement (Section 9.2); no requirement ID, keyword or statement count changes | [req-mf-030](#req-mf-030) as proposed by 0.1.89 (one sentence appended; clarifies req-mf-030 as proposed by 0.1.89) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-17, together with 0.1.89; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.107 | PR #7005 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (clause (a) revised in place; the Section 6.3.1 `deny` row); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
+| 0.1.109 | #7668 | Additive: optional policy field `mcp.registry.allow` and additive lockfile field `mcp_registries` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
 
 ## Amendment text
 
@@ -142,6 +143,49 @@ v0.1 records no MCP server version or digest in the lockfile. Because
 the key is nested under `mcp`, an implementation that predates it may
 ignore it without a diagnostic ([req-pl-009](/apm/specs/openapm-v01/#req-pl-009) covers only
 top-level keys).
+
+### 0.1.109: `mcp.registry.allow` (#7668)
+
+Amendment for accepted issue #7668 (allowed MCP registries). Pending editor
+decision; the number is provisional. Added the optional policy field
+`mcp.registry.allow` (list of registry base URLs, or `null`) to the Section
+6.3.2 `mcp` field reference and its set-intersection merge rule to Section
+6.4, and the additive top-level lockfile field `mcp_registries`. No requirement
+ID, keyword or statement count changes; `lockfile_version` is unchanged.
+Section 9.3 review and public comment remain pending; this proposal is not
+adopted.
+
+Section 6.3.2 (`mcp` field reference) gains this row:
+
+| Field            | Semantic |
+|------------------|----------|
+| `registry.allow` | Proposed amendment 0.1.109 (issue #7668), not adopted. List of registry base URLs, or `null` (default, no opinion). Judges the registry each registry MCP server resolves against, whichever source selected it: the dependency's own registry URL, then the implementation's environment or configuration override, then its default registry. Entries match by exact equality of canonical base URLs (scheme and host lowercased, the scheme's default port and a trailing slash removed, the path compared as written); an entry that is not an `http` or `https` URL with a host, or that carries credentials, a query or a fragment, is a policy validation error. An empty list denies every registry. A violation is routed through the active `enforcement` value. Self-defined servers (`registry: false`) are judged only by `mcp.self_defined`. When the key is set, a consumer that audits a project judges the registry recorded for each server in the lockfile's `mcp_registries`; a registry server with no recorded registry is a violation. |
+
+Section 6.4 (merge rules) gains this row:
+
+| Field family                          | Merge rule                                                             |
+|---------------------------------------|------------------------------------------------------------------------|
+| `mcp.registry.allow`                  | Set intersection; `null` is transparent. Proposed amendment 0.1.109.   |
+
+The lockfile gains the optional top-level field `mcp_registries`, a map from
+MCP server name to the canonical registry base URL the server was resolved
+against, without credentials, query or fragment. It is additive: a consumer
+that does not know it ignores it and preserves it on rewrite. A frozen install
+that finds a server now resolving against a different registry than the one
+recorded refuses without modifying the lockfile. Under a policy that sets
+`mcp.registry.allow` with `enforcement: block`, it also refuses a locked
+registry server with no recorded registry.
+
+Security considerations:
+
+Proposed amendment 0.1.109 restricts where registry metadata comes from; it
+does not bind the content a registry returns, and it does not judge the
+endpoints a returned server definition points to. Recorded registry URLs are
+stored without credentials. `mcp_registries` is evidence only when the lock's
+generator supports it; an unsupported writer that changes the lock voids it.
+Because the key is nested under `mcp`, an implementation that predates it may
+ignore it without a diagnostic
+([req-pl-009](/apm/specs/openapm-v01/#req-pl-009) covers only top-level keys).
 
 ### 0.1.89: an empty `targets:` list declares no team harness (proposed)
 

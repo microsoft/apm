@@ -101,6 +101,13 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
             "transport": {
                 "allow": draw(_non_empty_unique(("http", "sse", "stdio", "streamable-http")))
             },
+            "registry": {
+                "allow": draw(
+                    _non_empty_unique(
+                        ("https://api.mcp.github.com", "https://registry.example.com")
+                    )
+                )
+            },
             "self_defined": draw(st.sampled_from(("allow", "deny"))),
             "trust_transitive": True,
             "require_pinned_version": True,
@@ -185,6 +192,7 @@ def _enforceable_fields(policy: ApmPolicy) -> dict[str, Any]:
         "mcp.allow": policy.mcp.allow,
         "mcp.deny": policy.mcp.deny,
         "mcp.transport.allow": policy.mcp.transport.allow,
+        "mcp.registry.allow": policy.mcp.registry.allow,
         "mcp.self_defined": policy.mcp.self_defined,
         "mcp.trust_transitive": policy.mcp.trust_transitive,
         "mcp.require_pinned_version": policy.mcp.require_pinned_version,
@@ -304,12 +312,12 @@ def _assert_policy_ttl_refreshes(data: dict[str, Any]) -> None:
 def test_effective_policy_cache_serialization_is_lossless_and_canonical(
     data: dict[str, Any],
 ) -> None:
-    """Parse -> effective policy -> cache YAML -> parse preserves all 42 fields."""
+    """Parse -> effective policy -> cache YAML -> parse preserves all 43 fields."""
     parsed, _ = load_policy(_policy_yaml(data))
     effective = resolve_policy_chain([parsed])
 
     assert set(_enforceable_fields(effective)) == _schema_enforceable_field_paths(effective)
-    assert len(_enforceable_fields(effective)) == 42
+    assert len(_enforceable_fields(effective)) == 43
     _assert_cache_round_trip(effective)
 
 

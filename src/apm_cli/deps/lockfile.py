@@ -64,10 +64,11 @@ from .lockfile_support import (  # noqa: F401
     _declared_target_names,
     _ledger_without_owner,
     _normalize_exec_allowed_types,
-    _normalized_mcp_provenance,
     _replay_pairing,
     index_marketplace_labels,
+    mcp_origin_fields,
     recorded_generator,
+    recorded_mcp_registries,
 )
 from .lockfile_version_remedy import with_version_remedy
 
@@ -1094,6 +1095,8 @@ class LockFile:
     # it never pollutes config comparisons. Consistency diagnostics use this as
     # ownership context only; provenance never exempts a lock-only server.
     mcp_config_provenance: dict[str, str | list[str]] = field(default_factory=dict)
+    # Server name -> registry it was installed from: ``mcp.registry.allow`` evidence.
+    mcp_registries: dict[str, str] = field(default_factory=dict)
     mcp_omissions: dict[str, Any] = field(default_factory=dict)
     lsp_servers: list[str] = field(default_factory=list)
     lsp_configs: dict[str, dict] = field(default_factory=dict)
@@ -1475,10 +1478,7 @@ class LockFile:
                     target: sorted(servers)
                     for target, servers in sorted(self.mcp_target_servers.items())
                 }
-            if self.mcp_config_provenance:
-                data["mcp_config_provenance"] = _normalized_mcp_provenance(
-                    self.mcp_config_provenance
-                )
+            data.update(mcp_origin_fields(self))
             if self.lsp_servers:
                 data["lsp_servers"] = sorted(self.lsp_servers)
             if self.lsp_configs:
@@ -1597,6 +1597,7 @@ class LockFile:
         }
         lock._mcp_target_servers_present = "mcp_target_servers" in data
         lock.mcp_config_provenance = dict(data.get("mcp_config_provenance") or {})
+        lock.mcp_registries = recorded_mcp_registries(data)
         lock.lsp_servers = list(data.get("lsp_servers", []))
         lock.lsp_configs = dict(data.get("lsp_configs") or {})
         lock.lsp_target_servers = {
@@ -1974,9 +1975,7 @@ class LockFile:
             or dict(self.deployment_ledger.records) != dict(other.deployment_ledger.records)
         ):
             return False
-        if _normalized_mcp_provenance(self.mcp_config_provenance) != _normalized_mcp_provenance(
-            other.mcp_config_provenance
-        ):
+        if mcp_origin_fields(self) != mcp_origin_fields(other):
             return False
         if sorted(self.lsp_servers) != sorted(other.lsp_servers):
             return False

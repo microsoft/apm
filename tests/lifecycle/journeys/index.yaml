@@ -845,6 +845,18 @@ journeys:
     oracles:
     - O5
     - O8a
+  - n: 7
+    cmd: mcp.registry.allow with a lock that records no registry; apm audit --ci, then its printed apm install
+    kind: edit
+    exit: 1
+    key_lines:
+    - run 'apm install' to record the registry each MCP server comes from
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml gains the server's mcp_registries row
+    oracles:
+    - O5
+    - O8a
 - id: J07
   persona: consumer
   title: Update and upgrade

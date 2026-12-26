@@ -579,6 +579,7 @@ def run_mcp_integration(  # noqa: PLR0913
     mcp_count = 0
     new_mcp_servers: builtins.set = builtins.set()
     new_mcp_configs: builtins.dict = {}
+    resolved_servers: builtins.set = builtins.set()
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.install.mcp.mcp_destinations import mcp_write_inputs
     from apm_cli.models.apm_package import package_target_declaration
@@ -707,6 +708,8 @@ def run_mcp_integration(  # noqa: PLR0913
         }
         conflict = None
         from apm_cli.install.mcp.ownership import adoptable_root_mcp_entries
+        from apm_cli.install.mcp.retirement import keep_retained_claims
+        from apm_cli.policy.mcp_registry_allow import installed_registries
 
         # A --frozen install may already have moved these declared servers to
         # .mcp.json without recording it; their root entry is APM's write.
@@ -731,6 +734,7 @@ def run_mcp_integration(  # noqa: PLR0913
                         managed_target_servers=managed_target_servers,
                         native_hashes=native_hashes,
                         resolved_targets=resolved_targets,
+                        resolved_servers=resolved_servers,
                         # Console output as before; the Targets line stays once per command.
                         logger=NullCommandLogger(targets_owner=logger),
                     )
@@ -741,19 +745,12 @@ def run_mcp_integration(  # noqa: PLR0913
             if not exc.wrote_connections:
                 raise
             conflict = exc
-        # Retained servers keep claims and receipts on every selected target (#3955).
-        for owned_target, owned in old_mcp_target_servers.items():
-            kept_claims = builtins.set(owned) & retained
-            if not kept_claims or owned_target not in managed_target_servers:
-                continue
-            managed_target_servers[owned_target] |= kept_claims
-            for name in kept_claims:
-                receipt = old_native_hashes.get(owned_target, {}).get(name)
-                if receipt is not None:
-                    native_hashes.setdefault(owned_target, {}).setdefault(name, receipt)
+        receipts = (native_hashes, old_native_hashes)
+        keep_retained_claims(retained, managed_target_servers, old_mcp_target_servers, receipts)
         new_mcp_servers = MCPIntegrator.get_server_names(mcp_deps) | retained
         new_mcp_configs = dict(current_view.configs) if current_view is not None else {}
         new_mcp_provenance = dict(current_view.provenance) if current_view is not None else {}
+        new_mcp_registries = installed_registries(mcp_deps, resolved_servers)
 
         if conflict is not None:
             from apm_cli.install.mcp.ownership import retain_deferred_mcp_claims
@@ -777,6 +774,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 mcp_configs=new_mcp_configs,
                 mcp_target_servers=managed_target_servers,
                 mcp_config_provenance=new_mcp_provenance,
+                mcp_registries=new_mcp_registries,
                 native_hashes=native_hashes,
                 logger=logger,
                 fail_on_write_error=True,
@@ -897,6 +895,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 provenance=(new_mcp_provenance, old_mcp_provenance),
                 native_hashes=(native_hashes, old_native_hashes),
                 stamp_version=translated,
+                registries=new_mcp_registries,
             )
             mark_unowned_mcp_writes(project_root, user_scope, dropped, logger)
 
@@ -913,6 +912,7 @@ def run_mcp_integration(  # noqa: PLR0913
             mcp_configs=new_mcp_configs,
             mcp_target_servers=managed_target_servers,
             mcp_config_provenance=new_mcp_provenance,
+            mcp_registries=new_mcp_registries,
             native_hashes=native_hashes,
             logger=logger,
             fail_on_write_error=True,

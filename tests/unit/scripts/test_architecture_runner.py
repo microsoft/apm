@@ -750,6 +750,7 @@ install-deployment-policy-cache-pin
 install-deployment-policy-disable-switch-owner
 install-deployment-policy-field-types
 install-deployment-policy-mcp-pin-roots
+install-deployment-policy-mcp-registry-evidence
 install-deployment-policy-mcp-transport-projection
 install-deployment-policy-opened-files
 install-deployment-policy-outcome-routing

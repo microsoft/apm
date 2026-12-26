@@ -879,16 +879,26 @@ def _check_mcp_trust_transitive(mcp_deps: list, policy: McpPolicy) -> CheckResul
     )
 
 
-def mcp_policy_checks(mcp_list: list, policy: ApmPolicy) -> list[CheckResult]:
-    """Run org MCP checks 7-10b (allow, deny, transport, self-defined, trust_transitive).
+def mcp_policy_checks(
+    mcp_list: list,
+    policy: ApmPolicy,
+    *,
+    registry_evidence: Mapping[str, str] | None = None,
+) -> list[CheckResult]:
+    """Run org MCP checks 7-10b (allow, deny, transport, registry, self-defined, trust_transitive).
 
     The one composition of the MCP checks: the install gate and the native
     Claude plugin route (which vets the servers a plugin declares) both use it.
+    *registry_evidence* is the lockfile's ``mcp_registries``: audit judges the
+    registry each server was installed from, not the one this shell resolves.
     """
+    from .mcp_registry_allow import mcp_registry_checks
+
     return [
         _check_mcp_allowlist(mcp_list, policy.mcp),
         _check_mcp_denylist(mcp_list, policy.mcp),
         _check_mcp_transport(_effective_mcp_transports(mcp_list, policy.mcp), policy.mcp),
+        *mcp_registry_checks(mcp_list, policy.mcp, registry_evidence),
         _check_mcp_self_defined(mcp_list, policy.mcp),
         _check_mcp_trust_transitive(mcp_list, policy.mcp),
     ]
@@ -1635,6 +1645,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     depth_lockfile: LockFile | None = None,
     require_deps: Iterable[DependencyReference] | None = None,
     root_mcp_deps: Sequence | None = None,
+    mcp_registry_evidence: Mapping[str, str] | None = None,
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1817,7 +1828,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     # When mcp_deps is an empty list (provided but no MCP deps), still
     # run MCP checks so they report "no X configured" for completeness.
     if mcp_deps is not None:
-        mcp_checks = mcp_policy_checks(mcp_list, policy)
+        mcp_checks = mcp_policy_checks(mcp_list, policy, registry_evidence=mcp_registry_evidence)
         # Pins judge the root declarations themselves, never the merged set (#6590).
         from .mcp_version_pinning import check_mcp_pinned_version
 
@@ -1995,6 +2006,8 @@ def run_policy_checks(
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
         root_mcp_deps=root_mcp_policy_inputs(manifest),
+        # Audit judges the registry each server was installed from.
+        mcp_registry_evidence=lock.mcp_registries if lock is not None else None,
         # effective_target=None: the manifest target check runs below.
         fail_fast=fail_fast,
         manifest_includes=manifest.includes,

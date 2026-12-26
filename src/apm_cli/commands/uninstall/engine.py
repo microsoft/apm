@@ -20,6 +20,7 @@ from ...bundle.local_bundle import looks_like_local_bundle
 from ...constants import APM_MODULES_DIR
 from ...core.command_logger import CommandLogger
 from ...deps.lockfile import LockFile
+from ...deps.lockfile_support import prune_mcp_registries
 from ...install.orphans import OrphanOperation, ReachabilityProbe, decide_orphan_removal
 from ...integration.mcp_integrator import MCPIntegrator
 from ...models.apm_package import DependencyReference
@@ -2060,6 +2061,7 @@ def _cleanup_stale_mcp(
         lockfile.mcp_servers = sorted(surviving_mcp_servers)
         lockfile.mcp_configs = surviving_configs
         lockfile.mcp_config_provenance = surviving_provenance
+        prune_mcp_registries(lockfile)
         DeploymentLedgerCodec.replace_mcp_target_servers(
             lockfile,
             contracted_target_servers,

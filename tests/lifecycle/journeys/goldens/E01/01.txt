@@ -30,6 +30,7 @@ $ apm policy status --policy-source ./apm-policy.yml --check --json
     "manifest_required_fields": 0,
     "mcp_allow": -1,
     "mcp_deny": 0,
+    "mcp_registries_allowed": -1,
     "mcp_transports_allowed": -1,
     "unmanaged_files_directories": 0
   },

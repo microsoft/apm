@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.mcp_config_view import CurrentMcpConfigView, McpConfigDiff
+    from apm_cli.security.trust import McpAdmission
 
 
 def frozen_mcp_drift_reasons(
@@ -22,6 +23,7 @@ def frozen_mcp_drift_reasons(
     diff: McpConfigDiff,
     pending: frozenset[str],
     package: Any = None,
+    admission: McpAdmission | None = None,
 ) -> list[str]:
     """Name every way *current* (whose config *diff* InstallService computed) differs from *lockfile*.
 
@@ -51,9 +53,62 @@ def frozen_mcp_drift_reasons(
         else:
             reasons.append(f"  - MCP server {name!r} is no longer declared in apm.yml")
     reasons.extend(f"  - MCP server {note}" for note in (claims.notes() if claims else ()))
+    reasons.extend(registry_reasons(current, lockfile))
+    if admission is not None:
+        reasons.extend(unrecorded_registry_reasons(current, lockfile, admission))
     if set(current.configs) | pending | kept != set(lockfile.mcp_servers) and not reasons:
         reasons.append("  - MCP server names in apm.lock.yaml are out of sync with apm.yml")
     return reasons
+
+
+def registry_reasons(current: Any, lockfile: Any) -> list[str]:
+    """A server that now resolves against another registry than the lock recorded.
+
+    A server the lock has no registry for gets no reason here: only a policy
+    needs that evidence (:func:`unrecorded_registry_reasons`).
+    """
+    recorded = getattr(lockfile, "mcp_registries", None) or {}
+    if not recorded:
+        return []
+    from apm_cli.policy.mcp_registry_allow import registries_by_server
+    from apm_cli.registry.client import redact_mcp_registry_url
+
+    reasons = []
+    resolved = registries_by_server(list(getattr(current, "dependencies", ()) or ()))
+    for name, url in sorted(resolved.items()):
+        locked = recorded.get(name)
+        if locked is not None and locked != url:
+            reasons.append(
+                f"  - MCP server {name!r} resolves against registry "
+                f"'{redact_mcp_registry_url(url)}', but apm.lock.yaml recorded "
+                f"'{redact_mcp_registry_url(locked)}'"
+            )
+    return reasons
+
+
+def unrecorded_registry_reasons(
+    current: CurrentMcpConfigView, lockfile: LockFile, admission: McpAdmission
+) -> list[str]:
+    """A locked server with no recorded registry, when org policy blocks on ``mcp.registry.allow``.
+
+    There is nothing to compare such a server with, so ``--frozen`` refuses it,
+    as ``apm audit --ci`` does. Policy is read only when a row is missing.
+    """
+    from apm_cli.policy.mcp_registry_allow import unrecorded_servers
+
+    names = [
+        name
+        for name in unrecorded_servers(current.dependencies, lockfile.mcp_registries)
+        if name in lockfile.mcp_servers
+    ]
+    policy = admission.org_policy() if names else None
+    if policy is None or policy.enforcement != "block" or policy.mcp.registry.allow is None:
+        return []
+    return [
+        f"  - MCP server {name!r} has no registry recorded in apm.lock.yaml, "
+        "and org policy sets mcp.registry.allow"
+        for name in names
+    ]
 
 
 def _claims(current: Any, lockfile: Any, package: Any) -> Any:

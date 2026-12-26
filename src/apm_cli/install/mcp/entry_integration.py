@@ -150,6 +150,7 @@ def integrate_mcp_entry(
     # are projected through the shared decision below.
     conflict = None
     installed = 0
+    resolved_servers: set[tuple[str, str]] = set()
     try:
         installed = MCPIntegrator.install(
             [dep],
@@ -166,6 +167,7 @@ def integrate_mcp_entry(
             managed_target_servers=requested_target_servers,
             prevalidated_registry_servers=entry.prevalidated_registry_servers,
             native_hashes=native_hashes,
+            resolved_servers=resolved_servers,
         )
     except MCPNativeConflictError as exc:
         if not exc.wrote_connections:
@@ -173,6 +175,9 @@ def integrate_mcp_entry(
         conflict = exc
     new_names = MCPIntegrator.get_server_names([dep])
     new_configs = MCPIntegrator.get_server_configs([dep])
+    from apm_cli.policy.mcp_registry_allow import installed_registries
+
+    new_registries = installed_registries([dep], resolved_servers)
     merged_names = old_servers | new_names
     merged_configs = dict(old_configs)
     merged_configs.update(new_configs)
@@ -224,6 +229,7 @@ def integrate_mcp_entry(
             mcp_configs=merged_configs,
             mcp_target_servers=merged_target_servers,
             mcp_config_provenance=merged_provenance,
+            mcp_registries=new_registries,
             native_hashes=native_hashes,
             logger=logger,
             fail_on_write_error=True,
@@ -255,6 +261,7 @@ def integrate_mcp_entry(
         mcp_configs=merged_configs,
         mcp_target_servers=merged_target_servers,
         mcp_config_provenance=merged_provenance,
+        mcp_registries=new_registries,
         native_hashes=native_hashes,
         logger=logger,
         fail_on_write_error=True,

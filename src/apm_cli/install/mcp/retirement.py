@@ -12,7 +12,7 @@ earlier claim the run did not actually remove, then the refusal propagates.
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +172,29 @@ def _kept_refusal(error: Exception, *, user_scope: bool) -> Exception:
     return RequiredIntegrationError(message.replace(RECONCILE_MANUALLY, fix.sentence()))
 
 
+def keep_retained_claims(
+    retained: Collection[str],
+    managed: dict[str, builtins.set],
+    old_managed: Mapping[str, Collection[str]],
+    receipts: tuple[dict[str, dict[str, str]], Mapping[str, Mapping[str, str]]],
+) -> None:
+    """Keep the claims and receipts of *retained* servers on every selected target (#3955).
+
+    *receipts* is ``(this run's, recorded)``; *managed* and this run's receipts
+    are updated in place.
+    """
+    hashes, old_hashes = receipts
+    for target, owned in old_managed.items():
+        kept = builtins.set(owned) & builtins.set(retained)
+        if not kept or target not in managed:
+            continue
+        managed[target] |= kept
+        for name in kept:
+            receipt = old_hashes.get(target, {}).get(name)
+            if receipt is not None:
+                hashes.setdefault(target, {}).setdefault(name, receipt)
+
+
 def record_refused_retirement(
     lock_path: Path,
     logger: Any,
@@ -185,6 +208,7 @@ def record_refused_retirement(
     provenance: tuple[dict, dict],
     native_hashes: tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]],
     stamp_version: bool = False,
+    registries: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, builtins.set]:
     """Persist the claims a run wrote before a refused retirement stopped it (#4792).
 
@@ -265,6 +289,7 @@ def record_refused_retirement(
             **{n: p for n, p in old_provenance.items() if n in kept_old},
             **new_provenance,
         },
+        mcp_registries=registries,
         native_hashes=new_hashes,
         logger=logger,
         fail_on_write_error=True,

@@ -101,6 +101,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "pins the unusable row",
     "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
     "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
+    "mcp-registry-unrecorded": "executed by test_mcp_registry_allow_policy_lifecycle::"
+    "test_audit_fails_a_server_whose_registry_the_lock_does_not_record (runs the remedy) "
+    "and journey J06 step 7",
     "mcp-row-unclaimed": "executed by test_native_mcp_collision_lifecycle::"
     "test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers",
     "mcp-user-scope-install": "executed as printed by test_mcp_registry_argument_reference_"

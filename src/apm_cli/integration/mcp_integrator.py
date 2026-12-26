@@ -38,6 +38,7 @@ from apm_cli.deps.lockfile import (
     get_lockfile_path,
     installed_apm_version,
 )
+from apm_cli.deps.lockfile_support import prune_mcp_registries, record_mcp_registries
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration.mcp_config_view import (
     _collect_transitive_compat,
@@ -1491,6 +1492,7 @@ class MCPIntegrator:
         mcp_configs: builtins.dict | None = None,
         mcp_target_servers: builtins.dict | None = None,
         mcp_config_provenance: builtins.dict | None = None,
+        mcp_registries: builtins.dict[tuple[str, str], str] | None = None,
         native_hashes: builtins.dict[str, builtins.dict[str, str]] | None = None,
         logger: CommandLogger | None = None,
         fail_on_write_error: bool = False,
@@ -1513,6 +1515,10 @@ class MCPIntegrator:
                          transitively-contributed servers). Passed in lockstep
                          with ``mcp_configs`` so the two never diverge (#2081).
                          ``None`` leaves the existing value untouched.
+            mcp_registries: Keyword-only. ``installed_registries`` of this
+                         run, merged by ``record_mcp_registries``. Entries for
+                         servers no longer recorded, or now self-defined, are
+                         pruned on every write.
             logger: Optional command logger for actionable creation failures.
             stamp_version: Record the running APM version, once this install
                          translated the lock's pre-0.37 MCP claims (see
@@ -1570,6 +1576,9 @@ class MCPIntegrator:
                 )
             if mcp_config_provenance is not None:
                 lockfile.mcp_config_provenance = mcp_config_provenance
+            if mcp_registries is not None:
+                record_mcp_registries(lockfile, mcp_registries)
+            prune_mcp_registries(lockfile)
             # Invariant: provenance only carries entries that still have a live
             # config. Prune dangling keys unconditionally so a caller that
             # rewrites mcp_configs without an explicit provenance argument (e.g.
@@ -2022,6 +2031,7 @@ class MCPIntegrator:
         fail_on_write_error: bool = False,
         native_hashes: builtins.dict[str, builtins.dict[str, str]] | None = None,
         resolved_targets: ResolvedMcpTargets | None = None,
+        resolved_servers: builtins.set | None = None,
     ) -> int:
         """Install MCP dependencies.
 
@@ -2045,6 +2055,8 @@ class MCPIntegrator:
             managed_target_servers: Mutable per-target ownership state. Existing
                 entries are reconciled to active targets and successful writes
                 are recorded in place.
+            resolved_servers: Receives ``(runtime, server name)`` for each registry
+                server this run resolved and wrote, or found already matching.
 
         Returns:
             Number of MCP servers newly configured or updated.
@@ -2075,4 +2087,5 @@ class MCPIntegrator:
                 fail_on_write_error=fail_on_write_error,
                 native_hashes=native_hashes,
                 resolved_targets=resolved_targets,
+                resolved_servers=resolved_servers,
             )

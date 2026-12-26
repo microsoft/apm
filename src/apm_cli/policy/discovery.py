@@ -1791,6 +1791,9 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
             "transport": {
                 "allow": _opt_list(policy.mcp.transport.allow),
             },
+            "registry": {
+                "allow": _opt_list(policy.mcp.registry.allow),
+            },
             "self_defined": policy.mcp.self_defined,
             "trust_transitive": policy.mcp.trust_transitive,
             "require_pinned_version": policy.mcp.require_pinned_version,

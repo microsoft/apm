@@ -469,6 +469,12 @@ FROZEN_EXEC_DECISIONS_STALE = _entry(
     f"record the executables decisions the gate makes now ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
+# mcp.registry.allow judges the registry apm.lock.yaml records per server (#7668).
+MCP_REGISTRY_UNRECORDED = _entry(
+    "mcp-registry-unrecorded",
+    "apm install",
+    "record the registry each MCP server comes from",
+)
 # -- end W4 frozen-policy --
 # -- W4 drift-trust --
 # Advice printed by install/ drift replay, audit replay, cache pins, executable

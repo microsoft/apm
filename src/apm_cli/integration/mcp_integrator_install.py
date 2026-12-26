@@ -237,6 +237,7 @@ def _install_registry_group(  # noqa: PLR0913
     fail_on_write_error: bool = False,
     native_hashes: dict[str, dict[str, str]] | None = None,
     written_connections: set[tuple[str, str]] | None = None,
+    resolved_servers: set[tuple[str, str]] | None = None,
 ) -> int:
     """Process one group of registry deps through a single ``MCPServerOperations`` instance.
 
@@ -261,6 +262,7 @@ def _install_registry_group(  # noqa: PLR0913
     native_conflicts: list[str] = []
     if written_connections is None:
         written_connections = set()
+    resolved_servers = set() if resolved_servers is None else resolved_servers
     protected_clients = native_comparison_clients(
         target_runtimes, project_root=project_root, user_scope=user_scope
     )
@@ -449,6 +451,7 @@ def _install_registry_group(  # noqa: PLR0913
                                 user_scope=user_scope,
                             )
                             logger.verbose_detail(f"{dep} already matches {rt}; no write")
+                            resolved_servers.add((rt, dep))
                             continue
                         replace_existing = state is NativeMcpConnectionState.UPDATE_MANAGED
                     if verbose:
@@ -469,6 +472,7 @@ def _install_registry_group(  # noqa: PLR0913
                     ):
                         successful_runtimes.append(rt)
                         if dep in installed_servers:
+                            resolved_servers.add((rt, dep))
                             _record_managed_server(
                                 managed_target_servers,
                                 rt,
@@ -1702,6 +1706,7 @@ def run_mcp_install(  # noqa: PLR0913
     fail_on_write_error: bool = False,
     native_hashes: dict[str, dict[str, str]] | None = None,
     resolved_targets: ResolvedMcpTargets | None = None,
+    resolved_servers: set[tuple[str, str]] | None = None,
 ) -> int:
     """Install MCP dependencies.
 
@@ -1726,6 +1731,8 @@ def run_mcp_install(  # noqa: PLR0913
         managed_target_servers: Mutable per-target APM ownership state.
         resolved_targets: Targets this run already resolved (``--frozen``
             checks them first); the install reuses them as they are.
+        resolved_servers: Receives ``(runtime, server name)`` for each registry
+            server this run resolved and wrote, or found already matching.
 
     Returns:
         Number of MCP servers newly configured or updated.
@@ -1985,6 +1992,7 @@ def run_mcp_install(  # noqa: PLR0913
                         fail_on_write_error=fail_on_write_error,
                         native_hashes=native_hashes,
                         written_connections=written_connections,
+                        resolved_servers=resolved_servers,
                     )
                 except MCPNativeConflictError as exc:
                     native_conflicts.append(str(exc))

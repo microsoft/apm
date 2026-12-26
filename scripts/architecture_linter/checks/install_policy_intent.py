@@ -56,6 +56,10 @@ from scripts.architecture_linter.checks.install_policy_mcp_pin_roots import (
     RULE_POLICY_MCP_PIN_ROOTS,
     check_policy_mcp_pin_roots,
 )
+from scripts.architecture_linter.checks.install_policy_mcp_registry_evidence import (
+    RULE_POLICY_MCP_REGISTRY_EVIDENCE,
+    check_policy_mcp_registry_evidence,
+)
 from scripts.architecture_linter.checks.install_policy_mcp_transport import (
     RULE_POLICY_MCP_TRANSPORT,
     check_policy_mcp_transport_projection,
@@ -162,6 +166,16 @@ EXTRA_RULES: tuple[Rule, ...] = (
             "::root_mcp_policy_inputs decides."
         ),
         check=check_policy_mcp_pin_roots,
+    ),
+    Rule(
+        id=RULE_POLICY_MCP_REGISTRY_EVIDENCE,
+        group=GROUP,
+        guard_ids=(RULE_POLICY_MCP_REGISTRY_EVIDENCE,),
+        description=(
+            "Every MCP registry record, --frozen comparison and mcp.registry.allow judgement"
+            " goes through policy/mcp_registry_allow.py."
+        ),
+        check=check_policy_mcp_registry_evidence,
     ),
     Rule(
         id=RULE_POLICY_MCP_TRANSPORT,

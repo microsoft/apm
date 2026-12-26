@@ -39,6 +39,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "mcp-allowlist": "apm.yml",
     "mcp-denylist": "apm.yml",
     "mcp-transport": "apm.yml",
+    "mcp-registry": "apm.lock.yaml",
     "mcp-self-defined": "apm.yml",
     "mcp-pinned-version": "apm.yml",
     "mcp-trust-transitive": "apm.yml",

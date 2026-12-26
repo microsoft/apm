@@ -27,6 +27,7 @@ from .schema import (
     ManifestPolicy,
     MarketplacePolicy,
     McpPolicy,
+    McpRegistryPolicy,
     McpTransportPolicy,
     PolicyCache,
     RegistrySourcePolicy,
@@ -79,7 +80,15 @@ _KNOWN_TOP_LEVEL_KEYS = {
 # Keys the `mcp` block understands. The published v0.1 schema leaves `mcp`
 # open, so a misspelled key is only caught by this warning (#5542).
 _KNOWN_MCP_KEYS = frozenset(
-    {"allow", "deny", "transport", "self_defined", "trust_transitive", "require_pinned_version"}
+    {
+        "allow",
+        "deny",
+        "transport",
+        "registry",
+        "self_defined",
+        "trust_transitive",
+        "require_pinned_version",
+    }
 )
 
 
@@ -383,6 +392,7 @@ _MAPPING_FIELDS: tuple[tuple[str, ...], ...] = (
     ("dependencies",),
     ("mcp",),
     ("mcp", "transport"),
+    ("mcp", "registry"),
     ("compilation",),
     ("compilation", "target"),
     ("compilation", "strategy"),
@@ -437,6 +447,8 @@ _STR_LIST_FIELDS: dict[tuple[str, ...], str] = {
     ("mcp", "allow"): "a YAML list of server patterns",
     ("mcp", "deny"): "a YAML list of server patterns",
     ("mcp", "transport", "allow"): "a YAML list of transport names",
+    # Fail closed: a malformed allow-list must not read as "no opinion".
+    ("mcp", "registry", "allow"): "a YAML list of registry URLs",
     ("compilation", "target", "allow"): "a YAML list of target names",
     ("manifest", "required_fields"): "a YAML list of field names",
     ("manifest", "content_types", "allow"): "a YAML list of content types",
@@ -471,6 +483,7 @@ _KNOWN_NESTED_KEYS: dict[tuple[str, ...], frozenset[str]] = {
     ),
     ("mcp",): _KNOWN_MCP_KEYS,
     ("mcp", "transport"): frozenset({"allow"}),
+    ("mcp", "registry"): frozenset({"allow"}),
     ("compilation",): frozenset({"target", "strategy", "source_attribution"}),
     ("compilation", "target"): frozenset({"allow", "enforce"}),
     ("compilation", "strategy"): frozenset({"enforce"}),
@@ -648,6 +661,7 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
     mcp = data.get("mcp")
     if isinstance(mcp, dict):
         _warn_unknown_mcp_transports(mcp.get("transport"), warnings)
+        _check_mcp_registry_urls(mcp.get("registry"), errors)
     audit = _field(data, ("security", "audit"))
     if isinstance(audit, dict):
         _validate_scanners(audit.get("scanners"), errors, warnings)
@@ -707,11 +721,15 @@ def _build_policy(data: dict) -> ApmPolicy:
 
     mcp_data = data.get("mcp") or {}
     transport_data = mcp_data.get("transport") or {}
+    registry_data = mcp_data.get("registry") or {}
     mcp = McpPolicy(
         allow=_parse_allow(mcp_data.get("allow")),
         deny=_parse_tuple(mcp_data.get("deny")),
         transport=McpTransportPolicy(
             allow=_parse_transport_allow(transport_data.get("allow")),
+        ),
+        registry=McpRegistryPolicy(
+            allow=_parse_registry_allow(registry_data.get("allow")),
         ),
         self_defined=mcp_data.get("self_defined", McpPolicy.self_defined),
         trust_transitive=mcp_data.get("trust_transitive", McpPolicy.trust_transitive),
@@ -978,6 +996,35 @@ def _parse_transport_allow(val: Any) -> tuple[str, ...] | None:
     if allow is None:
         return None
     return canonical_transport_names(str(item) for item in allow)
+
+
+def _parse_registry_allow(val: Any) -> tuple[str, ...] | None:
+    """Parse ``mcp.registry.allow`` into canonical registry base URLs, once.
+
+    Entries are compared by exact equality after the same normalization an
+    install applies to the registry it resolves, so inheritance, checks and
+    status all see one spelling per registry. Invalid entries were already
+    rejected by validation.
+    """
+    from .mcp_registry_allow import canonical_registry_url
+
+    allow = _parse_allow(val)
+    if allow is None:
+        return None
+    canonical = (canonical_registry_url(str(item)) for item in allow)
+    return tuple(dict.fromkeys(url for url in canonical if url is not None))
+
+
+def _check_mcp_registry_urls(registry: Any, errors: list[str]) -> None:
+    """Reject ``mcp.registry.allow`` entries that cannot name a registry base URL."""
+    from .mcp_registry_allow import registry_url_problem
+
+    if not isinstance(registry, dict) or not isinstance(registry.get("allow"), list):
+        return
+    for position, item in enumerate(registry["allow"], start=1):
+        problem = registry_url_problem(item)
+        if problem is not None:
+            errors.append(f"mcp.registry.allow: entry {position} {problem}")
 
 
 def _ignored_hint(path: str) -> str:
