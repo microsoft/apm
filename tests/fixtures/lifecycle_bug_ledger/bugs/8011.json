@@ -1,0 +1,22 @@
+{
+  "issue": 8011,
+  "pr": 8059,
+  "fixed_in": "Unreleased",
+  "summary": "With apm compile --watch running and apm.yml removed or moved away, editing a primitive still printed 'File changed:' and 'Recompiled to' and rewrote the compiled files, while a one-shot apm compile in the same folder refuses. The watcher now checks for the root apm.yml before any rebuild: while it is missing, no edit rebuilds and the existing 'Manifest missing, skipping rebuild' [!] line prints once per disappearance. apm.yml coming back rebuilds as before.",
+  "failure_modes": [
+    "observation",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_editing_a_primitive_while_apm_yml_is_missing_warns_once_and_never_rebuilds",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_a_primitive_edited_once_apm_yml_is_back_rebuilds",
+    "tests/integration/test_compile_watch_editor_saves_lifecycle.py::test_an_in_place_save_of_a_primitive_rebuilds_once_as_before",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_a_primitive_edited_while_apm_yml_is_missing_warns_once_until_it_is_back",
+    "tests/unit/commands/compile/test_watch_editor_save_events.py::test_an_unrelated_file_edited_while_apm_yml_is_missing_stays_silent"
+  ],
+  "why_missed": "The #7833 cells only sent events for apm.yml itself, so nothing edited a primitive while apm.yml was missing.",
+  "negative_control": "On main ca36e761 src, both cells of test_editing_a_primitive_while_apm_yml_is_missing_warns_once_and_never_rebuilds fail on the installed CLI: each edit prints 'File changed:' and 'Recompiled to'. All four cells of the unit test fail too: the edit reaches the rebuild."
+}
