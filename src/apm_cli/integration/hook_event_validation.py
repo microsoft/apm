@@ -16,10 +16,11 @@ from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration.hook_config_io import shown_config_path
 
 
-def _refuse_non_text_marker(sidecar: Any, path: Path) -> None:
+def _refuse_non_text_marker(sidecar: Any, path: Path, *, shown: str | None = None) -> None:
     """A sidecar record with a non-text ``_apm_source`` proves nothing: refuse it by name (1b)."""
     if (event := user_config.non_string_marker(sidecar)) is not None:
-        shown = user_config.display_path(path, path.parent.parent, user_scope=False)
+        if shown is None:
+            shown = user_config.display_path(path, path.parent.parent, user_scope=False)
         raise user_config.UnparseableUserConfigError(
             shown,
             "JSON",

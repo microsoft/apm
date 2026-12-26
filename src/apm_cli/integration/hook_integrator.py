@@ -97,7 +97,6 @@ from apm_cli.integration.hook_native_formats import (
 from apm_cli.integration.hook_ownership import (
     EarlierBundleMarkers,
     LocalBundleMarkers,
-    _refuse_non_text_marker,
     canonical_hook_order,
     clean_source_entries,
     cleanup_config_target,
@@ -1289,7 +1288,6 @@ class HookIntegrator(BaseIntegrator):
         sidecar_data: dict = {}
         if config.schema_strict and os.path.lexists(sidecar_path):  # a dead link too
             sidecar_data = read_merge_record(sidecar_path, project_root, user_scope=user_scope)
-            _refuse_non_text_marker(sidecar_data, sidecar_path)  # else a second copy (#7890)
 
             # Re-inject _apm_source from sidecar into matching in-memory entries
             if sidecar_data and container in json_config:

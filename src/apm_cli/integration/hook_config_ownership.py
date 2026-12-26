@@ -112,7 +112,11 @@ def read_merge_record(path: Path, project_root: Path, *, user_scope: bool) -> di
         raise UnparseableUserConfigError(
             shown, "JSON", "open", exc.strerror or str(exc), expected="a readable file"
         ) from None
-    return parse_hook_document(raw, path, shown)
+    data = parse_hook_document(raw, path, shown)
+    from apm_cli.integration.hook_event_validation import _refuse_non_text_marker
+
+    _refuse_non_text_marker(data, path, shown=shown)  # else a second copy (#7890)
+    return data
 
 
 def read_config_past_its_sidecar(
