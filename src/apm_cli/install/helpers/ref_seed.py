@@ -40,11 +40,21 @@ def seed_ref_resolver_from_lockfile(ctx: InstallContext) -> None:
     virtual package cannot inherit this seed; only fresh upstream answers
     are shared repository-wide.
     """
-    from apm_cli.deps.tiered_ref_resolver import ref_freshness_policy_for_install
     from apm_cli.install.locked_skill_set import register_locked_roots
-    from apm_cli.models.dependency.replacement import build_replacement_index
 
     register_locked_roots(ctx)  # recorded skill folders replay without a walk (#5990)
+    seed_locked_refs(ctx)
+
+
+def seed_locked_refs(ctx: InstallContext) -> None:
+    """Seed each lock row's ``ref -> commit`` under the row's current key.
+
+    Runs again after a partial install re-keys a re-spelled row (#7831), so
+    integration resolves the new spelling to the same commit.
+    """
+    from apm_cli.deps.tiered_ref_resolver import ref_freshness_policy_for_install
+    from apm_cli.models.dependency.replacement import build_replacement_index
+
     freshness_policy = ref_freshness_policy_for_install(ctx)
     if not freshness_policy.allows_lock_seed:
         return

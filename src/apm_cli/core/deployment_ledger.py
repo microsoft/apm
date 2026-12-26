@@ -204,7 +204,7 @@ def materialization_evidence_paths(project_root: Path, scope: InstallScope) -> t
 
 def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> DeploymentRecord:
     """*record* with its owners and active owner renamed: the one owner-rename step."""
-    owners = tuple(renames.get(owner, owner) for owner in record.owners)
+    owners = tuple(dict.fromkeys(renames.get(owner, owner) for owner in record.owners))
     active = renames.get(record.active_owner, record.active_owner)
     return replace(record, owners=owners, active_owner=active)
 

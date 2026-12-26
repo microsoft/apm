@@ -646,11 +646,7 @@ def _resolve_dependencies(
 
             # T5: Use locked commit for reproducibility, unless the manifest
             # ref has drifted from what the lockfile recorded (spec drift).
-            _locked_dep = (
-                existing_lockfile.get_dependency(dep_ref.get_unique_key())
-                if existing_lockfile
-                else None
-            )
+            _locked_dep = locked_dependency(existing_lockfile, dep_ref)
             _ref_changed = detect_ref_change(dep_ref, _locked_dep, update_refs=update_refs)
 
             # When ref drifts, signal downstream that a content-hash change
@@ -941,7 +937,9 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
     if not ctx.only_packages or ctx.existing_lockfile is None:
         return
     from apm_cli.install.package_selection import previous_selected_subtree_keys
+    from apm_cli.install.phases.lockfile_respell import settle_respelled_rows
 
+    settle_respelled_rows(ctx)  # first: the old spelling is no dropped package
     # An incomplete graph cannot prove that no retained package still needs a
     # candidate, so a failed resolution keeps every previous entry.
     dropped, rescued = previous_selected_subtree_keys(
@@ -986,7 +984,10 @@ def run(ctx: InstallContext) -> None:
     _prepare_existing_materialization_paths(ctx, staging_session, materialization_reader)
     _setup_downloader(ctx)
     seed_ref_resolver_from_lockfile(ctx)
-    _resolve_dependencies(ctx, staging_session, materialization_reader)
+    from apm_cli.install.phases.lockfile_respell import respelled_rows_readable
+
+    with respelled_rows_readable(ctx):
+        _resolve_dependencies(ctx, staging_session, materialization_reader)
     _record_update_plan_complete_dep_keys(ctx)
     _record_partial_subtree_reconciliation(ctx)
     if ctx.only_packages:
