@@ -45,6 +45,7 @@ pytestmark = [
     pytest.mark.promise("P-LAW-outcome.printed_remedy_converges", "P-INV-I8"),
 ]
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _APPROVED = re.compile(r"Run '(apm install[^']*)' to deploy the approved executables")
 _QUOTED = re.compile(r"'(apm [^']*)'")
 _HOOKY = (
@@ -204,6 +205,48 @@ def _parked(world: World, scope: str, *, ci: bool) -> str:
     assert installed.returncode == 0, _output(installed)
     assert (_root(world, scope) / "apm.lock.yaml").is_file(), _output(installed)
     return _output(installed)
+
+
+@pytest.mark.parametrize("columns", [40, 200])
+def test_mcp_hints_keep_their_commands_on_one_line(lifecycle_world: World, columns: int) -> None:
+    """#7781: every ``apm mcp`` command hint stays copyable at any width."""
+    world = lifecycle_world
+    # TTY_COMPATIBLE makes Rich treat the captured output as a terminal, so
+    # COLUMNS is the width a user in that terminal would get.
+    world.env.update(TTY_COMPATIBLE="1", COLUMNS=str(columns))
+
+    listed = driver.run(world, ["mcp", "list"])
+    searched = driver.run(world, ["mcp", "search", "github"])
+    missing = driver.run(world, ["mcp", "show", "missing-server"])
+
+    assert listed.returncode == 0, _output(listed)
+    assert searched.returncode == 0, _output(searched)
+    assert missing.returncode == 1, _output(missing)
+    for result in (listed, searched, missing):
+        assert result.stdout.isascii() and result.stderr.isascii(), _output(result)
+    assert (
+        " Use apm mcp show <name> for detailed information"
+        in _ANSI.sub("", listed.stdout).splitlines()
+    )
+    assert (
+        "   Use apm mcp search <query> to find specific servers"
+        in _ANSI.sub("", listed.stdout).splitlines()
+    )
+    assert (
+        " Use apm mcp show <name> for detailed information"
+        in _ANSI.sub("", searched.stdout).splitlines()
+    )
+    assert (
+        " Use apm mcp search <query> to find available servers"
+        in _ANSI.sub("", missing.stdout).splitlines()
+    )
+
+    shown = _run_verbatim(world, "apm mcp show p-registry", "project")
+    assert shown.returncode == 0, _output(shown)
+    assert "MCP Server Details" in _output(shown), _output(shown)
+    found = _run_verbatim(world, "apm mcp search github", "project")
+    assert found.returncode == 0, _output(found)
+    assert "MCP Registry Search" in _output(found), _output(found)
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])

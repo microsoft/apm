@@ -1,0 +1,17 @@
+{
+    "failure_modes": [
+        "outcome"
+    ],
+    "fixed_in": "Unreleased",
+    "issue": 7781,
+    "pr": 8012,
+    "negative_control": "On main 9f160127 the COLUMNS=40 cell fails because the list hint breaks after detailed and the search hint breaks before specific; the same cell asserts all four hint lines whole at COLUMNS=40 and COLUMNS=200, then runs the printed show and search commands with real values.",
+    "properties": [
+        "outcome.printed_remedy_converges"
+    ],
+    "regression_tests": [
+        "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_mcp_hints_keep_their_commands_on_one_line"
+    ],
+    "summary": "In a narrow terminal, the apm mcp hints that name a command were hard-wrapped by Rich, so the printed command could split across lines instead of staying copyable on one line.",
+    "why_missed": "The printed-command coverage reached the logger and _rich_echo paths, and the lifecycle world normally captures at 400 columns, so no cell rendered the direct console.print hints in commands/mcp.py for a narrow terminal."
+}

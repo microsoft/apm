@@ -365,7 +365,8 @@ def search(ctx, query, limit, verbose):
 
         # Helpful next steps
         console.print(
-            "\n[muted] Use [bold cyan]apm mcp show <name>[/bold cyan] for detailed information[/muted]"
+            "\n[muted] Use [bold cyan]apm mcp show <name>[/bold cyan] for detailed information[/muted]",
+            soft_wrap=True,
         )
         if total_shown == limit:
             console.print(
@@ -423,7 +424,8 @@ def show(ctx, server_name, verbose):
                 f"\n[red]x[/red] MCP server '[bold]{server_name}[/bold]' not found in registry"
             )
             console.print(
-                "\n[muted] Use [bold cyan]apm mcp search <query>[/bold cyan] to find available servers[/muted]"
+                "\n[muted] Use [bold cyan]apm mcp search <query>[/bold cyan] to find available servers[/muted]",
+                soft_wrap=True,
             )
             sys.exit(1)
 
@@ -646,10 +648,12 @@ def list(ctx, limit, verbose):  # noqa: F811
 
         # Helpful navigation
         console.print(
-            "\n[muted] Use [bold cyan]apm mcp show <name>[/bold cyan] for detailed information[/muted]"
+            "\n[muted] Use [bold cyan]apm mcp show <name>[/bold cyan] for detailed information[/muted]",
+            soft_wrap=True,
         )
         console.print(
-            "[muted]   Use [bold cyan]apm mcp search <query>[/bold cyan] to find specific servers[/muted]"
+            "[muted]   Use [bold cyan]apm mcp search <query>[/bold cyan] to find specific servers[/muted]",
+            soft_wrap=True,
         )
 
     except Exception as e:
