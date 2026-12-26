@@ -30,17 +30,19 @@ _NOT_PLAIN = re.compile(r"[$`*?\[\]{}~=;&|()<>'\"\\\n]")
 _DIRECTORY_CHANGES = frozenset({"cd", "pushd", "popd"})
 # Left after anchor substitution, these may spell a name the text never shows:
 # expansion, command substitution, globbing, a line continuation, brace lists or
-# ranges, and cmd.exe ``%NAME%`` or delayed ``!NAME!`` expansion (``+%Y`` is no name).
+# ranges, and cmd.exe ``%NAME%`` or delayed ``!NAME!`` expansion (``+%Y`` is no name)
+# or its loop variable (``for %i in (x)``).
 _HIDES_A_NAME = re.compile(
     r"[$`*?\[]|\\\n|\{[^{}]*(?:,|\.\.)[^{}]*\}|%[A-Za-z_]\w*%|![A-Za-z_]\w*!"
+    r"|%\S\s+(?i:in)\s*\("
 )
 # In a command with a backslash, what leaves a script's folder uncertain (#7681): a path
 # that starts with one (a network share, a device or the current drive), with ``//server/``
-# or with ``..``, a short name (``JOHNDO~1``), a drive as WSL or Cygwin mounts it
-# (``/mnt/c/``), and a loop variable (``%i\``).
+# or with ``..``, a short name (``JOHNDO~1``), and a drive as WSL or Cygwin mounts it
+# (``/mnt/c/``).
 _UNCERTAIN_FOLDER = re.compile(
     r"(?:^|[\s\"';&|(<>])(?:\\|/[\"']*/[^\s\\/\"':]+[\\/])|(?<![\\/])\.\.[\\/]|~\d"
-    r"|/(?:mnt|cygdrive)/[a-z]/|%~?\w+[\\/]",
+    r"|/(?:mnt|cygdrive)/[a-z]/",
     re.IGNORECASE,
 )
 # A path from a drive with neither: certain wherever the command runs it from.
@@ -61,8 +63,38 @@ _GLUED_TO_CMD = re.compile(
 _DECODES_ESCAPES = re.compile(
     r"(?<![\w.-])(?:printf(?:\.exe)?(?![\w\\/.-])|echo(?:\.exe)?\s+(?:-[neE]+\s+)*-[nE]*e)"
 )
-# An ASCII character by its number, or white space, as inline python, node or awk and
-# the ``echo`` of some shells decode it.
+# An interpreter handed code, not a file: ``py -3 -c``, ``node --eval``, ``python - <<EOF``,
+# ``echo ... | perl``. An option may stand before the code, with its value (``-W ignore -c``);
+# a script or a module may not. Code can build a name in ways no text shows (``'x' + '.sh'``).
+_PYTHON = r"(?i:py|python(?:w|\d[\d.]*t?)?)"
+_NODE = r"(?i:node|bun|perl|ruby)"
+_FLAGS = (
+    r"(?:\s+-(?!\w*m\b)\S+"
+    r"(?:\s+(?![A-Za-z]:|\S+\.(?:py|[cm]?[jt]s|pl|rb)\b)[^\s\"'\\-][^\s\\]*)?){0,19}?"
+)
+_OPTIONS = rf"(?i:\.exe)?[\"']?{_FLAGS}"
+_RUNS_CODE = re.compile(
+    r"(?<![\w.-])(?:"
+    rf"{_PYTHON}{_OPTIONS}(?:\s+-(?:\w*c)?(?![\w-])|\s*<<)"
+    rf"|{_NODE}{_OPTIONS}(?:\s+-(?:\w*[eEp]|-eval|-print)?(?![\w-])|\s*<<)"
+    r"|(?i:php(?:\.exe)?[\"']?\s+-r|deno(?:\.exe)?[\"']?\s+eval)\b"
+    r"|(?i:[gmn]?awk(?:\.exe)?)[\"']?(?:\s+-(?:[vF]\s+\S+|(?!f|-file|[vF]\s)\S+))*\s+(?![-&|;<>)]))"
+    # At the end of a pipe, by its name or its path, with no script after it.
+    r"|(?<!\|)(?:\s\|\s*|\|\s+)(?:&\s*)?"
+    rf"(?:([\"'])(?:[^\"']*[\\/])?(?:{_PYTHON}|{_NODE})(?i:\.exe)?\1"
+    rf"|(?:[^\s\"'|;&]*[\\/])?(?:{_PYTHON}|{_NODE})(?i:\.exe)?)"
+    rf"{_FLAGS}(?:\s*(?:$|[|;&)<>\n]|\d>)|[\"'])"
+)
+# PowerShell puts a string together with an operator or a method, or takes code in base64
+# (its own ``-e``, not one of the script it runs).
+_BUILDS_A_NAME = re.compile(
+    r"[^\s\"'][\"']\)*(?:\s*\+\s*\(*\\*[\"'][^\s\"']|\s*-(?:join|[ci]?replace)\b|\.\w+\()"
+    r"|\{0[^{}]*\}|(?<![\w.-])(?:powershell|pwsh)(?:\.exe)?[\"']?"
+    r"(?:\s+-(?![cf])\w+(?:\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'-]\S*))?){0,9}?\s+-e(?:c|n\w*)?\s",
+    re.IGNORECASE,
+)
+# An ASCII character by its number, or white space, as sed, jq, the ``echo`` of some shells
+# and other programs decode it.
 _DECODED = re.compile(
     r"\\+(?:[xuU]\{?(?:00)*([0-9A-Fa-f]{2})\}?|0?([0-3][0-7]{2}|[0-7]{2})|[tnrfv])"
 )
@@ -161,7 +193,7 @@ def runs_script(
     the bases are the handler's declared working directory, so ``./name``
     resolves from it (#5332); otherwise a bare name may be any directory's.
     A backslash is read as a path separator, as a shell escape and as a program
-    decodes it (#7681).
+    decodes it, and inline code runs every script (#7681).
     """
     names, paths, files = refs
     pattern = _name_pattern(names)
@@ -177,8 +209,13 @@ def runs_script(
     escapes = "\\" in text
     # An expansion left after the anchors may spell a name anywhere: fail closed,
     # even beside a literal path to another file of that name.
-    if _HIDES_A_NAME.search(text) or (
-        escapes and any(_DECODES_ESCAPES.search(form) for form in (text, _QUOTING.sub("", text)))
+    if (
+        _HIDES_A_NAME.search(text)
+        or _BUILDS_A_NAME.search(text)
+        or any(
+            _RUNS_CODE.search(form) or (escapes and _DECODES_ESCAPES.search(form))
+            for form in (text, _QUOTING.sub("", text))
+        )
     ):
         return True
     if not escapes and not _mentions(command, pattern):
@@ -338,7 +375,7 @@ def _names_the_same_file(text: str, files: Collection[Path], bases: Collection[P
     paths = {path for path in paths if Path(path) != Path() and not _asks_a_server(path)}
     # cmd.exe runs ``x.cmd`` as ``x``.
     paths |= {path + file.suffix for path in paths for file in files}
-    return bool(identities) and _names_identity(paths, identities, bases, plain=False)
+    return bool(identities) and _names_identity(paths, identities, bases, certain=False)
 
 
 def _every_word(command: str) -> Iterator[str]:
@@ -359,6 +396,40 @@ def _asks_a_server(path: str) -> bool:
         return False
     drive = os.path.splitdrive(path)[0]
     return path.startswith("//") or (drive != "" and not filesystem_is_local(f"{drive}/"))
+
+
+def _leads_to_a_server(path: Path) -> bool:
+    """Whether a link on *path* may lead to a server on Windows (#7681).
+
+    Each link is read, never followed: following one to a share signs in there.
+    """
+    import os
+
+    from ..utils.path_security import is_link_stat
+
+    if os.name != "nt":
+        return False
+    for _ in range(63):  # Windows follows no more links than this on one path
+        path = Path(os.path.abspath(path))
+        for end in range(2, len(path.parts) + 1):
+            link = Path(*path.parts[:end])
+            try:
+                if not is_link_stat(os.lstat(link)):
+                    continue
+                target = os.readlink(link)
+            except (OSError, ValueError) as error:
+                # What may not be read may lead anywhere; else nothing is there to follow.
+                return isinstance(error, PermissionError)
+            if not re.fullmatch(r"\\\\\?\\Volume\{[^\\]*\}\\?", target):
+                break  # not a disk mounted in a folder
+        else:
+            return False
+        # ``\\?\C:\x`` is on a drive; what else starts that way counts as a server's.
+        target = re.sub(r"^\\\\\?\\(?=\w:)", "", target)
+        path = link.parent.joinpath(target, *path.parts[end:])
+        if _asks_a_server(path.as_posix()):
+            return True
+    return True
 
 
 def resolves_to_script(command: str, scripts: Collection[Path], bases: Collection[Path]) -> bool:
@@ -399,14 +470,23 @@ def _anchored(command: str, project_root: Path) -> str:
     return _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, command)
 
 
-def _names_identity(words, identities: set, bases: Collection[Path], *, plain: bool = True) -> bool:
+def _names_identity(
+    words, identities: set, bases: Collection[Path], *, certain: bool = True
+) -> bool:
+    """Whether one of *words* names a file of *identities*.
+
+    When it must be *certain*, only a plain path counts. Otherwise so does a path that
+    may lead there and cannot be looked up.
+    """
     for word in words:
         if word.startswith("~/"):
             word = Path.home().as_posix() + word[1:]
-        if word in _SEPARATORS or (plain and _NOT_PLAIN.search(word.replace(" ", ""))):
+        if word in _SEPARATORS or (certain and _NOT_PLAIN.search(word.replace(" ", ""))):
             continue
         anchored = word.startswith("/") or _DRIVE.match(word)
         candidates = [Path(word)] if anchored else [Path(base) / word for base in bases]
+        if not certain and any(map(_leads_to_a_server, candidates)):
+            return True
         if any(_identity(candidate) in identities for candidate in candidates):
             return True
     return False
@@ -617,9 +697,9 @@ def _linked_below(base: Path, relative: str) -> bool:
     from ..utils.path_security import has_symlink_component
 
     candidate = Path(base) / relative
-    if not (candidate.is_symlink() or candidate.exists()):
-        return False
-    return has_symlink_component(Path(base), candidate)
+    return has_symlink_component(Path(base), candidate) and (
+        _leads_to_a_server(candidate) or candidate.is_symlink() or candidate.exists()
+    )
 
 
 def hook_commands(document: Any) -> list[str]:

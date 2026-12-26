@@ -12,6 +12,7 @@ install/local_bundle_hook_trust.py.
 
 The user-scope cells (#7681) install into a home folder whose path has a space and
 read a backslash every way: as a path separator, a shell escape and a ``printf`` escape.
+Inline code (``python -c``) may run any script, so it keeps them all.
 """
 
 from __future__ import annotations
@@ -190,6 +191,7 @@ def test_uninstall_bundle_is_not_blocked_by_a_shell_option_hook_running_another_
     assert user_hook.read_bytes() == user_bytes
 
 
+@pytest.mark.windows_compat
 def test_uninstall_bundle_is_not_blocked_by_a_user_hook_with_a_backslash_path(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -227,20 +229,23 @@ def _beside_a_user_hook(
 
 
 @pytest.mark.windows_compat
+@pytest.mark.parametrize(
+    "command",
+    ["C:\\tools\\lint.exe", "python C:\\tools\\lint.py -c C:\\tools\\lint.toml"],
+    ids=["tool", "interpreter-without-inline-code"],
+)
 def test_uninstall_g_is_not_blocked_by_a_user_hook_with_a_backslash_path(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, command: str
 ) -> None:
     """#7681: ``C:\\tools\\lint.exe`` runs no script of the bundle."""
-    world, home, script = _beside_a_user_hook(
-        tmp_path, apm_binary_path, lambda _script: "C:\\tools\\lint.exe"
-    )
+    world, home, script = _beside_a_user_hook(tmp_path, apm_binary_path, lambda _script: command)
 
     text = output(world.apm("uninstall", "-g", _NAME))
 
     assert not script.exists(), text
     assert _bundle_traces(home, home / ".claude") == [], text
     kept = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
-    assert kept == {"Stop": [{"hooks": [{"type": "command", "command": "C:\\tools\\lint.exe"}]}]}
+    assert kept == {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}
 
 
 def _git_bash(path: str) -> str:
@@ -256,13 +261,22 @@ def _git_bash(path: str) -> str:
         lambda script: "bash " + script.replace(" ", "\\ "),
         lambda script: f'bash "{_git_bash(script)}"',
         lambda _script: "printf 'start\\x2esh' | xargs sh",
+        lambda _script: "python -c \"import os; os.system('sh ' + 'st\\x61' 'rt.sh')\"",
+        lambda _script: "python -c \"import os; os.system('sh ' + 'sta' + 'rt.sh')\"",
     ],
-    ids=["quoted-backslashes", "escaped-space", "git-bash-drive", "printf-escape"],
+    ids=[
+        "quoted-backslashes",
+        "escaped-space",
+        "git-bash-drive",
+        "printf-escape",
+        "inline-code-escape",
+        "inline-code-concatenation",
+    ],
 )
 def test_uninstall_g_keeps_a_script_a_user_hook_runs(
     tmp_path: Path, apm_binary_path: Path, spell: Callable[[str], str]
 ) -> None:
-    """#7681: a hook that runs the script under any reading of a backslash keeps it."""
+    """#7681: a hook that may run the script, by any reading of a backslash or in code, keeps it."""
     world, home, script = _beside_a_user_hook(tmp_path, apm_binary_path, spell)
     before = _snapshot(home, home / ".claude")
 
