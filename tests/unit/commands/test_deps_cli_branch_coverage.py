@@ -531,18 +531,17 @@ class TestDepsTreeCommand:
 
 
 class TestDepsCleanCommand:
-    def test_clean_no_modules_dir(self, tmp_path: Path) -> None:
+    def test_clean_no_modules_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """No apm_modules/ -> early return with progress message."""
         from click.testing import CliRunner
 
         from apm_cli.commands.deps.cli import clean
 
-        with patch("apm_cli.commands.deps.cli.Path", return_value=tmp_path):
-            runner = CliRunner()
-            # Run in tmp_path which has no apm_modules
-            result = runner.invoke(clean, ["--yes"], catch_exceptions=False)
-        # Can't easily set cwd; just verify no crash
-        assert result.exit_code in (0, 1)
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+        result = runner.invoke(clean, ["--yes"], catch_exceptions=False)
+        assert result.exit_code == 0
+        assert "No apm_modules/ directory found - already clean" in result.output
 
     def test_clean_dry_run_shows_packages(self, tmp_path: Path) -> None:
         """--dry-run lists packages without removing them."""
