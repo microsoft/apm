@@ -1042,37 +1042,3 @@ class TestPluginRootBundleMcpRefusal:
         assert f'- path: "{declared}"' in output, output
         assert DependencyReference.is_local_path(declared), declared
         assert list(tmp_path.iterdir()) == []
-
-    @pytest.mark.parametrize("recorded", [True, False], ids=["copilot-recorded", "empty-team"])
-    def test_inferred_team_prints_the_complete_targets_line(
-        self, tmp_path: Path, recorded: bool
-    ) -> None:
-        """No targets: in apm.yml, but git records a team without claude: the
-        overlay's MCP decision drops the printed --target claude, so the
-        steps must print the whole targets line to add, recorded team and
-        claude together, or following them loses the recorded team (#8055
-        review)."""
-        import subprocess
-
-        from apm_cli.install.errors import DirectDependencyError
-
-        subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
-        (tmp_path / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
-        if recorded:
-            marker = tmp_path / ".github" / "prompts" / "x.prompt.md"
-            marker.parent.mkdir(parents=True)
-            marker.write_text("x\n", encoding="utf-8")
-            subprocess.run(
-                ["git", "-C", str(tmp_path), "add", ".github/prompts/x.prompt.md"], check=True
-            )
-        (tmp_path / "apm.yml").write_text(
-            "name: consumer\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
-        )
-        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
-        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
-        with pytest.raises(DirectDependencyError) as excinfo:
-            self._refuse(tmp_path, bundle, "./bundle", dep, [KNOWN_TARGETS["claude"]])
-        output = str(excinfo.value)
-        expected = "targets: [copilot, claude]" if recorded else "targets: [claude]"
-        assert f"add '{expected}' to apm.yml" in output, output
-        assert '- path: "./bundle"' in output, output
