@@ -18,6 +18,7 @@ See the [CNCF definition of an adopter](https://github.com/cncf/toc/blob/main/FA
 | Lloyds Banking Group | End-User Organization | Production | Uses APM as dev tool for AI Skills distribution. |
 | oh-my-agent | Project | Production | Publishes the oh-my-agent multi-agent harness as an APM package from a single plugin.json source of truth; users install its skills, agents, workflows, and rules via apm. |
 | PRODYNA SE | Consultancy, Contributor, End-User Organization | Production | Uses, contributes to, and consults on APM. |
+| Simafri | End-User Organization | Dev/Test | Web hosting provider. Uses APM to share the same writing and delivery instructions for coding agents across its repositories. |
 | Sopra Steria | End-User Organization | Production | Uses APM. |
 | Supermodular | Consultancy, Contributor, End-User Organization | Production | Uses APM internally and at customers to package and distribute agent skills and agents. Contributed `apm auth` for git host credentials. |
 | WTW | End-User Organization | Production | Uses APM. |
