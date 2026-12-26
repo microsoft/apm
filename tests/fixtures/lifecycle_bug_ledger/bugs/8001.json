@@ -1,5 +1,6 @@
 {
   "issue": 8001,
+  "pr": 8070,
   "fixed_in": "Unreleased",
   "summary": "When apm install refused because a hook config it must update (a merged settings file or the apm-hooks.json ownership record) was not a regular file, special_hook_config_refusal ended with a plain 'apm install'. A refused first 'apm install ./pkg --target claude' restores apm.yml without ./pkg, so that step did not install the package. Under apm install the refusal now prints #7554's same-command step (Remediation.same_command_sentence), keeping -g, and same_command_sentence names the bound --root DIR (#7721) instead of dropping it. Under another command (uninstall, update) the step is the plain command, as before.",
   "failure_modes": [
