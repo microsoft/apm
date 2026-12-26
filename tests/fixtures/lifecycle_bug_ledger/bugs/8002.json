@@ -1,5 +1,6 @@
 {
   "issue": 8002,
+  "pr": 8071,
   "fixed_in": "Unreleased",
   "summary": "apm install --dev moved a package declared in dependencies into devDependencies before validation, and kept the move when validation refused it while another package in the batch succeeded, printing 'Moved ... to devDependencies' beside the refusal; with every package refused apm.yml was kept but the Moved line still printed. settle_cross_section_declarations now undoes a refused request's move (install/cross_section_moves.py undo_refused_moves), returning the declaration to its place in dependencies, and reports moves only for accepted packages, at project and user scope.",
   "failure_modes": [
