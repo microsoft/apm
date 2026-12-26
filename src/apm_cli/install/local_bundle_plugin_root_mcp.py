@@ -15,16 +15,13 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from ..core.remediation import PACKED_BUNDLE_PLUGIN_ROOT_MCP
+from ..core.remediation import PACKED_BUNDLE_PLUGIN_ROOT_MCP, delimiter
 from ..deps.plugin_root_render import PLUGIN_ROOT_PLACEHOLDER, contains_plugin_root
 from ..utils.diagnostics import printable_ascii_text
 from .errors import DirectDependencyError
 from .local_bundle_paths import bundle_mcp_runtimes, mcp_writes_admitted
 
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".zip")
-# A plugin-root-relative path a printed chmod can name: no parent segments,
-# no shell metacharacters.
-_SERVER_PATH = re.compile(re.escape(PLUGIN_ROOT_PLACEHOLDER) + r"(/[A-Za-z0-9_./-]+)")
 
 
 def refuse_plugin_root_bundle_mcp(
@@ -118,36 +115,41 @@ def _extract_steps(bundle_arg: str, root_name: str, *, flat: bool, blocked: Any)
         extract = f"mkdir -p {shown_root} && tar -xzf {shown_arg} -C {shown_root}"
     else:
         extract = f"tar -xzf {shown_arg}"
-    steps = f"extract the bundle in this folder with '{extract}', then "
+    quote = delimiter(extract)
+    steps = f"extract the bundle in this folder with {quote}{extract}{quote}, then "
     if bundle_arg.lower().endswith(".zip"):
         # zipfile extraction discards the stored 0755; name the server files
         # so following the steps leaves a directly invoked server runnable.
-        paths = _server_paths(blocked)
+        paths = _command_paths(blocked)
         if paths:
             shown = " ".join(
                 shlex.quote(printable_ascii_text(f"{root_name}{path}")) for path in paths
             )
-            steps += f"make the server executable with 'chmod +x {shown}', then "
+            chmod = f"chmod +x {shown}"
+            quote = delimiter(chmod)
+            steps += f"make the server executable with {quote}{chmod}{quote}, then "
     return steps
 
 
-def _server_paths(blocked: Any) -> list[str]:
-    """Plugin-root-relative file paths the blocked servers name, in order."""
+def _command_paths(blocked: Any) -> list[str]:
+    """Plugin-root-relative command paths the blocked servers execute, in order.
+
+    Only a server's whole ``command`` value counts: args, env and every other
+    field are read, not executed, so naming them would make the printed step
+    fail on a missing data path and chmod files that need no executable bit
+    (an interpreter's script arg included). The whole value is taken, so a
+    file name holding a space is named entire rather than truncated at it;
+    parent segments never name a file inside the extracted bundle.
+    """
+    prefix = f"{PLUGIN_ROOT_PLACEHOLDER}/"
     paths: list[str] = []
-
-    def walk(value: Any) -> None:
-        if isinstance(value, str):
-            for match in _SERVER_PATH.finditer(value):
-                path = match.group(1).rstrip(".")
-                if ".." not in path.split("/") and path not in paths:
-                    paths.append(path)
-        elif isinstance(value, dict):
-            for item in value.values():
-                walk(item)
-        elif isinstance(value, (list, tuple)):
-            for item in value:
-                walk(item)
-
     for dep in blocked:
-        walk(dep.to_dict())
+        command = getattr(dep, "command", None)
+        if not isinstance(command, str) or not command.startswith(prefix):
+            continue
+        path = command[len(PLUGIN_ROOT_PLACEHOLDER) :]
+        if path in ("", "/") or path.endswith("/") or ".." in path.split("/"):
+            continue
+        if path not in paths:
+            paths.append(path)
     return paths

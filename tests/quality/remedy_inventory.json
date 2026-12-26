@@ -4067,6 +4067,16 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/install/local_bundle_plugin_root_mcp.py::refuse_plugin_root_bundle_mcp | apm install --target claude",
+      "command": "apm install --target claude",
+      "placeholders": [],
+      "catalog": [
+        "packed-bundle-plugin-root-mcp"
+      ],
+      "step": "J11:36",
+      "outcome": "apm install --target claude installs the declared plugin whole: .mcp.json configures repro from skills/hello/server and .claude/skills/hello/SKILL.md lands"
+    },
+    {
       "id": "src/apm_cli/install/local_content_verdict.py::frozen_local_reasons | apm install",
       "command": "apm install",
       "placeholders": [],

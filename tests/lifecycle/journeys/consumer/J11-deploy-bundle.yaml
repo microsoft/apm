@@ -269,6 +269,54 @@ steps:
     files: [apm.lock.yaml, .gitattributes, .claude/skills/review/SKILL.md, .claude/skills/p-skill/SKILL.md]
     key_lines: ["[*] Installed 2 file(s) from local bundle"]
     forbidden_lines: ["[x]"]
+  # Steps 32-36 (#6823): a packed Claude plugin whose MCP server runs from
+  # ${CLAUDE_PLUGIN_ROOT} is refused by the bundle route, which cannot bind
+  # that root; the printed steps extract it, restore the server's executable
+  # bit, declare the folder, and install the plugin whole.
+  - n: 32
+    run:
+      - "python -c \"from pathlib import Path as P; import os; r = P('../mcp-plugin'); d = r / 'skills/hello'; d.mkdir(parents=True); (r / 'apm.yml').write_text('name: mcp-plugin\\nversion: 1.0.0\\ndescription: p\\nauthor: a\\nlicense: MIT\\ntargets: [claude]\\ndependencies:\\n  apm: []\\n  mcp:\\n    - name: repro\\n      registry: false\\n      transport: stdio\\n      command: ${CLAUDE_PLUGIN_ROOT}/skills/hello/server\\n'); (d / 'SKILL.md').write_text('---\\nname: hello\\ndescription: hi\\n---\\n\\nHello from the plugin.\\n'); (d / 'server').write_text('#!/bin/sh\\nexit 0\\n'); os.chmod(d / 'server', 0o755)\""
+    exit: 0
+    chdir: ../mcp-plugin
+    note: a Claude plugin whose MCP server runs from the plugin root, next to the consumer
+  - n: 33
+    run: [apm pack --format claude-plugin --archive, cp build/mcp-plugin-1.0.0.zip ../project/mcp-plugin-1.0.0.zip]
+    exit: 0
+    chdir: ../project
+    files: [build/mcp-plugin-1.0.0.zip, .claude-plugin/plugin.json]
+  - n: 34
+    run: [apm install ./mcp-plugin-1.0.0.zip --target claude]
+    exit: 1
+    files: []
+    key_lines:
+      - "Cannot install MCP server 'repro' from this packed Claude bundle"
+      - "Extract the bundle in this folder with 'python3 -m zipfile -e ./mcp-plugin-1.0.0.zip .'"
+      - "make the server executable with 'chmod +x mcp-plugin-1.0.0/skills/hello/server'"
+      - "add '- path: \"./mcp-plugin-1.0.0\"' under dependencies.apm in apm.yml"
+      - "then run 'apm install --target claude' to install the plugin whole"
+    forbidden_lines: ["Installed 2 file(s) from local bundle"]
+  # Step 35 runs step 34's printed manual steps as printed.
+  - n: 35
+    run:
+      - python3 -m zipfile -e ./mcp-plugin-1.0.0.zip .
+      - chmod +x mcp-plugin-1.0.0/skills/hello/server
+      - "python -c \"from pathlib import Path as P; p = P('apm.yml'); p.write_text(p.read_text().replace('targets: [copilot]', 'targets: [copilot, claude]').replace('apm: []', 'apm: [{path: \"./mcp-plugin-1.0.0\"}]'))\""
+    exit: 0
+    note: step 34's printed extract, chmod and declare steps; claude joins the project targets, without which MCP servers go only to those targets
+  # Step 36 runs step 34's printed apm command as printed: the plugin installs
+  # whole, MCP server included, with the plugin root resolved.
+  - n: 36
+    hint:
+      from: 34
+      advice: apm install --target claude
+      outcome:
+        has:
+          .mcp.json: [repro, skills/hello/server]
+          .claude/skills/hello/SKILL.md: [Hello from the plugin.]
+    run: [apm install --target claude]
+    exit: 0
+    files: [apm.lock.yaml, .gitignore, .gitattributes, apm_modules/, .mcp.json, .claude/skills/hello/SKILL.md, .claude/skills/hello/server]
+    forbidden_lines: ["${CLAUDE_PLUGIN_ROOT}"]
 known_cells:
   - id: local-bundle-uninstall-unannounced
     law: O6

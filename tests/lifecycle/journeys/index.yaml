@@ -2416,6 +2416,65 @@ journeys:
     files: []
     oracles:
     - O5
+  - n: 32
+    cmd: create ../mcp-plugin, a Claude plugin with a plugin-root MCP server
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 33
+    cmd: apm pack --format claude-plugin --archive (in ../mcp-plugin, copy the zip to the consumer)
+    argv:
+    - - apm
+      - pack
+      - --format
+      - claude-plugin
+      - --archive
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 34
+    cmd: apm install <bundle> --target claude (refused, plugin-root MCP server, prints the declared-path steps)
+    argv:
+    - - apm
+      - install
+      - <bundle>
+      - --target
+      - claude
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 35
+    cmd: extract the bundle, chmod the server, declare the folder (step 34's printed manual steps)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 36
+    cmd: apm install --target claude (step 34's printed command, run as printed)
+    argv:
+    - - apm
+      - install
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J12
   persona: consumer
   title: Local edit, drift and recovery

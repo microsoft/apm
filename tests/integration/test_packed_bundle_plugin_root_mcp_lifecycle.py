@@ -58,14 +58,23 @@ def _pack(
     *,
     archive: bool,
     plugin_root_server: bool = True,
+    command: str = "${CLAUDE_PLUGIN_ROOT}/skills/hello/server",
+    args: tuple[str, ...] | None = None,
+    script_relpath: str = "skills/hello/server",
+    script_text: str = "#!/bin/sh\nexit 0\n",
 ) -> Path:
-    server = (
-        "    - name: repro\n      registry: false\n      transport: stdio\n"
-        "      command: ${CLAUDE_PLUGIN_ROOT}/skills/hello/server\n"
-        if plugin_root_server
-        else "    - name: repro\n      registry: false\n      transport: http\n"
-        "      url: https://example.test/mcp\n"
-    )
+    if plugin_root_server:
+        server = (
+            "    - name: repro\n      registry: false\n      transport: stdio\n"
+            f"      command: {json.dumps(command)}\n"
+        )
+        if args is not None:
+            server += f"      args: {json.dumps(list(args))}\n"
+    else:
+        server = (
+            "    - name: repro\n      registry: false\n      transport: http\n"
+            "      url: https://example.test/mcp\n"
+        )
     producer.joinpath("apm.yml").write_text(
         "name: my-plugin\nversion: 1.0.0\ndescription: p\nauthor: a\nlicense: MIT\n"
         "targets: [claude]\ndependencies:\n  apm: []\n  mcp:\n" + server,
@@ -74,8 +83,9 @@ def _pack(
     skill = producer / "skills" / "hello" / "SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text("---\nname: hello\ndescription: hi\n---\n# hi\n", encoding="utf-8")
-    script = producer / "skills" / "hello" / "server"
-    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script = producer / script_relpath
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(script_text, encoding="utf-8")
     script.chmod(0o755)
     args = ("pack", "--format", "claude-plugin", *(("--archive",) if archive else ()))
     result = runner.run(args, cwd=producer, env=env)
@@ -344,3 +354,131 @@ def test_flat_archive_steps_extract_into_the_declared_folder(
     assert (consumer / ".claude" / "skills" / "hello" / "SKILL.md").is_file()
     servers = json.loads((consumer / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     assert "${CLAUDE_PLUGIN_ROOT}" not in servers["repro"]["command"]
+
+
+def _printed_step(output: str, prefix: str) -> str | None:
+    """The printed '<prefix> ...' step, in whichever quote delimiter wraps it."""
+    match = re.search(r"""(['"])(""" + re.escape(prefix) + r""" .*?)\1(?=, then)""", output)
+    return match.group(2) if match else None
+
+
+def _run_printed(command: str, cwd: Path, env: dict[str, str]) -> None:
+    ran = subprocess.run(
+        shlex.split(command), cwd=cwd, env=env, text=True, capture_output=True, check=False
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "script_relpath", "script_text", "expected_chmod"),
+    [
+        pytest.param(
+            "${CLAUDE_PLUGIN_ROOT}/skills/hello/server",
+            None,
+            "skills/hello/server",
+            "#!/bin/sh\nexit 0\n",
+            "chmod +x my-plugin-1.0.0/skills/hello/server",
+            id="command-path",
+        ),
+        pytest.param(
+            "${CLAUDE_PLUGIN_ROOT}/skills/hello/server",
+            ("${CLAUDE_PLUGIN_ROOT}/data/missing.txt",),
+            "skills/hello/server",
+            "#!/bin/sh\nexit 0\n",
+            "chmod +x my-plugin-1.0.0/skills/hello/server",
+            id="missing-data-arg",
+        ),
+        pytest.param(
+            "node",
+            ("${CLAUDE_PLUGIN_ROOT}/skills/hello/server.js",),
+            "skills/hello/server.js",
+            "process.exit(0);\n",
+            None,
+            id="interpreter-script-arg",
+        ),
+        pytest.param(
+            "${CLAUDE_PLUGIN_ROOT}/skills/hello/server file",
+            # A space in the command path is a deliberate single path only
+            # alongside args; without them the command reads as two words.
+            ("--serve",),
+            "skills/hello/server file",
+            "#!/bin/sh\nexit 0\n",
+            "chmod +x 'my-plugin-1.0.0/skills/hello/server file'",
+            id="space-in-command-name",
+        ),
+    ],
+)
+def test_printed_chmod_names_only_the_command_path(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    command: str,
+    args: tuple[str, ...] | None,
+    script_relpath: str,
+    script_text: str,
+    expected_chmod: str | None,
+) -> None:
+    """The printed chmod restores the executed command file only (#8055 review).
+
+    An arg is read, not executed, so neither a missing data arg nor an
+    interpreter's script arg is named; a command file name holding a space is
+    named whole, quoted so the step runs exactly as printed.
+    """
+    runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
+    bundle = _pack(
+        runner,
+        producer,
+        env,
+        archive=True,
+        command=command,
+        args=args,
+        script_relpath=script_relpath,
+        script_text=script_text,
+    )
+    shutil.copy2(bundle, consumer / bundle.name)
+    manifest = consumer / "apm.yml"
+    manifest.write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+
+    refused = runner.run(
+        ("install", "--target", "claude", f"./{bundle.name}"), cwd=consumer, env=env
+    )
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert "Nothing was installed" in output, output
+
+    extract = _printed_step(output, "python3 -m zipfile -e")
+    assert extract, output
+    _run_printed(extract, consumer, env)
+    chmod = _printed_step(output, "chmod +x")
+    assert chmod == expected_chmod, output
+    if chmod is not None:
+        _run_printed(chmod, consumer, env)
+
+    declared = re.search(r"- path: (\".*?\")'", output)
+    assert declared, output
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    document["dependencies"]["apm"] = [{"path": json.loads(declared.group(1))}]
+    manifest.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    remedy = re.search(r"'(apm install [^']+)' to install the plugin whole", output)
+    assert remedy, output
+    installed = runner.run(tuple(shlex.split(remedy.group(1))[1:]), cwd=consumer, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    entry = json.loads((consumer / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["repro"]
+    assert "${CLAUDE_PLUGIN_ROOT}" not in json.dumps(entry), entry
+    if command == "node":
+        assert entry["command"] == "node", entry
+        (script_arg,) = entry["args"]
+        script_path = Path(script_arg.replace("${CLAUDE_PROJECT_DIR:-.}", str(consumer)))
+        assert script_path.is_file(), entry
+        return
+    server_path = Path(entry["command"].replace("${CLAUDE_PROJECT_DIR:-.}", str(consumer)))
+    assert server_path.is_file(), entry
+    if os.name == "posix":
+        assert os.access(server_path, os.X_OK), entry
+        started = subprocess.run(
+            [str(server_path)], cwd=consumer, env=env, text=True, capture_output=True, check=False
+        )
+        assert started.returncode == 0, started.stdout + started.stderr

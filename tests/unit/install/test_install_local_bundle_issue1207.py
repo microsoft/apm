@@ -913,6 +913,59 @@ class TestPluginRootBundleMcpRefusal:
             assert f"'chmod +x {folder}/skills/hello/server'" in output, output
         assert list(tmp_path.iterdir()) == []
 
+    @pytest.mark.parametrize(
+        ("spec", "chmod"),
+        [
+            (
+                {"command": "${CLAUDE_PLUGIN_ROOT}/skills/hello/server"},
+                "'chmod +x flat-plugin/skills/hello/server'",
+            ),
+            (
+                {
+                    "command": "${CLAUDE_PLUGIN_ROOT}/skills/hello/server",
+                    "args": ["${CLAUDE_PLUGIN_ROOT}/data/missing.txt"],
+                    "env": {"DATA": "${CLAUDE_PLUGIN_ROOT}/data/missing.txt"},
+                },
+                "'chmod +x flat-plugin/skills/hello/server'",
+            ),
+            (
+                {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/skills/hello/server.js"]},
+                None,
+            ),
+            (
+                {
+                    "command": "${CLAUDE_PLUGIN_ROOT}/skills/hello/server file",
+                    "args": ["--serve"],
+                },
+                "\"chmod +x 'flat-plugin/skills/hello/server file'\"",
+            ),
+            ({"command": "${CLAUDE_PLUGIN_ROOT}/"}, None),
+        ],
+    )
+    def test_printed_chmod_names_only_the_command_path(
+        self, tmp_path: Path, spec: dict, chmod: str | None
+    ) -> None:
+        """Only the executed command file gets a chmod line (#8055 review):
+        args/env are read, not executed, and the whole command value is
+        named, quoted, never truncated at a space."""
+        from apm_cli.install.errors import DirectDependencyError
+
+        extracted = tmp_path / "apm-local-bundle-random"
+        bundle = types.SimpleNamespace(
+            is_archive=True, source_dir=extracted, temp_dir=extracted, package_id="srv"
+        )
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(
+                tmp_path, bundle, "./flat-plugin.zip", self._dep(**spec), [KNOWN_TARGETS["claude"]]
+            )
+        output = str(excinfo.value)
+        if chmod is None:
+            assert "chmod" not in output, output
+        else:
+            assert chmod in output, output
+            assert "missing.txt" not in output, output
+        assert list(tmp_path.iterdir()) == []
+
     def test_accented_folder_name_round_trips_through_the_declaration(self, tmp_path: Path) -> None:
         """The - path: value is json.dumps of the original, so YAML restores it."""
         import re
