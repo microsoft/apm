@@ -2,7 +2,7 @@
   "issue": 7072,
   "pr": 7171,
   "fixed_in": "Unreleased",
-  "summary": "When apm.yml omits targets:, apm install --target <h> re-applied saved personal harnesses from .git/apm/harness-overlay.json without explaining why extra harnesses were deployed or how to remove them (#7072). saved_personal_notice() now prints a single info line naming the re-applied saved harnesses and the apm targets remove <harness> --local remedy, while keeping deployed harnesses identical to before and staying silent when no saved personal harnesses are re-applied.",
+  "summary": "When apm.yml omits targets:, apm install --target <h> re-applied saved personal harnesses from .git/apm/harness-overlay.json without explaining why extra harnesses were deployed or how to remove them (#7072). saved_personal_notice() now prints a single info line naming the re-applied saved harnesses and one runnable apm targets remove <name> --local command per harness, while keeping deployed harnesses identical to before and staying silent when no saved personal harnesses are re-applied.",
   "failure_modes": [
     "outcome"
   ],
