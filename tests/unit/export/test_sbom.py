@@ -189,9 +189,12 @@ def test_cyclonedx_distinct_forges_emit_unique_bom_refs():
     assert len(doc["components"]) == 6
     assert len(set(purls)) == 6
     assert len(set(refs)) == 6
-    assert f"pkg:gitlab/group/tool@{commit}?repository_url=https://gitlab.corp.example" in purls
+    assert f"pkg:gitlab/group/tool@{commit}?repository_url=https:%2F%2Fgitlab.corp.example" in purls
     assert f"pkg:gitlab/group/tool@{commit}" in purls
-    assert f"pkg:generic/tool@{commit}?vcs_url=git+https://forge1.example/team-a/tool" in purls
+    assert (
+        f"pkg:generic/tool@{commit}?vcs_url=git%2Bhttps:%2F%2Fforge1.example%2Fteam-a%2Ftool"
+        in purls
+    )
 
 
 def test_cyclonedx_disambiguates_bom_ref_without_leaking_local_paths():

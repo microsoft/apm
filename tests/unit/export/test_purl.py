@@ -72,8 +72,8 @@ def test_git_dep_unknown_forge_falls_back_to_generic():
         repo_url="git.example.com/acme/thing",
         resolved_commit="ccc333",
     )
-    assert (
-        build_purl(dep) == "pkg:generic/thing@ccc333?vcs_url=git+https://git.example.com/acme/thing"
+    assert build_purl(dep) == (
+        "pkg:generic/thing@ccc333?vcs_url=git%2Bhttps:%2F%2Fgit.example.com%2Facme%2Fthing"
     )
 
 
@@ -86,7 +86,7 @@ def test_self_hosted_known_forge_uses_repository_url_qualifier():
                 host_type="gitlab",
                 resolved_commit="aaa111",
             ),
-            "pkg:gitlab/group/tool@aaa111?repository_url=https://gitlab.corp.example",
+            "pkg:gitlab/group/tool@aaa111?repository_url=https:%2F%2Fgitlab.corp.example",
         ),
         (
             LockedDependency(
@@ -94,7 +94,7 @@ def test_self_hosted_known_forge_uses_repository_url_qualifier():
                 host_type="gitlab",
                 resolved_commit="aaa111",
             ),
-            "pkg:gitlab/group/tool@aaa111?repository_url=https://gitlab.corp.example",
+            "pkg:gitlab/group/tool@aaa111?repository_url=https:%2F%2Fgitlab.corp.example",
         ),
         (
             LockedDependency(
@@ -103,7 +103,7 @@ def test_self_hosted_known_forge_uses_repository_url_qualifier():
                 host_type="gitlab",
                 resolved_commit="aaa111",
             ),
-            "pkg:gitlab/group/tool@aaa111?repository_url=https://gitlab.corp.example",
+            "pkg:gitlab/group/tool@aaa111?repository_url=https:%2F%2Fgitlab.corp.example",
         ),
         (
             LockedDependency(
@@ -113,7 +113,7 @@ def test_self_hosted_known_forge_uses_repository_url_qualifier():
                 resolved_commit="bbb222",
                 virtual_path="skills/review",
             ),
-            "pkg:github/org/tool@bbb222?repository_url=https://ghe.corp.example#skills/review",
+            "pkg:github/org/tool@bbb222?repository_url=https:%2F%2Fghe.corp.example#skills/review",
         ),
     ]
     for dep, expected in cases:
@@ -126,7 +126,7 @@ def test_self_hosted_known_forge_uses_repository_url_qualifier():
         resolved_commit="aaa111",
     )
     assert build_purl(conflicting) == (
-        "pkg:generic/tool@aaa111?vcs_url=git+https://gitlab.com/group/tool"
+        "pkg:generic/tool@aaa111?vcs_url=git%2Bhttps:%2F%2Fgitlab.com%2Fgroup%2Ftool"
     )
 
 
@@ -144,22 +144,28 @@ def test_public_host_with_port_does_not_collide_with_default_endpoint():
         port=8443,
         resolved_commit="aaa111",
     )
-    assert (
-        build_purl(with_type)
-        == "pkg:gitlab/group/tool@aaa111?repository_url=https://gitlab.com:8443"
+    assert build_purl(with_type) == (
+        "pkg:gitlab/group/tool@aaa111?repository_url=https:%2F%2Fgitlab.com:8443"
     )
     assert build_purl(without_type) == (
-        "pkg:generic/tool@aaa111?vcs_url=git+https://gitlab.com:8443/group/tool"
+        "pkg:generic/tool@aaa111?vcs_url=git%2Bhttps:%2F%2Fgitlab.com:8443%2Fgroup%2Ftool"
     )
 
 
 def test_hostless_dep_with_host_type_fails_closed_to_generic():
-    dep = LockedDependency(
-        repo_url="group/tool",
+    dep_a = LockedDependency(
+        repo_url="group-a/tool",
         host_type="gitlab",
         resolved_commit="aaa111",
     )
-    assert build_purl(dep) == "pkg:generic/tool@aaa111"
+    dep_b = LockedDependency(
+        repo_url="group-b/tool",
+        host_type="gitlab",
+        resolved_commit="aaa111",
+    )
+    assert build_purl(dep_a) == "pkg:generic/group-a/tool@aaa111"
+    assert build_purl(dep_b) == "pkg:generic/group-b/tool@aaa111"
+    assert build_purl(dep_a) != build_purl(dep_b)
 
 
 def test_self_hosted_forges_with_same_basename_stay_distinct():
@@ -200,12 +206,12 @@ def test_self_hosted_forges_with_same_basename_stay_distinct():
     purls = [build_purl(dep) for dep in deps]
     assert len(set(purls)) == len(deps)
     assert purls[0] == (
-        f"pkg:gitlab/group/tool@{commit}?repository_url=https://gitlab.corp.example"
+        f"pkg:gitlab/group/tool@{commit}?repository_url=https:%2F%2Fgitlab.corp.example"
     )
     assert purls[1] == f"pkg:gitlab/group/tool@{commit}"
     assert purls[2] == f"pkg:github/group/tool@{commit}"
     assert purls[3] == (
-        f"pkg:generic/tool@{commit}?vcs_url=git+https://ghe.corp.example/group/tool"
+        f"pkg:generic/tool@{commit}?vcs_url=git%2Bhttps:%2F%2Fghe.corp.example%2Fgroup%2Ftool"
     )
 
 
@@ -218,7 +224,7 @@ def test_hostless_generic_dep_with_port_preserves_host_and_port():
         resolved_commit="aaa111",
     )
     assert build_purl(dep) == (
-        "pkg:gitlab/group/tool@aaa111?repository_url=https://gitlab.corp.example:8443"
+        "pkg:gitlab/group/tool@aaa111?repository_url=https:%2F%2Fgitlab.corp.example:8443"
     )
 
 

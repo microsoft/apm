@@ -2,7 +2,7 @@
   "issue": 8037,
   "pr": 8041,
   "fixed_in": "Unreleased",
-  "summary": "`apm lock export` emitted public `pkg:gitlab/...` purls for self-hosted GitLab dependencies, dropped host and namespace on unknown Git forges, ignored recorded ports, trusted `host_type` on host-less entries, and emitted duplicate CycloneDX `bom-ref` values on purl collisions. Self-hosted known forges now keep their type with `?repository_url=https://<host>`, unknown forges emit `pkg:generic/<name>@<commit>?vcs_url=git+https://<host>/<path>`, host-less rows without a canonical domain fail closed to `pkg:generic/<name>@<commit>`, and colliding CycloneDX `bom-ref` values are disambiguated with a SHA-256 digest of the lockfile key so local paths are never exposed.",
+  "summary": "`apm lock export` emitted public `pkg:gitlab/...` purls for self-hosted GitLab dependencies, dropped host and namespace on unknown Git forges, ignored recorded ports, trusted `host_type` on host-less entries, and emitted duplicate CycloneDX `bom-ref` values on purl collisions. Self-hosted known forges now keep their type when the lockfile records it with a percent-encoded `?repository_url=https:%2F%2F<host[:port]>` qualifier, unknown or untyped forges emit `pkg:generic/<name>@<commit>?vcs_url=git%2Bhttps:%2F%2F<host[:port]>%2F<path>`, host-less rows without a canonical domain fail closed to `pkg:generic/<namespace>/<name>@<commit>`, and colliding CycloneDX `bom-ref` values are disambiguated with a SHA-256 digest of the lockfile key so local paths are never exposed.",
   "failure_modes": [
     "reference",
     "outcome"
