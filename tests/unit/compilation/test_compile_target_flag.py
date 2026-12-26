@@ -1962,7 +1962,7 @@ class TestCompileCommandAllFlag:
                     mock_cfg.return_value.with_constitution = True
                     result = runner.invoke(cli, ["compile", "--target", "all"])
 
-        assert "deprecated" in result.output.lower() or result.exit_code in (0, 1)
+        assert "'--target all' is deprecated; use '--all' instead." in result.output
 
 
 class TestCompileCommandValidateMode:
@@ -2173,11 +2173,8 @@ class TestCompileCommandDistributedSuccess:
 
                 result = runner.invoke(cli, ["compile"])
 
-        assert (
-            "no output" in result.output.lower()
-            or "warning" in result.output.lower()
-            or result.exit_code in (0, 1)
-        )
+        assert result.exit_code == 0
+        assert "produced no output files" in result.output.lower()
 
     def test_distributed_success_reports_nested_repository_skips(self) -> None:
         """Partial distributed output names the nested placements that were skipped."""

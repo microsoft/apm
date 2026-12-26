@@ -668,6 +668,11 @@ def plan_native_claude_plugin(
 
     withheld = withheld_service_harnesses(harnesses, targets)
     root = Path(package_info.install_path)
+
+    def parked_withheld() -> frozenset[str]:
+        # A parked plugin is deployed nowhere, so no harness gets its servers (as in 1.0.1).
+        return withheld_service_harnesses(harnesses, targets, refused=True)
+
     from apm_cli.security.trust_fingerprint import seal_native_plugin
 
     # Judged, recorded and copied from one read of the plugin (#6802).
@@ -685,7 +690,7 @@ def plan_native_claude_plugin(
             fingerprint,
             parked=f"Parked native plugin {package_name}: {why}\n    {step}",
             harnesses=harnesses,
-            service_withheld=withheld,
+            service_withheld=parked_withheld(),
             parked_status=status,
         )
 
@@ -770,7 +775,7 @@ def plan_native_claude_plugin(
         warning=warning,
         approved_pin=getattr(verdict, "pin", None) if parked is None else None,
         harnesses=harnesses,
-        service_withheld=withheld,
+        service_withheld=withheld if parked is None else parked_withheld(),
         parked_status=None if parked is None else verdict.exec_status,
         keep_only=bin_step if parked is None and ships_bin and skip_bin else None,
     )
