@@ -147,8 +147,9 @@ def _dependency_entry_key(value: Any) -> Any:
 def synthesize_plugin_json_from_apm_yml(apm_yml_path: Path) -> dict:
     """Create a minimal ``plugin.json`` dict from ``apm.yml`` identity fields.
 
-    Reads ``apm.yml`` and extracts ``name``, ``version``, ``description``,
-    ``author``, ``license``, ``homepage``, ``repository``, and ``keywords``.
+    Reads ``apm.yml`` and extracts ``name``, ``displayName``, ``version``,
+    ``description``, ``author``, ``license``, ``homepage``, ``repository``,
+    and ``keywords``.
 
     The ``author`` field accepts either a plain string or a structured object
     with ``name``, ``email``, and ``url`` keys.  A plain string is mapped to
@@ -179,6 +180,9 @@ def synthesize_plugin_json_from_apm_yml(apm_yml_path: Path) -> dict:
 
     result: dict[str, Any] = {"name": data["name"]}
 
+    display_name = data.get("displayName")
+    if isinstance(display_name, str) and display_name.strip():
+        result["displayName"] = display_name.strip()
     if data.get("version"):
         result["version"] = data["version"]
     if data.get("description"):

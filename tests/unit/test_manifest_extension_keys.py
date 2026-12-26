@@ -77,6 +77,7 @@ class TestParsedExtensions:
         path = _write(
             tmp_path / "apm.yml",
             "name: pkg\n"
+            "displayName: Pkg\n"
             "version: 1.0.0\n"
             "description: d\n"
             "author: a\n"

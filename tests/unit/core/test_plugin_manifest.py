@@ -161,10 +161,58 @@ class TestBuildPluginManifest:
             "mcpServers": "./.mcp.json",
         }
 
+    @pytest.mark.parametrize(
+        ("ecosystem", "raw", "expected"),
+        [
+            ("claude", "Acme Tools", {"displayName": "Acme Tools"}),
+            ("copilot", "Acme Tools", {}),
+            ("codex", "Acme Tools", {"interface": {"displayName": "Acme Tools"}}),
+            ("codex", None, {}),
+            ("claude", '"  Acme Tools  "', {"displayName": "Acme Tools"}),
+            ("claude", '""', {}),
+            ("claude", '"  "', {}),
+            ("claude", "123", {}),
+            ("claude", "[Acme Tools]", {}),
+            ("claude", "null", {}),
+            (
+                "claude",
+                "Revisi\u00f3n de c\u00f3digo",
+                {"displayName": "Revisi\u00f3n de c\u00f3digo"},
+            ),
+        ],
+        ids=[
+            "claude",
+            "copilot",
+            "codex",
+            "codex-unset",
+            "padded",
+            "empty",
+            "blank",
+            "int",
+            "list",
+            "null",
+            "unicode",
+        ],
+    )
+    def test_display_name_reaches_only_its_host_field(
+        self, tmp_path: Path, ecosystem: str, raw: str | None, expected: dict
+    ) -> None:
+        apm = _minimal_apm_yml(tmp_path, **({} if raw is None else {"displayName": raw}))
+        path = write_plugin_manifest(
+            tmp_path, build_plugin_manifest(tmp_path, apm, ecosystem), ecosystem
+        )
+        assert path is not None
+        assert json.loads(path.read_text(encoding="utf-8")) == {
+            "name": "my-plugin",
+            "version": "1.0.0",
+            "description": "test plugin",
+            **expected,
+        }
+
     def test_codex_manifest_round_trips_through_apm_codex_reader(self, tmp_path: Path) -> None:
         from apm_cli.codex_plugins.manifest import load_codex_compatibility_manifest
 
-        apm = _minimal_apm_yml(tmp_path, author="Jane Doe")
+        apm = _minimal_apm_yml(tmp_path, author="Jane Doe", displayName="Acme Tools")
         _write(tmp_path / "skills" / "hello" / "SKILL.md", "---\nname: hello\n---\n")
         _write(tmp_path / ".mcp.json", json.dumps({"mcpServers": {"srv": {"command": "node"}}}))
         write_plugin_manifest(tmp_path, build_plugin_manifest(tmp_path, apm, "codex"), "codex")

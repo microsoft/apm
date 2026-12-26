@@ -436,6 +436,7 @@ def export_agent_plugin_bundle(
 
     plugin_json = {"$schema": PLUGIN_SCHEMA_ID}
     plugin_json.update(synthesize_plugin_json_from_apm_yml(apm_yml_path))
+    plugin_json.pop("displayName", None)
 
     warnings: list[str] = unlocked_dependency_warnings(package, lockfile)
     transition_warning = agent_plugin_warning()
