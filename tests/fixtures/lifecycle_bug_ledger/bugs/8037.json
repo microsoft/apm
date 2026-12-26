@@ -1,0 +1,26 @@
+{
+  "issue": 8037,
+  "pr": 8041,
+  "fixed_in": "Unreleased",
+  "summary": "`apm lock export` emitted public `pkg:gitlab/...` purls for self-hosted GitLab dependencies, dropped host and namespace on unknown Git forges, ignored recorded ports, trusted `host_type` on host-less entries, and emitted duplicate CycloneDX `bom-ref` values on purl collisions. Self-hosted known forges now keep their type when the lockfile records it with a percent-encoded `?repository_url=https:%2F%2F<host[:port]>` qualifier, unknown or untyped forges emit `pkg:generic/<name>@<commit>?vcs_url=git%2Bhttps:%2F%2F<host[:port]>%2F<path>`, host-less rows without a canonical domain fail closed to `pkg:generic/<namespace>/<name>@<commit>`, and colliding CycloneDX `bom-ref` values are disambiguated with a SHA-256 digest of the lockfile key so local paths are never exposed.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "reference.distinct_declarations_distinct_slots"
+  ],
+  "regression_tests": [
+    "tests/unit/export/test_purl.py::test_git_dep_unknown_forge_falls_back_to_generic",
+    "tests/unit/export/test_purl.py::test_self_hosted_known_forge_uses_repository_url_qualifier",
+    "tests/unit/export/test_purl.py::test_public_host_with_port_does_not_collide_with_default_endpoint",
+    "tests/unit/export/test_purl.py::test_hostless_dep_with_host_type_fails_closed_to_generic",
+    "tests/unit/export/test_purl.py::test_self_hosted_forges_with_same_basename_stay_distinct",
+    "tests/unit/export/test_purl.py::test_hostless_generic_dep_with_port_preserves_host_and_port",
+    "tests/unit/export/test_sbom.py::test_cyclonedx_distinct_forges_emit_unique_bom_refs",
+    "tests/unit/export/test_sbom.py::test_cyclonedx_disambiguates_bom_ref_without_leaking_local_paths"
+  ],
+  "component_only": "pure-function: purl construction and CycloneDX bom-ref disambiguation are pure transformations over recorded LockedDependency fields; unit tests exercise public, self-hosted, unknown, port-bearing, host-less, and colliding local entries.",
+  "why_missed": "Existing export tests covered only gitlab.com with host_type='gitlab' and one unknown forge without checking collisions, ports, host-less rows with host_type, or local-path disclosure in colliding CycloneDX bom-refs.",
+  "negative_control": "On main 9f160127, self-hosted GitLab emits pkg:gitlab/group/tool without repository_url, unknown forges drop host and namespace (3 unique bom-refs for 6 distinct lockfile entries), and colliding local entries depend on insertion order. On 62059b41, host-less rows with host_type='gitlab' emit pkg:gitlab, gitlab.com:8443 collides with gitlab.com, and colliding local bom-refs embed local_path."
+}

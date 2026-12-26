@@ -149,8 +149,12 @@ apm lock export --format cyclonedx -o sbom.json
 `--format spdx` writes SPDX 2.3 instead of CycloneDX 1.5. The inventory lists one
 component per locked package, with its name, version, the commit it resolved to and the
 license its `apm.yml` declares. Each component carries a package URL
-(`pkg:github/<owner>/<repo>@<commit>` for GitHub, typed for GitLab and Bitbucket,
-`pkg:generic` for other hosts, with `#<subpath>` for a package inside a repository) and the
+(`pkg:github/<owner>/<repo>@<commit>` for public GitHub, `pkg:gitlab` for `gitlab.com` and
+`pkg:bitbucket` for `bitbucket.org`; self-hosted instances keep their type when the lockfile
+records it, with a percent-encoded `?repository_url=` qualifier; unknown or untyped hosts use
+`pkg:generic/<name>@<commit>` with a percent-encoded `?vcs_url=` qualifier; host-less rows
+without a canonical domain preserve their namespace in `pkg:generic/<namespace>/<name>@<commit>`;
+with `#<subpath>` for a package inside a repository) and the
 lockfile's SHA-256 content hash (CycloneDX `hashes`, SPDX `checksums`), labelled
 `apm-package-tree-sha256`: APM's package tree hash, not an archive digest. The export reads `apm.lock.yaml` and nothing else: no
 network, no re-hashing. Pass `--timestamp` or set `SOURCE_DATE_EPOCH` for byte-identical output in
