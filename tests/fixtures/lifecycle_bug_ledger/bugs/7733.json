@@ -1,0 +1,17 @@
+{
+  "issue": 7733,
+  "pr": 8053,
+  "fixed_in": "Unreleased",
+  "summary": "After apm prune kept an edited personal file of a dropped package and apm targets remove --local removed its harness, the next apm install printed the 'Kept your edited personal file' line twice: the removed-harness retirement and the dropped-package retirement both kept the file and each named it. The install's kept lines now go through the logger's warning_once, so each kept file is named once per command. Both retirements still run and the file is kept unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_overlay_uninstall_prune_team.py::test_install_names_a_kept_edit_once_after_prune_and_a_removed_personal_harness"
+  ],
+  "why_missed": "The kept-edit cells ran one retirement per install: a dropped package with its harness still saved, or a removed harness with its package still installed. No cell left a file that is both (dead owner and unstated harness) in the receipt before an install, so the I9 no-repeated-line oracle never saw the two retirements name the same file.",
+  "negative_control": "On main e843f17fd7 the scenario fails at the install: the output oracle reports 'I9: stdout repeats a line' for the kept line of .agents/skills/notes/SKILL.md, printed twice with exit 0. Mutations, each red the same way: warning_once swapped back to warning in name_kept_personal alone, and in retire_dead_at's notes loop alone."
+}
