@@ -1,0 +1,20 @@
+{
+  "issue": 7043,
+  "pr": 7170,
+  "fixed_in": "Unreleased",
+  "summary": "An approved no-op apm update ran pre-update and pre-install hooks but skipped post-install and post-update hooks on both the early-return (plan is None) and no-changes paths. Both paths now run post-install and post-update hooks once each in order, subject to the same hook approval, org policy, and enabled checks as pre-hooks, while keeping post-install before the completion summary when files change.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/commands/test_update_noop_hooks.py::test_update_noop_runs_real_hooks_in_order",
+    "tests/unit/commands/test_update_noop_hooks.py::test_update_noop_post_hooks_respect_approval_and_policy",
+    "tests/unit/commands/test_update_noop_hooks.py::test_update_with_changes_runs_post_install_before_summary"
+  ],
+  "why_missed": "Existing update tests exercised hook callbacks when files changed or patched _fire_update_scripts directly, so no test ran real recording hooks across an approved no-op update to observe post-install and post-update firing.",
+  "negative_control": "On base commit bc51f1fa (without src/apm_cli/commands/update.py changes), test_update_noop_runs_real_hooks_in_order fails with: AssertionError: assert ['pre-update', 'pre-install'] == ['pre-update', 'pre-install', 'post-install', 'post-update'] (Right contains 2 more items, first extra item: 'post-install').",
+  "component_only": "pure-function: update hook callback dispatch executes real recording scripts in-process via _run_dep_update_locked with a deterministic no-op update plan; no network or remote repository is needed to verify the callback order"
+}
