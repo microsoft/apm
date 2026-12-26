@@ -132,3 +132,19 @@ def test_portable_rewrite_rejects_any_other_entry(native_args: list[str]) -> Non
     assert not portable_rewrite_equivalent(
         recorded, {"command": "node", "args": [f"{_REF}/apm_modules/acme/synth/server.js"]}, None
     )
+
+
+def test_placeholder_in_a_dict_key_is_detected_and_rendered() -> None:
+    """#6823: an env/header name carrying the placeholder is still a reference.
+
+    A value-only scan missed it, so the bundle route would write it loose
+    unresolved and the declared route would never expand it.
+    """
+    from apm_cli.deps.plugin_root_render import contains_plugin_root, render_plugin_root
+
+    authored = {"env": {"${CLAUDE_PLUGIN_ROOT}": "x"}, "headers": {"${CLAUDE_PLUGIN_ROOT}/h": "y"}}
+    assert contains_plugin_root(authored)
+    rendered = render_plugin_root(
+        authored, plugin_root="/pkg/root", project_root=None, project_relative=False
+    )
+    assert rendered == {"env": {"/pkg/root": "x"}, "headers": {"/pkg/root/h": "y"}}

@@ -35,7 +35,11 @@ def contains_plugin_root(value: Any) -> bool:
     if isinstance(value, str):
         return PLUGIN_ROOT_PLACEHOLDER in value
     if isinstance(value, dict):
-        return any(contains_plugin_root(item) for item in value.values())
+        # Keys carry the placeholder too (an env or header name); a value-only
+        # scan would write it loose unresolved (#6823).
+        return any(
+            contains_plugin_root(key) or contains_plugin_root(item) for key, item in value.items()
+        )
     if isinstance(value, (list, tuple)):
         return any(contains_plugin_root(item) for item in value)
     return False
@@ -65,7 +69,10 @@ def _substitute(value: Any, replacement: str) -> Any:
     if isinstance(value, str):
         return value.replace(PLUGIN_ROOT_PLACEHOLDER, replacement)
     if isinstance(value, dict):
-        return {key: _substitute(item, replacement) for key, item in value.items()}
+        return {
+            _substitute(key, replacement): _substitute(item, replacement)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [_substitute(item, replacement) for item in value]
     if isinstance(value, tuple):
@@ -139,7 +146,10 @@ def finalize_project_root(value: Any, reference: str | None) -> Any:
             raise ValueError("A project-relative plugin root needs a target reference")
         return value.replace(_PROJECT_ROOT_STANDIN, reference)
     if isinstance(value, dict):
-        return {key: finalize_project_root(item, reference) for key, item in value.items()}
+        return {
+            finalize_project_root(key, reference): finalize_project_root(item, reference)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [finalize_project_root(item, reference) for item in value]
     if isinstance(value, tuple):

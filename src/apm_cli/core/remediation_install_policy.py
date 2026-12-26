@@ -791,6 +791,16 @@ REPOSITORY_NOT_FOUND = _entry(
 LOCAL_BUNDLE_UPDATE = _entry(
     "local-bundle-update", "apm install <newer-bundle-file>", "update a bundle"
 )
+# A packed bundle's plugin-root MCP server installs whole only as a declared
+# local dependency (#6823); the bundle route refuses instead of writing the
+# unresolved placeholder. {steps} extracts an archive when needed and declares
+# the folder in the scope manifest.
+PACKED_BUNDLE_PLUGIN_ROOT_MCP = _entry(
+    "packed-bundle-plugin-root-mcp",
+    "apm install --target claude",
+    "install the plugin whole, including MCP server {servers}",
+    before="{steps}",
+)
 # A local bundle is not in apm.yml, so it is uninstalled apart from packages (#3700).
 LOCAL_BUNDLE_UNINSTALL_APART = _entry(
     "local-bundle-uninstall-apart",

@@ -794,3 +794,62 @@ class TestNestedInstructionStaging:
         # Real files exist on disk.
         assert (project / "apm_modules/ai/.apm/instructions/a/x.md").read_text() == "# A\n"
         assert (project / "apm_modules/ai/.apm/instructions/b/x.md").read_text() == "# B\n"
+
+
+class TestPluginRootBundleMcpRefusal:
+    """#6823: every field that can carry the placeholder refuses; a server no
+    resolved target receives does not."""
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/server.js"]},
+            {"command": "node", "env": {"ROOT": "${CLAUDE_PLUGIN_ROOT}"}},
+            {"command": "node", "cwd": "${CLAUDE_PLUGIN_ROOT}"},
+            {"command": "node", "extra": {"root": "${CLAUDE_PLUGIN_ROOT}"}},
+            {"command": "node", "env": {"${CLAUDE_PLUGIN_ROOT}": "x"}},
+            {"command": "node", "headers": {"${CLAUDE_PLUGIN_ROOT}/h": "y"}},
+            {"command": "node", "extra": {"${CLAUDE_PLUGIN_ROOT}": "z"}},
+        ],
+    )
+    def test_placeholder_in_any_field_refuses(self, tmp_path: Path, spec: dict) -> None:
+        from apm_cli.install.errors import DirectDependencyError
+        from apm_cli.install.local_bundle_handler import _refuse_plugin_root_bundle_mcp
+        from apm_cli.models.dependency.mcp import MCPDependency
+
+        dep = MCPDependency.from_dict(
+            {"name": "srv", "registry": False, "transport": "stdio", **spec}
+        )
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path)
+        with pytest.raises(DirectDependencyError, match="srv"):
+            _refuse_plugin_root_bundle_mcp(
+                bundle,
+                "./bundle",
+                [dep],
+                [KNOWN_TARGETS["claude"]],
+                manifest_path=tmp_path / "apm.yml",
+                user_scope=False,
+            )
+
+    def test_server_for_another_target_does_not_refuse(self, tmp_path: Path) -> None:
+        from apm_cli.install.local_bundle_handler import _refuse_plugin_root_bundle_mcp
+        from apm_cli.models.dependency.mcp import MCPDependency
+
+        dep = MCPDependency.from_dict(
+            {
+                "name": "srv",
+                "registry": False,
+                "transport": "stdio",
+                "command": "${CLAUDE_PLUGIN_ROOT}/server",
+                "targets": ["cursor"],
+            }
+        )
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path)
+        _refuse_plugin_root_bundle_mcp(
+            bundle,
+            "./bundle",
+            [dep],
+            [KNOWN_TARGETS["claude"]],
+            manifest_path=tmp_path / "apm.yml",
+            user_scope=False,
+        )

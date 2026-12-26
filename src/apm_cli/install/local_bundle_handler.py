@@ -29,7 +29,11 @@ from typing import TYPE_CHECKING, Any
 
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
-from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
+from ..core.remediation import (
+    BUNDLE_INSTRUCTIONS_STAGED,
+    PACKED_BUNDLE_PLUGIN_ROOT_MCP,
+    runnable_compile,
+)
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_flags import refuse_rejected_flags
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
@@ -264,6 +268,14 @@ def install_local_bundle(  # noqa: PLR0913
             fetch_result=policy_fetch_result,
             bundled_deps=with_path_subject(policy_subjects, bundle_arg),
         )
+        _refuse_plugin_root_bundle_mcp(
+            bundle_info,
+            bundle_arg,
+            bundle_mcp_deps,
+            targets,
+            manifest_path=get_manifest_path(scope),
+            user_scope=global_,
+        )
         warn_all(logger, approval_notices)  # only once policy admits the bundle (#7341)
         from .commit_gate import judge_bundle_manifest_scripts
 
@@ -497,6 +509,72 @@ def _commit_bundle_record(bundle_record, logger, *, user_scope: bool) -> None:
         from .local_bundle_pending import unkept_source_warning
 
         logger.warning(unkept_source_warning(bundle_record.slug, user_scope=user_scope))
+
+
+def _refuse_plugin_root_bundle_mcp(
+    bundle_info,
+    bundle_arg: str,
+    mcp_deps,
+    targets,
+    *,
+    manifest_path: Path,
+    user_scope: bool,
+) -> None:
+    """Refuse a packed plugin-root MCP server this route cannot install (#6823).
+
+    The bundle route writes MCP entries loose with no plugin root bound, so a
+    ``${CLAUDE_PLUGIN_ROOT}`` server would be reported configured yet never
+    start. Refuse before any deployment write and name the declared-path
+    route, which binds the root, instead. Servers trust or policy already
+    withheld, and servers no resolved target receives, do not refuse.
+    """
+    import re
+    import shlex
+
+    from apm_cli.deps.plugin_root_render import contains_plugin_root
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    from .errors import DirectDependencyError
+
+    target_names = {target.name for target in targets}
+    blocked = [
+        dep
+        for dep in mcp_deps
+        if contains_plugin_root(dep.to_dict())
+        and (not dep.targets or target_names.intersection(dep.targets))
+    ]
+    if not blocked:
+        return
+
+    if bundle_info.is_archive:
+        root_name = bundle_info.source_dir.name
+        declared = str(Path.cwd() / root_name) if user_scope else f"./{root_name}"
+        shown_arg = shlex.quote(printable_ascii_text(bundle_arg))
+        extract = (
+            f"python3 -m zipfile -e {shown_arg} ."
+            if bundle_arg.lower().endswith(".zip")
+            else f"tar -xzf {shown_arg}"
+        )
+        steps = f"extract the bundle in this folder with '{extract}', then "
+    else:
+        declared = bundle_source(bundle_arg) if user_scope else bundle_arg
+        steps = ""
+    shown_declared = printable_ascii_text(declared)
+    yaml_path = (
+        shown_declared
+        if re.fullmatch(r"[A-Za-z0-9_./-]+", shown_declared)
+        else json.dumps(shown_declared)
+    )
+    manifest = "apm.yml" if not user_scope else printable_ascii_text(str(manifest_path))
+    steps += f"add '- path: {yaml_path}' under dependencies.apm in {manifest}"
+    servers = ", ".join(f"'{printable_ascii_text(dep.name)}'" for dep in blocked)
+    remedy = PACKED_BUNDLE_PLUGIN_ROOT_MCP.bind(steps=steps, servers=servers)
+    raise DirectDependencyError(
+        f"Cannot install MCP server {servers} from this packed Claude bundle: "
+        "it runs from ${CLAUDE_PLUGIN_ROOT}, which the bundle install route "
+        "cannot resolve, so the server would not start. "
+        f"Nothing was installed. {remedy.sentence()}"
+    )
 
 
 def _refuse_bundle_owner_conflicts(bundle_info, mcp_deps, lsp_deps, user_scope: bool) -> None:
