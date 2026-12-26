@@ -190,15 +190,17 @@ the [policy schema](../policy-schema/).
   passed even when the skill's file rows were missing too. The steps above
   clear it. With `--no-drift`, do the move-aside step even if the audit passes
   after the first install: that install may have removed APM's own files in
-  the folder, and this audit does not report it.
+  the folder. A shipped file the ledger still records is reported by
+  `deployed-files-present` under `--no-drift` too (#7760); a file no lock
+  record names is only caught by the drift replay.
   This check does not report a missing row for the project's own `.apm`
   content, which `apm install --frozen` still refuses as on 1.0.0, or for files
   from a local bundle, which neither command reports (#7684).
 
 ### `deployed-files-present`
 
-- **What it verifies.** That every path in each lockfile entry's `deployed_files` exists on disk under the project root. Gitignored paths are considered expected-absent and do not cause a failure.
-- **Fails when.** One or more non-gitignored deployed files are missing (e.g. a developer ran `apm install` then deleted integrated files, or skipped install entirely).
+- **What it verifies.** That every path in each lockfile entry's `deployed_files` exists on disk under the project root, and that every file the `deployments` ledger records inside a deployed skill folder is present too. A deployed skill whose shipped files are missing is a presence failure, not drift, so this check runs and fails under `--no-drift` as well; the failure line names the skill and the missing file. Gitignored paths are considered expected-absent and do not cause a failure. A skill removed through `apm uninstall` has no ledger rows left and is not reported.
+- **Fails when.** One or more non-gitignored deployed files are missing (e.g. a developer ran `apm install` then deleted integrated files, or skipped install entirely), including a skill's shipped file whose `deployed_files` rows were lost while the ledger still records it.
 - **Remediation.** Run `apm install` to restore integrated files. When
   `apm.yml` declares targets, install also removes stale entries outside the
   declared, gated, and dynamic target set. Then commit the updated lockfile:

@@ -37,7 +37,7 @@ def test_audit_consumers_cannot_return_to_directory_detection(path: str) -> None
 
 
 def test_historical_claims_cannot_bypass_path_validation() -> None:
-    path = "src/apm_cli/policy/ci_checks.py"
+    path = "src/apm_cli/policy/ci_checks_support.py"
     source = (ROOT / path).read_text(encoding="utf-8")
     mutated = source.replace("BaseIntegrator.validate_deploy_path(", "allow_every_path(")
     assert mutated != source

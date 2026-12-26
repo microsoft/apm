@@ -1867,8 +1867,9 @@ def _audit_content_scan(
     "no_drift",
     is_flag=True,
     help=(
-        "Skip the install-replay drift check. Reduces coverage; "
-        "use only for performance-constrained CI loops."
+        "Skip the install-replay drift check (reduces coverage). With "
+        "--ci, baseline checks still run, including shipped files the "
+        "lockfile records for a deployed skill."
     ),
 )
 @click.option(

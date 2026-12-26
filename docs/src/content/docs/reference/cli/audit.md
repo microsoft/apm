@@ -113,7 +113,7 @@ Omit `PACKAGE` to scan deployed files across the whole project. See [Baseline CI
 | `--file PATH` | unset | Scan an arbitrary file instead of installed packages. Bypasses drift detection. |
 | `--strip` | off | Remove critical and warning severity characters in place. Preserves emoji and ZWJ inside emoji sequences. |
 | `--dry-run` | off | Preview what `--strip` would remove without modifying files. |
-| `--no-drift` | off | Skip the install-replay drift check (reduces coverage). Mutually exclusive with `--strip` and `--file`. |
+| `--no-drift` | off | Skip the install-replay drift check (reduces coverage). With `--ci`, baseline checks still run, including shipped files the lockfile records for a deployed skill. Mutually exclusive with `--strip` and `--file`. |
 | `--verbose`, `-v` | off | Show info-level findings and per-file detail. No effect in `--ci` mode. |
 
 ### External scanners (experimental)
@@ -411,7 +411,11 @@ a missing lock entry, or a shape no retired renderer produces stay failing
 drift.
 
 Drift is whole-project only; `--file` and explicit `PACKAGE` runs skip it.
-Use `--no-drift` to opt out with reduced coverage. In bare `apm audit`, drift
+`--no-drift` skips the install-replay drift check (reduces coverage), in
+bare `apm audit` as well as with `--ci`. With `--ci`, baseline checks still
+run, including shipped files the lockfile records for a deployed skill: a
+missing one is a presence failure that fails the gate either way, naming
+the skill and the file, with `apm install` as the remedy. In bare `apm audit`, drift
 findings are advisory by default and render as `[!] Drift detected`. With
 `security.audit.fail_on_drift: true`, a failed drift check (including one that
 could not run) promotes the audit to exit `1` and drift renders as `[x]`. An advisory cache-miss skip remains non-failing

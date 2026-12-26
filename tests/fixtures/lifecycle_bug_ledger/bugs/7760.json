@@ -1,0 +1,24 @@
+{
+  "failure_modes": [
+    "observation",
+    "outcome"
+  ],
+  "fixed_in": "Unreleased",
+  "issue": 7760,
+  "negative_control": "On main ca36e761c4, test_missing_shipped_file_fails_and_names_skill_and_file fails: the check passes with 'All deployed files present on disk' while the ledger records the missing checklist. The CLI cell fails the same way at the --no-drift exit code (0 instead of 1). Both pass with the fix; the intact and uninstall controls pass on main and with the fix.",
+  "pr": 8057,
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_skill_presence.py::test_missing_shipped_skill_files_fail_both_audit_forms",
+    "tests/unit/policy/test_skill_presence_check.py::test_missing_shipped_file_fails_and_names_skill_and_file",
+    "tests/unit/policy/test_skill_presence_check.py::test_intact_skill_passes",
+    "tests/unit/policy/test_skill_presence_check.py::test_uninstalled_skill_is_not_reported",
+    "tests/unit/policy/test_skill_presence_check.py::test_cli_both_audit_forms_fail_and_printed_remedy_restores",
+    "tests/unit/policy/test_skill_presence_check.py::test_mirror_rows_intact_still_names_skill_once",
+    "tests/unit/policy/test_skill_presence_check.py::test_non_skill_ledger_paths_are_not_named_as_skills"
+  ],
+  "summary": "A deployed skill whose shipped files were missing passed apm audit --ci --no-drift when the lockfile's deployed_files rows for the skill were gone: the presence check judged only the mirror rows, so with no rows left it had nothing to report, and only the drift replay noticed the skill was incomplete. That is the state the stale-file removal in #7697 left behind, where the deployments ledger still records the skill's files. policy/skill_presence_check.missing_skill_files now reads those ledger records: a recorded file inside a deployed skill folder that is absent from disk is a presence failure, not drift, so both audit forms exit 1, the [x] line names the skill and the missing file, and the printed remedy apm install restores it. An intact install keeps its exit code, a skill removed through apm uninstall has no ledger rows and is not reported, and gitignored paths keep the fresh-checkout exemption. No new lock or apm.yml field; ci_checks.py only gains the call and shrinks, because _resolve_deployed_file_path moved to ci_checks_support.py.",
+  "why_missed": "The presence check's cells deleted a deployed file with its lock rows intact, so the mirror rows caught it; no cell deleted a skill's shipped files after the rows were lost, which is the state #7697's stale removal produced and the one state where only the ledger still vouches for the files."
+}

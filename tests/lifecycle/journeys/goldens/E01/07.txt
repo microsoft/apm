@@ -41,9 +41,10 @@ Options:
                                   Not valid with --policy.
   --no-fail-fast                  Run all checks even after a failure
                                   (default: stop at first failure).
-  --no-drift                      Skip the install-replay drift check. Reduces
-                                  coverage; use only for performance-
-                                  constrained CI loops.
+  --no-drift                      Skip the install-replay drift check (reduces
+                                  coverage). With --ci, baseline checks still
+                                  run, including shipped files the lockfile
+                                  records for a deployed skill.
   --external NAME                 Ingest findings from an external SARIF-
                                   native scanner (repeatable). Names:
                                   skillspector, sarif. Not supported with

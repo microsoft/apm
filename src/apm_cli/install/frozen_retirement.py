@@ -104,7 +104,7 @@ def enforce_frozen_presence(
     from apm_cli.policy.ci_checks import find_missing_deployed_files, resolve_claim_scope
 
     deploy_root, _user_scope, targets = resolve_claim_scope(lockfile_dir, committed)
-    missing, _gitignored = find_missing_deployed_files(deploy_root, committed, targets)
+    missing, _gitignored, _pairs = find_missing_deployed_files(deploy_root, committed, targets)
     if missing := graph_claims(committed, missing, active_keys):
         raise frozen_missing_files_error(
             request,

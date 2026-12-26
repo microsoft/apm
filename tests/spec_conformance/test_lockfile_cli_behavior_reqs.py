@@ -8,6 +8,7 @@ test_lockfile_behavior_reqs.py.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -88,6 +89,50 @@ def test_tampered_deployed_file_fails_closed_naming_both_hashes(
     assert observed[:12] in output
     assert target.read_bytes() == tampered
     assert (project / "apm.lock.yaml").read_bytes() == lock_before
+
+
+@pytest.mark.req("req-lk-017")
+def test_missing_ledger_skill_file_fails_no_drift_naming_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``audit --ci --no-drift`` fails closed naming a missing recorded skill file.
+
+    The ledger records a deployed skill's shipped file that is absent
+    from disk; presence is not drift, so skipping the replay must not
+    pass it. The output names the path and says it is missing.
+    """
+    sample = _installed(tmp_path, apm_binary_path)
+    project = sample.project.root
+    recorded = ".agents/skills/review/references/checklist.md"
+    assert not (project / recorded).exists()
+    lock_path = project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    lock.setdefault("deployments", []).append(
+        {
+            "kind": "project-relative",
+            "target": "copilot",
+            "value": recorded,
+            "runtime": None,
+            "scope": "project",
+            "owners": [DEPENDENCY],
+            "active_owner": DEPENDENCY,
+            "content_hash": None,
+        }
+    )
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+    result = sample.run(
+        ("audit", "--ci", "--no-drift", "--format", "json", "--no-fail-fast"),
+        scenario_id="lk-017-no-drift-skill",
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    check = next(c for c in payload["checks"] if c["name"] == "deployed-files-present")
+    assert check["passed"] is False, payload
+    assert recorded in check["details"], check
+    assert recorded in check["message"], check
+    assert "missing" in check["message"].lower(), check
 
 
 # --- req-lk-015: locked package content is recomputed and enforced -----------

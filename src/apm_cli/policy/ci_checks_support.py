@@ -72,6 +72,41 @@ def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
         return rel_paths
 
 
+def _resolve_deployed_file_path(
+    value: str,
+    project_root: Path,
+    targets: Sequence[TargetProfile],
+) -> Path | None:
+    """Resolve a lock path only within the workspace or a live target root."""
+    from ..integration.base_integrator import BaseIntegrator
+    from ..utils.path_security import PathTraversalError, ensure_path_within
+
+    if "://" in value:
+        return None
+    candidate = Path(value.rstrip("/"))
+    if not candidate.is_absolute():
+        rel_path = candidate.as_posix()
+        # Historical claims remain verifiable after current replay intent changes.
+        allowed_prefixes = (
+            *BaseIntegrator._get_integration_prefixes(),
+            *BaseIntegrator._get_integration_prefixes(targets=targets),
+        )
+        if not BaseIntegrator.validate_deploy_path(
+            rel_path, project_root, allowed_prefixes=allowed_prefixes
+        ):
+            return None
+        return project_root / candidate
+    for target in targets:
+        deploy_root = getattr(target, "managed_deploy_root", None)
+        if deploy_root is None:
+            continue
+        try:
+            return ensure_path_within(candidate, deploy_root)
+        except PathTraversalError:
+            continue
+    return None
+
+
 def _canonical_skill_names(
     package_info: object, validation: object | None
 ) -> frozenset[str] | None:

@@ -157,7 +157,7 @@
     {
       "id": "frozen-install-mutation-eligibility",
       "decision": "Frozen install mutation eligibility, the only read of the install frozen flag, and post-deploy deployed-file presence and hash re-verification (req-lk-017)",
-      "owner": "install/service.py (InstallService; frozen_disposition is the single frozen-flag reader and its FrozenDisposition is what cleanup, lockfile and service integration consume); install/plan.py (manifest_requires_lockfile) decides whether a missing lockfile is converged, for frozen install and audit lockfile-exists; deployed-file presence and hash verification shared with audit deployed-files-present and content-integrity through policy/ci_checks.py (find_missing_deployed_files, verify_deployed_file_hashes); install/local_content_verdict.py local_content_reasons is the one local-dependency content verdict, asked by the frozen preflight and the audit content-integrity check (#4447); install/ci_frozen.py (ci_selects_frozen, ci_freezes_lockfile) is the one req-lk-018 CI-freezes-the-lockfile predicate, asked by resolve_frozen and the init --discover --apply pin (#6550)",
+      "owner": "install/service.py (InstallService; frozen_disposition is the single frozen-flag reader and its FrozenDisposition is what cleanup, lockfile and service integration consume); install/plan.py (manifest_requires_lockfile) decides whether a missing lockfile is converged, for frozen install and audit lockfile-exists; deployed-file presence and hash verification shared with audit deployed-files-present and content-integrity through policy/ci_checks.py (find_missing_deployed_files, verify_deployed_file_hashes); the ledger read of a deployed skill's recorded shipped files lives in policy/skill_presence_check.py (missing_skill_files) and joins only when audit passes include_recorded_skill_files=True, never on the frozen default (#7760); install --frozen converges on #7697; install/local_content_verdict.py local_content_reasons is the one local-dependency content verdict, asked by the frozen preflight and the audit content-integrity check (#4447); install/ci_frozen.py (ci_selects_frozen, ci_freezes_lockfile) is the one req-lk-018 CI-freezes-the-lockfile predicate, asked by resolve_frozen and the init --discover --apply pin (#6550)",
       "selectors": [
         "src/apm_cli/install/service.py",
         "src/apm_cli/install/ci_frozen.py",
@@ -165,7 +165,8 @@
         "src/apm_cli/install/frozen_retirement.py",
         "src/apm_cli/install/frozen_selection.py",
         "src/apm_cli/install/frozen_withdrawal.py",
-        "src/apm_cli/install/local_content_verdict.py"
+        "src/apm_cli/install/local_content_verdict.py",
+        "src/apm_cli/policy/skill_presence_check.py"
       ],
       "guards": [
         "install-deployment-frozen-mutation-eligibility",

@@ -88,8 +88,11 @@ _DEPLOYED_HASH_FRAGMENTS = (
     (_DEPLOYED_HASH_VERIFIER, "def find_missing_deployed_files("),
     (
         _DEPLOYED_HASH_VERIFIER,
-        "missing, gitignored_skipped = find_missing_deployed_files(project_root, lock, targets)",
+        "find_missing_deployed_files(\n"
+        "        project_root, lock, targets, include_recorded_skill_files=True\n"
+        "    )",
     ),
+    (_DEPLOYED_HASH_VERIFIER, "skill_pairs = missing_skill_files(project_root, lock, targets)"),
     (_FROZEN_OWNER, "= verify_deployed_file_hashes(deploy_root, committed, targets)"),
     (_DEPLOYED_HASH_VERIFIER, "def verify_deployed_file_hashes("),
     (
@@ -295,7 +298,7 @@ def check_frozen(provider: FactsProvider) -> tuple[Violation, ...]:
         or not _before(acquisition, hydrated_check)
         or not _before(hydrated_check, deployment)
         or not all(
-            _present({_FROZEN_OWNER: owner, _DRIFT_DIFF: drift}.get(path, audit), needle)
+            needle in "\n".join(_lines({_FROZEN_OWNER: owner, _DRIFT_DIFF: drift}.get(path, audit)))
             for path, needle in _DEPLOYED_HASH_FRAGMENTS
         )
         or not all(
