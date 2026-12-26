@@ -481,3 +481,229 @@ def test_a_script_name_only_the_new_spelling_escapes_is_proven_under_a_plain_hom
 
     assert posix_shell_word(script) != script
     assert verdict(command) is Leaf[verdict_is]
+
+
+@pytest.mark.parametrize(
+    ("case", "expect_legacy"),
+    [
+        ("project-unambiguous", True),
+        ("project-colliding", False),
+        ("user-clean-home", True),
+        ("user-home-collision", False),
+        ("root-local-unambiguous", True),
+        ("root-local-colliding", False),
+    ],
+)
+def test_install_and_audit_agree_on_resolved_hook_source_markers(
+    homes, case: str, expect_legacy: bool
+) -> None:
+    """Install (HookIntegrator._get_hook_source_markers) and audit (HookRecordReplay
+    via resolve_hook_source_markers) must resolve identical marker sets (#7884)."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_source_markers import resolve_hook_source_markers
+
+    if case == "project-unambiguous":
+        project = homes.tmp / "project"
+        _write_lock(project, "org/pkg")
+        package = _package(project)
+        lock = LockFile.read(project / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            project,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=False,
+        )
+    elif case == "project-colliding":
+        project = homes.tmp / "project"
+        _write_lock(project, "org/pkg", "other/pkg")
+        package = _package(project)
+        lock = LockFile.read(project / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            project,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=False,
+        )
+    elif case == "user-clean-home":
+        _write_lock(homes.apm_home, "org/pkg")
+        package = _package(homes.apm_home)
+        lock = LockFile.read(homes.apm_home / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, homes.home, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            homes.home,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=True,
+        )
+    elif case == "user-home-collision":
+        _write_lock(homes.apm_home, "org/pkg")
+        _write_lock(homes.home, "other/pkg")
+        package = _package(homes.apm_home)
+        lock = LockFile.read(homes.apm_home / "apm.lock.yaml")
+        install_markers = HookIntegrator._get_hook_source_markers(package, homes.home, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            install_markers[0],
+            _LEAF,
+            homes.home,
+            dependency_ref=package.dependency_ref,
+            lockfile=lock,
+            user_scope=True,
+        )
+    elif case == "root-local-unambiguous":
+        project = homes.tmp / "myproj"
+        project.mkdir()
+        package = SimpleNamespace(install_path=project)
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, "myproj")
+        audit_markers = resolve_hook_source_markers(
+            "_local/myproj",
+            "myproj",
+            project,
+            root_local=True,
+        )
+    else:
+        project = homes.tmp / "pkg"
+        project.mkdir()
+        _write_lock(project, "org/pkg")
+        dep_dir = project / "apm_modules" / "org" / "pkg"
+        dep_dir.mkdir(parents=True)
+        (dep_dir / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+        package = SimpleNamespace(install_path=project)
+        install_markers = HookIntegrator._get_hook_source_markers(package, project, _LEAF)
+        audit_markers = resolve_hook_source_markers(
+            f"_local/{_LEAF}",
+            _LEAF,
+            project,
+            root_local=True,
+        )
+
+    assert install_markers == audit_markers
+    assert bool(install_markers[1]) is expect_legacy
+
+
+def test_hook_record_replay_excludes_root_local_virtual_self_entry(homes) -> None:
+    """A lockfile with local_deployed_files includes a virtual self-entry
+    (local_path='.') in get_all_dependencies(); HookRecordReplay and
+    lockfile_dependency_identities must exclude it without PathTraversalError."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.drift_replay_support import HookRecordReplay
+    from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
+    from apm_cli.integration.hook_ownership import lockfile_dependency_identities
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    project = homes.tmp / "project"
+    project.mkdir()
+    (project / "apm.lock.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "lockfile_version": "1",
+                "dependencies": [{"repo_url": "org/pkg"}],
+                "local_deployed_files": [".claude/settings.json"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    lock = LockFile.read(project / "apm.lock.yaml")
+    assert lock is not None
+    assert any(dep.local_path == "." for dep in lock.get_all_dependencies())
+
+    identities, readable = lockfile_dependency_identities(project)
+    assert readable is True
+    assert identities == [("org/pkg", "org/pkg")]
+
+    target = KNOWN_TARGETS["claude"]
+    scratch = homes.tmp / "scratch"
+    for root in (project, scratch):
+        claude = root / ".claude"
+        claude.mkdir(parents=True, exist_ok=True)
+        (claude / "settings.json").write_text(
+            json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}),
+            encoding="utf-8",
+        )
+        (claude / "apm-hooks.json").write_text(
+            json.dumps(
+                {
+                    "PreToolUse": [
+                        {"_apm_source": "org/pkg", "matcher": "Bash", "hooks": []},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    replay = HookRecordReplay(
+        scratch_root=scratch,
+        project_root=project,
+        specs=merge_hook_config_projection_specs([target]),
+        targets=(target,),
+        tracked=[".claude/settings.json"],
+        lockfile=lock,
+    )
+    expected = json.loads(replay.expected(".claude/settings.json").decode("utf-8"))
+    assert "PreToolUse" in expected
+
+
+def test_prebuilt_leaf_identities_index_matches_single_call_and_scans_once(homes) -> None:
+    """lockfile_leaf_identities builds the leaf index once and matches the single-call path."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.hook_source_markers import (
+        lockfile_leaf_identities,
+        resolve_hook_source_markers,
+    )
+
+    project = homes.tmp / "project"
+    _write_lock(project, "org/alpha", "org/beta", "other/beta")
+    lock = LockFile.read(project / "apm.lock.yaml")
+    assert lock is not None
+
+    calls = 0
+    original_get_deps = lock.get_package_dependencies
+
+    def counting_get_deps():
+        nonlocal calls
+        calls += 1
+        return original_get_deps()
+
+    lock.get_package_dependencies = counting_get_deps  # type: ignore[method-assign]
+    index = lockfile_leaf_identities(lock)
+    assert calls == 1
+
+    repos = ("org/alpha", "org/beta", "other/beta")
+    indexed_results = {}
+    for repo in repos:
+        ref = DependencyReference.parse(repo)
+        marker = dependency_hook_source_marker(ref)
+        leaf = ref.get_install_path(Path("m")).name
+        indexed_results[repo] = resolve_hook_source_markers(
+            marker,
+            leaf,
+            project,
+            dependency_ref=ref,
+            lockfile=lock,
+            leaf_identities=index,
+            user_scope=False,
+        )
+    assert calls == 1  # prebuilt index never re-scans the lockfile per owner
+
+    for repo in repos:
+        ref = DependencyReference.parse(repo)
+        marker = dependency_hook_source_marker(ref)
+        leaf = ref.get_install_path(Path("m")).name
+        direct = resolve_hook_source_markers(
+            marker,
+            leaf,
+            project,
+            dependency_ref=ref,
+            lockfile=lock,
+            user_scope=False,
+        )
+        assert indexed_results[repo] == direct
+    assert calls == 4  # 1 for index + 3 for the direct single-call checks

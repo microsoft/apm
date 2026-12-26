@@ -18,6 +18,7 @@ from apm_cli.install.outcome import (
     apply_install_command_outcome,
     diagnostic_error_count,
     finalize_install_result,
+    report_refusal_reason,
 )
 from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.themed_console import _rich_blank_line
@@ -58,6 +59,7 @@ def render_install_result_failure_summary(
         diagnostics = result.diagnostics
         if diagnostics is not None and getattr(diagnostics, "has_diagnostics", False):
             diagnostics.render_summary()
+        report_refusal_reason(logger, result)
         logger.install_summary(
             apm_count=result.installed_count,
             mcp_count=0,
@@ -129,6 +131,7 @@ def render_post_install_summary(
             force=force,
         )
     apply_install_command_outcome(result)
+    report_refusal_reason(logger, result)
     refused = False
     if result.disposition is InstallDisposition.DRY_RUN:
         # A block verdict this dry run showed means the real run is refused and

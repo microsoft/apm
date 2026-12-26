@@ -790,6 +790,11 @@ def _integrate_materialization(
             diagnostics,
             package=dep_key,
             install_spec=_reinstall_spec(dep_ref),
+            suppress_step=(
+                ctx.source_root is not None
+                and Path(ctx.source_root).resolve() != Path(ctx.project_root).resolve()
+            )
+            or (ctx.target_decision is not None and ctx.target_decision.from_flag),
         ):
             ctx.package_deployed_files[dep_key] = []
             return deltas
@@ -854,6 +859,8 @@ def _integrate_materialization(
         if int_result.get("parked_native"):
             deltas["installed"] = 0
         ctx.package_deployed_files[dep_key] = int_result["deployed_files"]
+        if int_result.get("hooks_contributed"):  # merged hook entries own no file (#7570)
+            ctx.hook_deploying_keys.add(dep_key)
         if deltas["installed"]:
             # Only a real integration names a kept-out declared skill; a no-op replay is silent.
             from apm_cli.integration.skill_package_routing import report_shadowed_declared_skills

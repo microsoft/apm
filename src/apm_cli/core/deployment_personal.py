@@ -232,6 +232,22 @@ def writing_for(*targets: str) -> Iterator[None]:
         _WRITER.reset(token)
 
 
+def team_row_under_personal_write(session: Any, value: str) -> bool:
+    """Whether the enclosed deploy writes only for personal harnesses and the lockfile,
+    the team's record, claims *value* (#7697: the lock wins). adopt_personal_receipts
+    claims a personal-only path with this clone's own receipt record, so a claim no
+    receipt record holds is the lock's."""
+    if session is None or not personal_writer(*_WRITER.get()):
+        return False
+    # A receipt record is the session's record under its own locator key: one lookup
+    # per claim, never a scan of every receipt (cost O(claims), not O(claims * receipts)).
+    records = session._records
+    return any(
+        records.get(getattr(getattr(claim, "locator", None), "key", None)) is not claim
+        for claim in session._claims.get(value, ())
+    )
+
+
 def personal_force_replaced(rel_path: str, target_path: Path | None = None) -> str | None:
     """The one line naming a file a personal harness's --force write replaces (#6608 J
     note 1): --force may overwrite an untracked file the developer wrote, never silently.

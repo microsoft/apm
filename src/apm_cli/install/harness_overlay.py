@@ -618,8 +618,8 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         if not writers or not writers <= personal:
             continue
         if not conflict.untrusted:
-            for name in writers:
-                dropped.setdefault(name, []).append(conflict.path)
+            for name in writers:  # the path, and the skill folder it moves aside with (#7712)
+                dropped.setdefault(name, []).append((conflict.path, conflict.directory))
         elif _team_owner(conflict.path, owners) is not None:
             # INT (c), #5955: a personal file that would replace a team-owned one at
             # the same path is refused; the team's bytes are never changed.
@@ -629,7 +629,9 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         return False
     ctx.targets = [t for t in ctx.targets if t.name not in {*dropped, *collided}]
     ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in {*dropped, *collided})
-    name_conflict_withholds(ctx.logger, dropped, collided)
+    name_conflict_withholds(
+        ctx.logger, dropped, collided, legacy=bool(getattr(ctx, "legacy_skill_paths", False))
+    )
     return True
 
 
@@ -841,8 +843,12 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             # Own .apm/ outputs reconcile every run (`local`): a removed source is retired.
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
-        # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())})
+        # Local .apm/ outputs of this run are routed next (route_personal_local). A member
+        # this run kept on disk unwritten (its folder kept for an edit) is still shipped (#7911).
+        kept = getattr(ctx, "kept_deployed_values", None) or ()
+        retired = retire_personal(
+            root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())}, kept=kept
+        )
         name_kept_personal(ctx, retired)
         from apm_cli.core.receipt_orphans import release_team_replaced
 
