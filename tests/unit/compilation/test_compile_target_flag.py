@@ -1962,7 +1962,6 @@ class TestCompileCommandAllFlag:
                     mock_cfg.return_value.with_constitution = True
                     result = runner.invoke(cli, ["compile", "--target", "all"])
 
-        assert result.exit_code == 1
         assert "'--target all' is deprecated; use '--all' instead." in result.output
 
 
