@@ -183,6 +183,11 @@ class APMFileHandler:
         self.debounce_delay = 1.0  # 1 second debounce
         self.reported_failure: tuple[int, int, int] | None = None
         self.empty_recheck: threading.Timer | None = None
+        self._empty_rechecks: dict[str, threading.Timer] = {}
+        self._empty_recheck_tokens: dict[str, object] = {}
+        self._pending_empty: set[str] = set()
+        self._in_flight_signatures: dict[str, tuple[tuple[int, int, int] | None, object]] = {}
+        self._pending_lock = threading.Lock()
         self.rebuilding = threading.Lock()
         self._missing_manifest_warned = False
         self.root = Path(root).resolve() if root is not None else None
@@ -258,34 +263,80 @@ class APMFileHandler:
             if src_path:
                 self.logger.verbose_detail(f"Skipping non-primitive change: {basename}")
             return
-        saved = _save_signature(src_path) if is_manifest else None
-        if saved is not None and saved[2] == 0:
-            # An editor's truncate, mid-save: the write that completes it rebuilds (#7520);
-            # still empty when the debounce window ends, it is judged as main judges it.
-            self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
-            self._recheck_when_settled(src_path, saved)
-            return
-        current_time = time.time()
-        if current_time - self.last_compile < self.debounce_delay:
-            return
-        self.last_compile = current_time
-        self._recompile(src_path)
+        with self._pending_lock:
+            saved = _save_signature(src_path)
+            entry = self._in_flight_signatures.get(src_path)
+            if entry is not None and entry[0] == saved:
+                return
+            if saved is not None and saved[2] == 0:
+                # An editor's truncate, mid-save: the write that completes it rebuilds (#7520, #7978);
+                # still empty when the debounce window ends, it is judged as main judges it.
+                self.logger.verbose_detail(f"Skipping {basename} mid-save (empty)")
+                self._pending_empty.add(src_path)
+                self._recheck_when_settled(src_path, saved)
+                return
+            current_time = time.time()
+            if current_time - self.last_compile < self.debounce_delay:
+                return
+            self._clear_pending_recheck(src_path)
+            token = object()
+            self._in_flight_signatures[src_path] = (saved, token)
+            self.last_compile = current_time
+        self._recompile_with_reservation(src_path, token)
+
+    def _clear_pending_recheck(self, src_path: str) -> None:
+        self._pending_empty.discard(src_path)
+        self._empty_recheck_tokens.pop(src_path, None)
+        previous = self._empty_rechecks.pop(src_path, None)
+        if previous is not None:
+            previous.cancel()
 
     def _recheck_when_settled(self, src_path: str, saved: tuple[int, int, int]) -> None:
-        """One deferred re-check at the end of the debounce window, re-armed by each event."""
-        if self.empty_recheck is not None:
-            self.empty_recheck.cancel()
-        self.empty_recheck = threading.Timer(
-            self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved)
+        """One deferred re-check per path at the end of the debounce window."""
+        previous = self._empty_rechecks.pop(src_path, None)
+        if previous is not None:
+            previous.cancel()
+        token = object()
+        self._empty_recheck_tokens[src_path] = token
+        timer = threading.Timer(
+            self.debounce_delay, self._rebuild_if_unchanged, (src_path, saved, token)
         )
-        self.empty_recheck.daemon = True
-        self.empty_recheck.start()
+        timer.daemon = True
+        self._empty_rechecks[src_path] = timer
+        self.empty_recheck = timer
+        timer.start()
 
-    def _rebuild_if_unchanged(self, src_path: str, saved: tuple[int, int, int]) -> None:
-        if _save_signature(src_path) != saved:
-            return  # a later write completed the save, and its own event rebuilt it
-        self.last_compile = time.time()
-        self._recompile(src_path)
+    def _rebuild_if_unchanged(
+        self, src_path: str, saved: tuple[int, int, int], token: object | None = None
+    ) -> None:
+        with self._pending_lock:
+            if token is not None and self._empty_recheck_tokens.get(src_path) is not token:
+                return  # a newer event re-armed or cleared this path before acquiring the lock
+            self._empty_rechecks.pop(src_path, None)
+            self._empty_recheck_tokens.pop(src_path, None)
+            still_pending = src_path in self._pending_empty
+            self._pending_empty.discard(src_path)
+            current = _save_signature(src_path)
+            if current is None:
+                return  # file vanished or moved away before the timer settled
+            if current != saved and not still_pending:
+                return  # a later write completed the save, and its own event rebuilt it
+            entry = self._in_flight_signatures.get(src_path)
+            if entry is not None and entry[0] == current:
+                return
+            token = object()
+            self._in_flight_signatures[src_path] = (current, token)
+            self.last_compile = time.time()
+        self._recompile_with_reservation(src_path, token)
+
+    def _recompile_with_reservation(self, changed_file: str, token: object) -> None:
+        try:
+            self._recompile(changed_file)
+        finally:
+            with self._pending_lock:
+                entry = self._in_flight_signatures.get(changed_file)
+                if entry is not None and entry[1] is token:
+                    self._in_flight_signatures.pop(changed_file, None)
 
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
