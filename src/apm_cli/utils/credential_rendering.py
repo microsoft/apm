@@ -1472,36 +1472,90 @@ _BRANCH_WORD_RE = re.compile(
 )
 
 
-def _reads_as_dotless_host(rest: str) -> bool:
-    """True when *rest* (the text after a URL's last "@") starts with a dotless host: a
-    word that is no version tag or branch name, followed by "/<owner>/<repo>". A long user
-    before such a host is held as before a dotted one (QL on #8024)."""
-    word, _, path = re.split(r"[?#]", rest, maxsplit=1)[0].partition("/")
+# A run as long as a personal access token: never a user name or a host label.
+_PAT_LENGTH_RUN_RE = re.compile(r"[A-Za-z0-9_-]{40,}")
+# A host name with no dot, such as an intranet server.
+_DOTLESS_HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+# A 4-part IPv4 literal.
+_IPV4_RE = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+# The last label of a dotted host name: it starts with a letter (release.2026 is a ref).
+_ALPHA_LABEL_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+
+
+def _without_port(head: str) -> str:
+    """*head* without a trailing numeric ``:port``."""
+    return re.sub(r":\d{1,5}$", "", head)
+
+
+def _tail_host_with_path(tail: str) -> bool | None:
+    """Whether *tail* (the text after a URL's last "@", before "?" or "#") reads as a
+    host followed by a path; ``None`` when no path follows, for the caller to judge.
+
+    A git ref never holds ":", so a head with a numeric port is a host. A version tag or
+    a branch name is a ref, even with a path after it. A dotless head counts only before
+    "/<owner>/<repo>" (#8045).
+    """
+    head, slash, path = tail.partition("/")
+    if not slash or not path:
+        return None
+    host = _without_port(head)
+    if host != head:
+        return True
+    if _VERSION_TAG_RE.fullmatch(host) or _BRANCH_WORD_RE.fullmatch(host):
+        return False
+    if _reads_as_host(head):
+        return True
     owner, _, repo = path.partition("/")
-    return (
-        bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", word))
-        and bool(owner and repo.split("/", 1)[0])
-        and not _VERSION_TAG_RE.fullmatch(word)
-        and not _BRANCH_WORD_RE.fullmatch(word)
-    )
+    return bool(_DOTLESS_HOST_RE.fullmatch(host) and owner and repo.split("/", 1)[0])
+
+
+def _tail_host_without_path(tail: str) -> bool:
+    """Whether *tail*, with no path, reads as a host: a numeric port, ``localhost``, an
+    IP literal, or a dotted name whose last label starts with a letter and which is no
+    version tag. A dotted ref such as ``release.2026`` is no host (#8045)."""
+    host = _without_port(tail)
+    if host != tail:
+        return True
+    if host.lower() == "localhost" or _IPV4_RE.fullmatch(host):
+        return True
+    if host.startswith("[") and host.endswith("]"):
+        return True
+    if "." in host and not _VERSION_TAG_RE.fullmatch(host):
+        return bool(_ALPHA_LABEL_RE.fullmatch(host.rsplit(".", 1)[1]))
+    return False
+
+
+def _cut_reads_as_credential(url: str, cut: str) -> bool:
+    """Whether the userinfo-shaped *cut* of *url* is a credential, not a package's
+    ``host[:port]/owner/repo@ref`` (#8045). A "@" is a userinfo's end only when what
+    follows it reads as a host; otherwise it starts a ref, and the word holds none."""
+    if ":" in cut and not cut.partition(":")[2].isdigit():
+        return True  # a "user:secret": only a port is all digits
+    before_at = url.partition("://")[2][len(cut) :].partition("@")[0]
+    segments = [part for part in re.split(r"[?#]", before_at)[0].split("/") if part]
+    if len(segments) < 2:
+        return True  # a package names "/<owner>/<repo>" before its "@ref"
+    if _PACKAGE_TOKEN_RE.search(cut) or _PAT_LENGTH_RUN_RE.search(cut):
+        return True  # a token shape, or a run as long as a token, whatever follows
+    if url.partition("://")[2][len(cut) :].count("@") >= 2:
+        return True  # a second "@": the first one closed a userinfo
+    tail = re.split(r"[?#]", url.rpartition("@")[2], maxsplit=1)[0]
+    with_path = _tail_host_with_path(tail)
+    return _tail_host_without_path(tail) if with_path is None else with_path
 
 
 def _cut_userinfo(url: str) -> bool:
     """A userinfo the URL parser cuts short at a "/", "?" or "#": the cut part reads as one
-    by SECRET_RE's URL rules (a "user:secret", a long or token-shaped user), so a
-    "host/path@ref" holds none (5055803632). A long user without a password counts only
-    before a host, never before a path's "@ref" (5056298921)."""
+    by SECRET_RE's URL rules (a "user:secret", a long or token-shaped user) and is not a
+    package's host: see :func:`_cut_reads_as_credential`. A ``host:port/owner/repo@ref``
+    or ``host/owner/repo@release.2026`` holds none (#8045)."""
     if _hidden_userinfo(url) is None:
         return False
     cut = re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0]
     authority = f"://{cut}@"
     if redact_secrets(authority) == authority:
         return False
-    rest = url.rpartition("@")[2]
-    after = re.split(r"[/?#]", rest, maxsplit=1)[0]
-    if ":" in cut or _reads_as_dotless_host(rest):
-        return True
-    return _reads_as_host(after) and not _VERSION_TAG_RE.fullmatch(after)
+    return _cut_reads_as_credential(url, cut)
 
 
 def _parse_missed_credential(form: str) -> bool:

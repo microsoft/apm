@@ -585,3 +585,124 @@ def test_both_url_spellings_get_one_verdict(rest: str, held: bool) -> None:
     }
 
     assert verdicts == {"https://": held, "//": held}
+
+
+# #8045: a package on a host the parser cannot read (a dotless name, a port) has its
+# "@ref" read as the end of a userinfo; the word is still a package, kept as typed.
+_TOKEN36 = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+_PAT40 = "0123456789abcdef0123456789abcdef01234567"
+_REFS_8045 = ["@release.2026", "@v1", "@v1.2.3", "@main", "@1.0", "@rel-2026.1"]
+_REFS_8045 += ["@feature/x", "@abc1234"]
+_LOOSENED_8045 = [
+    f"{spelling}{host}/owner/repo{ref}"
+    for spelling in ("https://", "//", "%20https://")
+    for host in ("gitserver:8443", "corporategitserver", "host:2222")
+    for ref in _REFS_8045
+    if host != "corporategitserver" or ref in ("@release.2026", "@rel-2026.1")
+]
+
+
+@pytest.mark.parametrize("word", _LOOSENED_8045)
+def test_a_package_on_a_dotless_or_ported_host_keeps_its_ref(word: str) -> None:
+    """#8045: "host:port/owner/repo@ref" and "host/owner/repo@release.2026" hold no
+    credential: a ref follows the "@", not a host, so the word is kept as typed."""
+    assert recorded_package(word) == word
+
+
+_HOSTS_8045 = {
+    "P": "gitserver:8443/owner/repo",
+    "D": "corporategitserver/owner/repo",
+    "S1": "git.corp.com:8443/owner/repo",
+    "S2": "git.corp.com/owner/repo",
+    "G": "github.com/owner/repo",
+    "I": "10.0.0.5:8443/owner/repo",
+}
+_GRID_REFS = ["", *_REFS_8045, "@staging/a/b"]
+
+
+@pytest.mark.parametrize("ref", _GRID_REFS, ids=[ref or "no-ref" for ref in _GRID_REFS])
+@pytest.mark.parametrize("host", sorted(_HOSTS_8045))
+def test_a_package_url_gets_one_verdict_in_both_spellings_whatever_its_ref(
+    host: str, ref: str
+) -> None:
+    """#8045: every package URL with a ref is kept, as on 1.0.1, in both spellings. A
+    ref whose first segment reads as a dotless host with a path ("@staging/a/b") stays
+    held behind a host the parser cannot read (#8046)."""
+    held = ref == "@staging/a/b" and host in ("P", "D")
+    verdicts = {
+        spelling: recorded_package(f"{spelling}{_HOSTS_8045[host]}{ref}") == UNPRINTED_PACKAGE
+        for spelling in ("https://", "//")
+    }
+
+    assert verdicts == {"https://": held, "//": held}
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "http://localhost:8080/owner/repo",
+        "http://localhost:8080/owner/repo@main",
+        "http://localhost:8080/owner/repo@release.2026",
+        "github.com/owner/repo@v1.2.3",
+        "owner/repo",
+        "owner/repo@main",
+        "owner/repo@release.2026",
+        "owner/repo@staging/a/b",
+        "corporategitserver/o@main",
+        "microsoft-enterprise/apm-pkgs@main",
+        "AbCdEfGhIjKlMnOpQrSt/uv@main",
+    ],
+)
+def test_a_package_without_a_scheme_or_on_localhost_is_kept(word: str) -> None:
+    """#8045: shorthand, host-qualified and localhost packages keep every ref as typed."""
+    assert recorded_package(word) == word
+
+
+@pytest.mark.parametrize(
+    ("word", "held"),
+    [
+        ("https://user:pw123456@github.com/o/r", True),
+        ("https://user:pw123456@gitserver:8443/o/r@main", True),
+        (f"https://{_TOKEN36}@github.com/o/r", True),
+        (f"{_TOKEN36}@github.com/o/r", True),
+        ("user:pat123456@git.corp.com/o/r", True),
+        ("https://user:se/cret@github.com/o/r", True),
+        (f"https://{_LONG_USER}/uv@github.com/o/r", True),
+        (f"//{_LONG_USER}/uv@host/o/r", True),
+        (f"//{_LONG_USER}/uv@host:2222/o/r", True),
+        (f"https://user:{_TOKEN36}/x@github.com", True),
+        (f"https://user:{_PAT40}/x@github.com", True),
+        (f"https://{_PAT40}/x@main", True),
+        (f"https://gitserver:8443/{_TOKEN36}/repo@main", True),
+        ("https://gitserver:8443/owner/repo@main?token=abc", True),
+        (_TOKEN36, True),
+        ("https://user:se/cret@github.com", True),
+        (f"https://{_LONG_USER}/uv@release.2026", True),
+        ("//alice.smith:1234/x@github.com/o/r", False),
+        (f"https://{_LONG_USER}/uv@github.com", True),
+        (f"//{_LONG_USER}/uv@github.com", True),
+        (f"https://{_LONG_USER}/uv@10.0.0.5", True),
+        (f"https://{_LONG_USER}/uv@github.com:443", True),
+        (f"https://{_LONG_USER}/uv@localhost", True),
+        (f"https://{_LONG_USER}/uv@github.com#f", True),
+        ("https://user:1234/x@github.com", True),
+        ("https://user:1234/x@main", True),
+        (f"https://{_LONG_USER}/uv@github.com/owner/repo@main", True),
+        ("https://user:1234/x@gitserver:8443/owner/repo@main", True),
+        ("https://user:1234/x@host:2222", True),
+        (f"//{_LONG_USER}/uv@gitserver:8443/o", True),
+        ("https://user:1234/x@intranet", True),
+        ("https://user:se/cr/et@main", True),
+        ("https://user:1234/a/b@host:2222", True),
+        ("https://user:1234/a/b@host:2222/o", True),
+        ("https://user:1234/a/b@github.com/owner/repo@main", True),
+    ],
+    ids=[f"C{n:02d}" for n in range(1, 36)],
+)
+def test_a_credential_before_a_ref_or_a_host_is_held(word: str, held: bool) -> None:
+    """#8045: loosening a package's "@ref" frees no credential. A "user:secret", a token
+    shape or a run as long as a token, a second "@", a host (a port makes one) after
+    the "@", or no "/<owner>/<repo>" before it, each keeps the word held. C18 (a dotted
+    "user:port" the parser reads as a host) stays kept, as on 1.0.1 (#8046). C32-C35
+    are a "user:secret", a host with a port and a second "@" after "/<owner>/<repo>"."""
+    assert (recorded_package(word) == UNPRINTED_PACKAGE) is held
