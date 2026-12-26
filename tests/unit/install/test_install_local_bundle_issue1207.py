@@ -1013,15 +1013,66 @@ class TestPluginRootBundleMcpRefusal:
         assert ("add 'claude' to targets in apm.yml" in output) is step, output
         assert '- path: "./bundle"' in output, output
 
-    def test_bare_folder_name_declares_with_dot_slash_prefix(self, tmp_path: Path) -> None:
-        """A bare folder name must print as ./name, or the declaration reads
-        as a package name instead of a local path (#8055 review)."""
+    @pytest.mark.parametrize(
+        ("bundle_arg", "declared"),
+        [
+            ("my-plugin", "./my-plugin"),
+            ("my-plugin/", "./my-plugin/"),
+            ("sub/my-plugin", "./sub/my-plugin"),
+            ("./my-plugin", "./my-plugin"),
+            ("../my-plugin", "../my-plugin"),
+            ("~/my-plugin", "~/my-plugin"),
+        ],
+    )
+    def test_folder_declares_as_a_local_path(
+        self, tmp_path: Path, bundle_arg: str, declared: str
+    ) -> None:
+        """A folder that is not already a local path must print with ./, or
+        the declaration reads as a package name instead of the folder beside
+        apm.yml (#8055 review): a bare name, a trailing slash and a nested
+        relative path all need the prefix."""
         from apm_cli.install.errors import DirectDependencyError
+        from apm_cli.models.dependency.reference import DependencyReference
 
         bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
         dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
         with pytest.raises(DirectDependencyError) as excinfo:
-            self._refuse(tmp_path, bundle, "my-plugin", dep, [KNOWN_TARGETS["claude"]])
+            self._refuse(tmp_path, bundle, bundle_arg, dep, [KNOWN_TARGETS["claude"]])
         output = str(excinfo.value)
-        assert '- path: "./my-plugin"' in output, output
+        assert f'- path: "{declared}"' in output, output
+        assert DependencyReference.is_local_path(declared), declared
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("recorded", [True, False], ids=["copilot-recorded", "empty-team"])
+    def test_inferred_team_prints_the_complete_targets_line(
+        self, tmp_path: Path, recorded: bool
+    ) -> None:
+        """No targets: in apm.yml, but git records a team without claude: the
+        overlay's MCP decision drops the printed --target claude, so the
+        steps must print the whole targets line to add, recorded team and
+        claude together, or following them loses the recorded team (#8055
+        review)."""
+        import subprocess
+
+        from apm_cli.install.errors import DirectDependencyError
+
+        subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+        (tmp_path / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+        if recorded:
+            marker = tmp_path / ".github" / "prompts" / "x.prompt.md"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("x\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "-C", str(tmp_path), "add", ".github/prompts/x.prompt.md"], check=True
+            )
+        (tmp_path / "apm.yml").write_text(
+            "name: consumer\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
+        )
+        bundle = types.SimpleNamespace(is_archive=False, source_dir=tmp_path, temp_dir=None)
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        with pytest.raises(DirectDependencyError) as excinfo:
+            self._refuse(tmp_path, bundle, "./bundle", dep, [KNOWN_TARGETS["claude"]])
+        output = str(excinfo.value)
+        expected = "targets: [copilot, claude]" if recorded else "targets: [claude]"
+        assert f"add '{expected}' to apm.yml" in output, output
+        assert '- path: "./bundle"' in output, output

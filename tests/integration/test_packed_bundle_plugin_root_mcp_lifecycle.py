@@ -482,3 +482,119 @@ def test_printed_chmod_names_only_the_command_path(
             [str(server_path)], cwd=consumer, env=env, text=True, capture_output=True, check=False
         )
         assert started.returncode == 0, started.stdout + started.stderr
+
+
+@pytest.mark.parametrize(
+    ("case", "targets_step"),
+    [
+        ("git-explicit-copilot", "add 'claude' to targets in apm.yml"),
+        ("git-inferred-copilot", "add 'targets: [copilot, claude]' to apm.yml"),
+        ("git-explicit-claude", None),
+        ("user-scope", None),
+    ],
+)
+def test_printed_steps_install_whole_for_every_team_shape(
+    tmp_path: Path, apm_binary_path: Path, case: str, targets_step: str | None
+) -> None:
+    """Every printed step, run as printed, installs the plugin whole (#8055).
+
+    In a git checkout whose team -- declared in apm.yml or inferred from
+    what git records -- omits claude, the overlay drops the printed
+    ``--target claude`` from the MCP write, so the steps must add claude
+    to the team first (the whole line when the team is inferred). With
+    claude already a team target, and in user scope, no targets step is
+    printed and none is needed.
+    """
+    runner, env, producer, consumer = _world(tmp_path, apm_binary_path)
+    bundle = _pack(runner, producer, env, archive=False)
+    shutil.copytree(bundle, consumer / bundle.name)
+    home = Path(env["HOME"])
+    (home / ".claude").mkdir(exist_ok=True)
+
+    if case == "user-scope":
+        manifest = home / ".apm" / "apm.yml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(
+            "name: consumer\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm: []\n",
+            encoding="utf-8",
+        )
+        config = home / ".claude.json"
+        skill = home / ".claude" / "skills" / "hello" / "SKILL.md"
+        configured = runner.run(
+            ("config", "set", "policy-source", env["APM_POLICY_SOURCE"]),
+            cwd=consumer,
+            env=env,
+        )
+        assert configured.returncode == 0, configured.stdout + configured.stderr
+        install_args = ("install", "-g", "--target", "claude", f"./{bundle.name}")
+    else:
+        subprocess.run(["git", "init", "--quiet", str(consumer)], check=True)
+        manifest = consumer / "apm.yml"
+        if case == "git-inferred-copilot":
+            (consumer / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+            marker = consumer / ".github" / "prompts" / "x.prompt.md"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("x\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "-C", str(consumer), "add", ".github/prompts/x.prompt.md"], check=True
+            )
+            manifest.write_text(
+                "name: consumer\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
+            )
+        else:
+            declared_targets = "[copilot]" if case == "git-explicit-copilot" else "[claude]"
+            manifest.write_text(
+                f"name: consumer\nversion: 1.0.0\ntargets: {declared_targets}\n"
+                "dependencies:\n  apm: []\n",
+                encoding="utf-8",
+            )
+        config = consumer / ".mcp.json"
+        skill = consumer / ".claude" / "skills" / "hello" / "SKILL.md"
+        install_args = ("install", "--target", "claude", f"./{bundle.name}")
+    before = manifest.read_bytes()
+
+    refused = runner.run(install_args, cwd=consumer, env=env)
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert "Nothing was installed" in output, output
+    assert manifest.read_bytes() == before, output
+    assert not config.exists(), output
+    if targets_step is None:
+        assert "to targets in apm.yml" not in output, output
+        assert "add 'targets:" not in output, output
+    else:
+        assert targets_step in output, output
+
+    # Run every printed step exactly: extract/chmod when printed, the
+    # manifest edits (declare the folder, join the team), then the
+    # printed apm install command.
+    for prefix in ("python3 -m zipfile -e", "chmod +x"):
+        printed = _printed_step(output, prefix)
+        if printed is not None:
+            _run_printed(printed, consumer, env)
+    declared = re.search(r"- path: (\".*?\")'", output)
+    assert declared, output
+    document = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    document["dependencies"]["apm"] = [{"path": json.loads(declared.group(1))}]
+    if "add 'claude' to targets in apm.yml" in output:
+        document["targets"] = [*document["targets"], "claude"]
+    else:
+        whole_line = re.search(r"add '(targets: \[[^\]]+\])' to apm\.yml", output)
+        if whole_line:
+            document["targets"] = yaml.safe_load(whole_line.group(1))["targets"]
+    manifest.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    remedy = re.search(r"'(apm install [^']+)' to install the plugin whole", output)
+    assert remedy, output
+    installed = runner.run(tuple(shlex.split(remedy.group(1))[1:]), cwd=consumer, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    assert skill.is_file(), installed.stdout + installed.stderr
+    servers = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
+    assert "${CLAUDE_PLUGIN_ROOT}" not in json.dumps(servers["repro"]), servers
+    server_path = Path(
+        servers["repro"]["command"].replace("${CLAUDE_PROJECT_DIR:-.}", str(consumer))
+    )
+    assert server_path.is_file(), servers
+    if case in ("git-explicit-copilot", "git-inferred-copilot"):
+        final = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        assert final["targets"] == ["copilot", "claude"], final

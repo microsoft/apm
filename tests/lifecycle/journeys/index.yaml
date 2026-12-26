@@ -2454,7 +2454,7 @@ journeys:
     oracles:
     - O5
   - n: 35
-    cmd: extract the bundle, chmod the server, declare the folder (step 34's printed manual steps)
+    cmd: extract the bundle, chmod the server, declare the folder and add claude to targets (step 34's printed manual steps)
     kind: shell
     exit: 0
     key_lines: []

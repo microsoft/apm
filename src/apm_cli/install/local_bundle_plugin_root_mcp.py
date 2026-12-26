@@ -79,37 +79,65 @@ def refuse_plugin_root_bundle_mcp(
 
 
 def _declared_folder(bundle_arg: str) -> str:
-    """The folder as a local-path declaration: a bare name needs ``./``.
+    """The folder as a local-path declaration, ``./``-prefixed when needed.
 
-    Without the prefix the printed ``- path:`` value reads as a package
-    name, not the folder beside apm.yml the steps just named.
+    A value ``DependencyReference.is_local_path`` does not recognise -- a
+    bare name, ``my-plugin/``, ``sub/my-plugin`` -- reads in the printed
+    ``- path:`` as a package name, not the folder beside apm.yml the steps
+    just named.
     """
-    if bundle_arg and not re.search(r"[/\\]", bundle_arg) and not bundle_arg.startswith("~"):
+    from ..models.dependency.reference import DependencyReference
+
+    if bundle_arg and not DependencyReference.is_local_path(bundle_arg):
         return f"./{bundle_arg}"
     return bundle_arg
 
 
 def _claude_target_step(manifest_path: Path, project_root: Path, *, user_scope: bool) -> str:
-    """The add-claude-to-targets step a git project's declared route needs.
+    """The add-claude-to-targets step the declared route needs, if any.
 
-    Inside git the team's apm.yml ``targets:`` decides deployment, so when
-    it omits claude the declared folder would never deploy there; outside
-    git, in user scope, or with no explicit declaration, the printed
-    ``--target claude`` install already selects it.
+    The printed follow-up is ``apm install --target claude``; whether that
+    run's MCP write reaches claude is the overlay's own decision
+    (``mcp_service_decision``, the exact projection of
+    ``team_service_decision``), for a declared ``targets:`` and for a team
+    inferred from git alike. When it drops claude, the steps must first
+    make claude a team target: an explicit list just gains claude, while
+    an inferred team has no line to edit, so the whole ``targets:`` line
+    is printed, recorded team and claude together. Outside git, in user
+    scope, or in a new project the printed install already selects claude.
     """
     if user_scope:
         return ""
-    from .overlay_state import in_git_checkout
+    from types import SimpleNamespace
 
-    if not in_git_checkout(project_root):
-        return ""
-    from ..models.manifest_targets import read_manifest_target_declaration
+    from ..core.scope import InstallScope
+    from ..core.target_detection import FLAG_TARGET_SOURCE, EffectiveTargetDecision
+    from ..models.apm_package import APMPackage
+    from .overlay_services import mcp_service_decision
+    from .team_split import manifest_split
 
-    declaration = read_manifest_target_declaration(manifest_path, lenient=True)
-    if declaration is None or not declaration.explicit:
+    try:
+        package = APMPackage.from_apm_yml(manifest_path, create_config=False)
+        split = manifest_split(project_root, package, "claude")
+        decision = EffectiveTargetDecision("claude", FLAG_TARGET_SOURCE)
+        ctx = SimpleNamespace(
+            project_root=project_root,
+            scope=InstallScope.PROJECT,
+            apm_package=package,
+            target_decision=decision,
+            target_override="claude",
+            # The follow-up run's stated harness outside the team is its
+            # personal harness, as the targets phase would record it.
+            personal_targets=split.outside,
+        )
+        served = mcp_service_decision(ctx, decision, package)
+    except Exception:  # an unreadable manifest never masks the refusal
         return ""
-    if "claude" in declaration.canonical:
+    if served is not None and "claude" in (served.canonical_targets or ()):
         return ""
+    if split.mode == "inferred":
+        recorded = [name for name in split.declared or () if name != "claude"]
+        return f", then add 'targets: [{', '.join([*recorded, 'claude'])}]' to apm.yml"
     return ", then add 'claude' to targets in apm.yml"
 
 
