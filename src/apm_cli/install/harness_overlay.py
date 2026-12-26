@@ -445,9 +445,9 @@ def saved_personal_notice(resolved, ctx) -> str | None:
     if not personal:
         return None
     harnesses = ", ".join(personal)
+    remedies = "; ".join(f"apm targets remove {h} --local" for h in personal)
     return (
-        f"Re-applied saved personal harness(es): {harnesses}. "
-        "To stop re-applying one, run: apm targets remove <harness> --local"
+        f"Re-applied saved personal harness(es): {harnesses}. To stop re-applying, run: {remedies}"
     )
 
 

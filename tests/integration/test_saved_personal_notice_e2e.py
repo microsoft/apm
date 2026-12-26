@@ -13,7 +13,10 @@ from apm_cli.lens.ci_scope import CI_ENV_VARS
 pytestmark = [pytest.mark.e2e, pytest.mark.promise("P-INV-I5")]
 
 TIMEOUT = 180
-NOTICE_REMEDY = "apm targets remove <harness> --local"
+EXPECTED_NOTICE = (
+    "Re-applied saved personal harness(es): cursor. "
+    "To stop re-applying, run: apm targets remove cursor --local"
+)
 
 
 def _cli_env(home_dir: Path) -> dict[str, str]:
@@ -101,7 +104,7 @@ def test_install_target_announces_saved_personal_and_clears_after_local_remove(
     clean_res = _run(apm_binary_path, consumer, home_dir, "install", "--target", "opencode")
     assert clean_res.returncode == 0, f"{clean_res.stdout}\n{clean_res.stderr}"
     clean_out = clean_res.stdout + clean_res.stderr
-    assert NOTICE_REMEDY not in clean_out
+    assert "Re-applied saved personal" not in clean_out
 
     # Commit the lockfile so opencode is inferred as the team set (#7072 repro).
     _git_commit_all(consumer, "commit lockfile")
@@ -114,8 +117,7 @@ def test_install_target_announces_saved_personal_and_clears_after_local_remove(
     saved_res = _run(apm_binary_path, consumer, home_dir, "install", "--target", "opencode")
     assert saved_res.returncode == 0, f"{saved_res.stdout}\n{saved_res.stderr}"
     saved_out = saved_res.stdout + saved_res.stderr
-    assert saved_out.count(NOTICE_REMEDY) == 1, saved_out
-    assert "cursor" in saved_out
+    assert saved_out.count(EXPECTED_NOTICE) == 1, saved_out
     assert (consumer / ".opencode").exists()
     assert (consumer / ".cursor").exists()
 
@@ -126,4 +128,5 @@ def test_install_target_announces_saved_personal_and_clears_after_local_remove(
     after_res = _run(apm_binary_path, consumer, home_dir, "install", "--target", "opencode")
     assert after_res.returncode == 0, f"{after_res.stdout}\n{after_res.stderr}"
     after_out = after_res.stdout + after_res.stderr
-    assert NOTICE_REMEDY not in after_out
+    assert "Re-applied saved personal" not in after_out
+    assert not (consumer / ".cursor").exists()

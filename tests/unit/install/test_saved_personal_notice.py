@@ -36,7 +36,7 @@ def test_saved_personal_notice_lists_reapplied_harnesses_and_remedy() -> None:
     msg = saved_personal_notice(resolved, ctx)
     assert msg is not None
     assert "claude, cursor" in msg
-    assert "apm targets remove <harness> --local" in msg
+    assert "apm targets remove claude --local; apm targets remove cursor --local" in msg
 
 
 def test_saved_personal_notice_silent_when_not_saved_or_empty() -> None:
