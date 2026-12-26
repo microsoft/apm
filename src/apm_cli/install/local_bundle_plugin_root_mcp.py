@@ -163,7 +163,11 @@ def _archive_stem(bundle_arg: str, bundle_info: Any) -> str:
         if lowered.endswith(suffix):
             name = name[: -len(suffix)]
             break
-    name = re.sub(r"\.{2,}", "-", name).strip(" .-")
+    name = re.sub(r"\.{2,}", "-", name)
+    while name[:1] in (" ", ".", "-"):
+        name = name.removeprefix(name[:1])
+    while name[-1:] in (" ", ".", "-"):
+        name = name.removesuffix(name[-1:])
     if not name:
         name = str(getattr(bundle_info, "package_id", "") or "bundle")
     return name

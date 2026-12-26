@@ -489,6 +489,7 @@ def test_printed_chmod_names_only_the_command_path(
     [
         ("git-explicit-copilot", "add 'claude' to targets in apm.yml"),
         ("git-inferred-copilot", "add 'targets: [copilot, claude]' to apm.yml"),
+        ("git-inferred-empty", "add 'targets: [claude]' to apm.yml"),
         ("git-explicit-claude", None),
         ("user-scope", None),
     ],
@@ -530,14 +531,16 @@ def test_printed_steps_install_whole_for_every_team_shape(
     else:
         subprocess.run(["git", "init", "--quiet", str(consumer)], check=True)
         manifest = consumer / "apm.yml"
-        if case == "git-inferred-copilot":
+        if case in ("git-inferred-copilot", "git-inferred-empty"):
             (consumer / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
-            marker = consumer / ".github" / "prompts" / "x.prompt.md"
-            marker.parent.mkdir(parents=True)
-            marker.write_text("x\n", encoding="utf-8")
-            subprocess.run(
-                ["git", "-C", str(consumer), "add", ".github/prompts/x.prompt.md"], check=True
-            )
+            if case == "git-inferred-copilot":
+                marker = consumer / ".github" / "prompts" / "x.prompt.md"
+                marker.parent.mkdir(parents=True)
+                marker.write_text("x\n", encoding="utf-8")
+                subprocess.run(
+                    ["git", "-C", str(consumer), "add", ".github/prompts/x.prompt.md"],
+                    check=True,
+                )
             manifest.write_text(
                 "name: consumer\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
             )
@@ -598,3 +601,6 @@ def test_printed_steps_install_whole_for_every_team_shape(
     if case in ("git-explicit-copilot", "git-inferred-copilot"):
         final = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         assert final["targets"] == ["copilot", "claude"], final
+    if case == "git-inferred-empty":
+        final = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        assert final["targets"] == ["claude"], final
