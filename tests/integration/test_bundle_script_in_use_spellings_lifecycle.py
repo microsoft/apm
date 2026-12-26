@@ -11,7 +11,7 @@ Owner: install/hook_script_refs.py and install/local_bundle_hook_cwd.py through
 install/local_bundle_hook_trust.py.
 
 The user-scope cells (#7681) install into a home folder whose path has a space and
-read a backslash both ways: as a path separator and as a shell escape.
+read a backslash every way: as a path separator, a shell escape and a ``printf`` escape.
 """
 
 from __future__ import annotations
@@ -255,13 +255,14 @@ def _git_bash(path: str) -> str:
         lambda script: '"' + script.replace("/", "\\") + '"',
         lambda script: "bash " + script.replace(" ", "\\ "),
         lambda script: f'bash "{_git_bash(script)}"',
+        lambda _script: "printf 'start\\x2esh' | xargs sh",
     ],
-    ids=["quoted-backslashes", "escaped-space", "git-bash-drive"],
+    ids=["quoted-backslashes", "escaped-space", "git-bash-drive", "printf-escape"],
 )
 def test_uninstall_g_keeps_a_script_a_user_hook_runs(
     tmp_path: Path, apm_binary_path: Path, spell: Callable[[str], str]
 ) -> None:
-    """#7681: a hook that runs the script under either reading of a backslash keeps it."""
+    """#7681: a hook that runs the script under any reading of a backslash keeps it."""
     world, home, script = _beside_a_user_hook(tmp_path, apm_binary_path, spell)
     before = _snapshot(home, home / ".claude")
 
@@ -295,8 +296,12 @@ def test_uninstall_g_still_refuses_an_unproven_script_beside_a_backslash_hook(
                 del deployment["content_hash"]
         dump_yaml(data, lock)
     before = _snapshot(home, home / ".claude")
+    script_bytes = script.read_bytes()
 
-    text = output(world.apm("uninstall", "-g", _NAME, expect=1))
+    result = world.apm("uninstall", "-g", _NAME, expect=None)
+    text = output(result)
 
-    assert _snapshot(home, home / ".claude") == before, text
+    assert result.returncode == 1, text
     assert "start.sh" in text and "settings.json" not in text, text
+    assert script.read_bytes() == script_bytes, text
+    assert _snapshot(home, home / ".claude") == before, text

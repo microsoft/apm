@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -198,6 +199,8 @@ def test_a_handler_whose_cwd_climbs_out_of_a_link_is_in_use(tmp_path: Path) -> N
         ("./prefix-x.sh", _SCRIPT_DIR),
         ("./scripts/x.sh", _SCRIPT_DIR),
         (".\\x.sh", "tools"),
+        (".\\prefix-x.sh", _SCRIPT_DIR),
+        ("..\\scripts\\prefix-x.sh", _SCRIPT_DIR),
     ],
     ids=[
         "bare-name-elsewhere",
@@ -206,6 +209,8 @@ def test_a_handler_whose_cwd_climbs_out_of_a_link_is_in_use(tmp_path: Path) -> N
         "longer-name-in-script-dir",
         "subdir-of-script-dir",
         "backslash-elsewhere",
+        "longer-name-in-script-dir-backslash",
+        "longer-name-climbing-to-script-dir",
     ],
 )
 def test_a_cwd_handler_running_another_script_is_not_in_use(
@@ -464,7 +469,7 @@ def test_script_references_keep_a_quoted_root_with_spaces_and_a_drive_path() -> 
         (spaced,),
         spaced,
     )
-    refs = (frozenset({"x.sh"}), frozenset({f"c:/project/{_SCRIPT}"}))
+    refs = script_refs(Path("C:/project"), [_SCRIPT])
     assert runs_script(
         "C:/project/.claude/hooks/hookpkg/hooks/scripts/./x.sh", refs, (Path("/"),), Path("/")
     )
@@ -525,6 +530,17 @@ def _in_use_from_home(command: str, script: str = _SCRIPT) -> bool:
         "start /d C:\\tools hooks\\scripts\\x.sh",
         "bash /opt/my\\ tools/x.sh",
         'bash "/c/tools/x.sh"',
+        "C:\\tools\\cd\\x.sh",
+        "C:\\tools\\printf\\x.sh",
+        '"C:\\dev\\C#\\x.sh"',
+        "C:\\tools\\x64\\x.sh",
+        "C:\\builds\\44\\x.sh",
+        "cd C:\\repo && C:\\tools\\x.sh",
+        'Set-Location C:\\repo; & "C:\\my tools\\x.sh"',
+        "cd /repo && /opt/tools/x.sh my\\ file",
+        "C:\\tools\\x.sh --out ..\\logs",
+        'cmd /c"C:\\tools\\x.sh"',
+        "echo done >> C:\\logs\\2026\\hook.log",
     ],
     ids=[
         "tool",
@@ -549,6 +565,17 @@ def _in_use_from_home(command: str, script: str = _SCRIPT) -> bool:
         "same-name-from-another-folder",
         "same-name-escaped-space",
         "same-name-git-bash-drive",
+        "same-name-in-a-folder-called-cd",
+        "same-name-in-a-folder-called-printf",
+        "same-name-in-a-folder-with-a-hash",
+        "same-name-in-a-folder-called-x64",
+        "same-name-in-a-numbered-folder",
+        "same-name-after-a-directory-change",
+        "same-name-quoted-after-a-directory-change",
+        "same-name-from-the-root-after-a-directory-change",
+        "same-name-beside-a-climbing-argument",
+        "same-name-glued-to-cmd-c",
+        "echo-to-a-log",
     ],
 )
 def test_a_backslash_that_reaches_no_script_is_not_in_use(command: str) -> None:
@@ -607,6 +634,8 @@ def test_a_backslash_read_as_a_separator_keeps_the_script(command: str) -> None:
         f'powershell "{_RELATIVE} --fix"',
         f'cmd /c"{_RELATIVE}"',
         f"cmd /c{_RELATIVE}",
+        f'cmd /s/c"{_RELATIVE}"',
+        f'."{_BACKSLASHED}"',
         f'cmd /c"{_CLIMBING}"',
         f'cmd /c ""{_CLIMBING}""',
         f'cmd /c ""{_CLIMBING}" "a b""',
@@ -619,6 +648,8 @@ def test_a_backslash_read_as_a_separator_keeps_the_script(command: str) -> None:
         "powershell-without-command",
         "quote-glued-to-the-switch",
         "path-glued-to-the-switch",
+        "quote-glued-to-two-switches",
+        "quote-glued-to-the-dot-that-sources-it",
         "climbing-path-glued-to-the-switch",
         "climbing-path-in-doubled-quotes",
         "climbing-path-and-argument-in-doubled-quotes",
@@ -717,6 +748,140 @@ def test_a_backslash_path_to_the_same_file_keeps_the_script(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
+    "spell",
+    [
+        lambda link: f'cd C:\\tools && "{link.parent.as_posix()}\\{link.name}"',
+        lambda link: "sh " + link.as_posix().replace(" ", "\\ "),
+        lambda link: "bash -c 'sh " + link.as_posix().replace(" ", "\\ ") + "'",
+        lambda link: f'sh "{link.parent.parent}"/my\\ links/{link.name}',
+        lambda link: f'"..\\{link.parent.name}\\{link.name}"',
+        lambda link: f'sh C:\\logs#1; sh "{link.as_posix()}"',
+        lambda link: f'cmd /c ""{link.parent.as_posix()}\\{link.name}" --fix"',
+        lambda link: "python run.py --hook=" + link.as_posix().replace(" ", "\\ "),
+    ],
+    ids=[
+        "after-a-directory-change",
+        "escaped-space",
+        "nested-escaped-space",
+        "quoted-separator-and-escaped-space",
+        "climbing-from-the-home-folder",
+        "after-a-hash",
+        "cmd-doubled-quotes-and-an-option",
+        "value-of-an-option",
+    ],
+)
+def test_a_link_by_another_name_keeps_the_script(
+    tmp_path: Path, spell: Callable[[Path], str]
+) -> None:
+    """#7681: either reading may reach the script through a link, in a home with capitals too."""
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+
+    home, links = tmp_path / "Home", tmp_path / "my links"
+    script = home / _SCRIPT
+    script.parent.mkdir(parents=True)
+    links.mkdir()
+    for path in (script, links / "other.sh"):
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+    (links / "renamed.sh").hardlink_to(script)
+
+    def in_use(name: str) -> bool:
+        refs = script_refs(home, [_SCRIPT])
+        return runs_script(spell(links / name), refs, (home, home / ".claude"), home)
+
+    assert in_use("renamed.sh")
+    assert not in_use("other.sh")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows contacts a server to stat a path")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "\\\\server\\share\\lint.exe",
+        "C:\\tools\\lint.exe //server/share/lint.json",
+        'C:\\tools\\lint.exe /"/server/share/lint.json"',
+        "C:\\tools\\lint.exe //server/share/x.sh",
+        'C:\\tools\\lint.exe /"/server/share/x.sh"',
+        "N:\\tools\\lint.exe",
+    ],
+    ids=[
+        "share",
+        "share-argument",
+        "quoted-share-argument",
+        "same-name-on-a-share",
+        "quoted-same-name-on-a-share",
+        "drive-of-another-machine",
+    ],
+)
+def test_no_path_on_a_server_is_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """#7681: looking a share up hands the user's credentials to the server a hook names."""
+    import os
+
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+    from apm_cli.utils.stat_token import filesystem_is_local
+
+    # A letter with no disk of this machine behind it stands for a mapped share.
+    mapped = next(f"{letter}:" for letter in "NOPQRSTUVW" if not filesystem_is_local(f"{letter}:/"))
+    script = tmp_path / _SCRIPT
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    refs = script_refs(tmp_path, [_SCRIPT])
+    asked: list[str] = []
+
+    def recording(look_up):
+        def recorded(path, *args, **kwargs):
+            asked.append(str(path).replace("\\", "/"))
+            if asked[-1].startswith(("//", mapped)):
+                raise FileNotFoundError(path)
+            return look_up(path, *args, **kwargs)
+
+        return recorded
+
+    monkeypatch.setattr(os, "stat", recording(os.stat))
+    monkeypatch.setattr(os, "lstat", recording(os.lstat))
+    runs_script(command.replace("N:", mapped), refs, (tmp_path,), tmp_path)
+
+    assert [path for path in asked if path.startswith(("//", mapped))] == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf 'x\\x2esh' | xargs sh",
+        "printf 'x%s' '\\056sh' | xargs sh",
+        "echo -e 'x\\x2esh' | xargs sh",
+        "echo -n -e 'x.s\\x68' | xargs sh",
+        "sh $'x\\x2esh'",
+        "echo 'x\\056sh' | xargs sh",
+        "awk 'BEGIN { system(\"sh x\\056sh\") }'",
+        "node -e \"require('child_process').execSync('sh x\\u002esh')\"",
+        "node -e \"require('child_process').execSync('sh x\\u{2e}sh')\"",
+        "sh -c \"echo 'x\\\\056sh' | xargs sh\"",
+        "python -c \"import os; os.system('sh\\tx.sh')\"",
+        f"python -c \"import os; os.system('sh ./\\x2e{_SCRIPT[1:]}')\"",
+    ],
+    ids=[
+        "printf",
+        "printf-in-pieces",
+        "echo-e",
+        "echo-n-e",
+        "ansi-c-quoting",
+        "echo-as-sh-reads-it",
+        "awk",
+        "node",
+        "node-braces",
+        "doubled-backslash",
+        "python-tab-before-the-name",
+        "python-folder",
+    ],
+)
+def test_an_escape_a_program_decodes_keeps_the_script(command: str) -> None:
+    """#7681: ``\\x2e`` and ``\\056`` are a dot to printf, echo -e and inline code."""
+    assert _in_use_from_home(command)
+
+
+@pytest.mark.parametrize(
     "command",
     [
         f"bash {_ESCAPED}",
@@ -724,6 +889,9 @@ def test_a_backslash_path_to_the_same_file_keeps_the_script(tmp_path: Path) -> N
         f"bash -c 'bash {_ESCAPED}'",
         f'bash -c "bash \\"{_SLASHED}\\""',
         "sh C:/tools/x.sh; bash -c './x\\.sh'",
+        "echo 'sh x\\.sh' | sh",
+        "echo 'x\\.sh' | xargs sh",
+        f"python run.py --hook={_ESCAPED}",
         f"bash {_ESCAPED.replace('C:', '/mnt/c')}",
         f"bash {_ESCAPED.replace('C:', '/cygdrive/c')}",
     ],
@@ -733,6 +901,9 @@ def test_a_backslash_path_to_the_same_file_keeps_the_script(tmp_path: Path) -> N
         "nested-escaped-space",
         "nested-escaped-quotes",
         "nested-escaped-dot-beside-same-name",
+        "escaped-dot-piped-to-a-shell",
+        "escaped-dot-piped-to-xargs",
+        "escaped-space-in-an-option",
         "wsl-drive",
         "cygwin-drive",
     ],
@@ -750,8 +921,9 @@ def test_a_backslash_read_as_a_shell_escape_keeps_the_script(command: str) -> No
         f"bash {_GIT_BASH_ESCAPED}",
         f"bash -c 'sh \"{_GIT_BASH}\"'",
         f'bash --login "{_GIT_BASH}"',
+        f"python run.py --hook={_GIT_BASH_ESCAPED}",
     ],
-    ids=["quoted", "upper-case-drive", "escaped-space", "nested", "long-option"],
+    ids=["quoted", "upper-case-drive", "escaped-space", "nested", "long-option", "in-an-option"],
 )
 def test_a_git_bash_drive_path_keeps_the_script(command: str) -> None:
     """#7681: Git Bash spells ``C:/Users`` as ``/c/Users``."""
@@ -764,8 +936,20 @@ def test_a_git_bash_drive_path_keeps_the_script(command: str) -> None:
         f'cd "{_PACKAGE_DIR}" && .\\scripts\\x.sh',
         f'CD /d "{_PACKAGE_DIR}" && scripts\\x.sh',
         f'Set-Location "{_PACKAGE_DIR}"; .\\scripts\\x.sh',
+        "cd C:\\linked && scripts\\x.sh",
+        'cd C:\\linked && cmd /c"scripts\\x.sh"',
+        "cd C:\\linked && cmd.exe /s/cscripts\\x.sh",
+        "for %i in (linked) do C:\\%i\\x.sh",
     ],
-    ids=["cd", "cmd-cd-drive", "powershell-set-location"],
+    ids=[
+        "cd",
+        "cmd-cd-drive",
+        "powershell-set-location",
+        "folder-of-another-name",
+        "quote-glued-to-cmd-c",
+        "path-glued-to-cmd-c",
+        "loop-variable-below-a-drive",
+    ],
 )
 def test_a_backslash_path_after_a_directory_change_keeps_the_script(command: str) -> None:
     """#7681: after a directory change a relative path may be the script's."""
