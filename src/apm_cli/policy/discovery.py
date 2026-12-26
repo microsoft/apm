@@ -290,9 +290,9 @@ def discover_policy_with_chain(
     expected_hash:
         Optional pin in ``"<algo>:<hex>"`` form (sourced from
         ``policy.hash`` in the project's ``apm.yml``). When set, the
-        digest of the leaf policy bytes must match exactly; otherwise the
-        result outcome is set to ``"hash_mismatch"`` and ``policy`` is
-        cleared. The pin applies only to the **leaf** -- parent policies
+        digest of the leaf policy must match (served bytes for URL/repo,
+        LF-normalized content for local files); otherwise outcome is
+        ``"hash_mismatch"`` and ``policy`` is cleared. The pin applies only to the **leaf** -- parent policies
         in an ``extends:`` chain are the leaf author's responsibility.
     policy_override:
         Replaces discovery; otherwise an ``install --policy`` source is composed.
