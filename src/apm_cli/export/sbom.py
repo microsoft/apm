@@ -18,7 +18,9 @@ License rendering follows the npm-faithful three-state model:
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from .formats import FORMAT_CYCLONEDX, FORMAT_SPDX, SUPPORTED_FORMATS
@@ -94,8 +96,13 @@ def _external_references(dep: LockedDependency) -> list[dict[str, str]]:
     return [{"type": "distribution", "url": scrub_url(dep.resolved_url)}]
 
 
+def _key_digest(dep: LockedDependency) -> str:
+    """Opaque SHA-256 hex digest of the lockfile key (never embeds local paths)."""
+    return hashlib.sha256(dep.get_unique_key().encode("utf-8")).hexdigest()
+
+
 def _sorted_deps(lockfile: LockFile) -> list[tuple[str, LockedDependency]]:
-    """(purl, dep) pairs sorted by purl for deterministic output.
+    """(purl, dep) pairs sorted deterministically by purl then key digest.
 
     The synthetic ``<self>`` entry (the project's own local content) is skipped
     -- the SBOM inventories dependencies, not the root project itself.
@@ -103,18 +110,31 @@ def _sorted_deps(lockfile: LockFile) -> list[tuple[str, LockedDependency]]:
     pairs = [
         (build_purl(dep), dep) for dep in lockfile.dependencies.values() if dep.repo_url != "<self>"
     ]
-    pairs.sort(key=lambda item: item[0])
+    pairs.sort(key=lambda item: (item[0], _key_digest(item[1])))
     return pairs
 
 
 def _build_cyclonedx(lockfile: LockFile, timestamp: str) -> dict[str, Any]:
+    pairs = _sorted_deps(lockfile)
+    purl_counts = Counter(purl for purl, _ in pairs)
+    used_refs: set[str] = set()
     components: list[dict[str, Any]] = []
-    for purl, dep in _sorted_deps(lockfile):
+    for purl, dep in pairs:
+        if purl_counts[purl] == 1 and purl not in used_refs:
+            bom_ref = purl
+        else:
+            candidate = f"{purl}|{_key_digest(dep)[:12]}"
+            bom_ref = candidate
+            suffix = 2
+            while bom_ref in used_refs:
+                bom_ref = f"{candidate}-{suffix}"
+                suffix += 1
+        used_refs.add(bom_ref)
         comp: dict[str, Any] = {
             "type": "library",
             "name": _component_name(dep),
             "purl": purl,
-            "bom-ref": purl,
+            "bom-ref": bom_ref,
         }
         version = _component_version(dep)
         if version:
