@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +68,7 @@ _DECODED = re.compile(
 )
 # Git Bash spells the drive ``C:/`` as ``/c/``.
 _GIT_BASH_DRIVE = re.compile(r"^/([A-Za-z])(?=/)")
+_DRIVE_LETTER = re.compile(r"(?<![\w.-])([A-Za-z]):(?=[\\/])")
 _QUOTING = re.compile(r"[\"'\\]")
 _HANDS_TO_SHELL = re.compile(r"^(?:-.*|/[A-Za-z]|eval|exec|source|\.|<+)$")
 # A POSIX shell run on a script file with only options that take no command
@@ -191,18 +192,27 @@ def _read_by_windows(text: str) -> tuple[str, str]:
     """*text* as cmd.exe and PowerShell take it, for both meanings of a backslash before a quote.
 
     It escapes the quote (``sh -c "sh \\"a\\""``) or separates two quoted parts
-    (``"a"\\"b"``). cmd.exe drops ``^``, its own escape.
+    (``"a"\\"b"``). cmd.exe drops ``^``, its own escape. A drive of another machine
+    is read as the share it is: no path on it is looked up.
     """
+
+    def share(drive: re.Match[str]) -> str:
+        return f"//{drive[1]}" if _asks_a_server(drive[0]) else drive[0]
+
     parted = _GLUED_TO_CMD.sub(r"\1 ", text.replace("^", ""))
+    parted = _DRIVE_LETTER.sub(share, parted)
     return re.sub(r"\\(?=[\"'])", "", parted), parted
 
 
 def _decode(escape: re.Match[str]) -> str:
-    """The character *escape* stands for."""
+    """The character *escape* stands for, or NUL for white space.
+
+    ``scripts\\test.cmd`` holds no tab, so what looks like one ends no path.
+    """
     hexadecimal, octal = escape.groups()
     if hexadecimal:
         return chr(int(hexadecimal, 16))
-    return chr(int(octal, 8)) if octal else " "
+    return chr(int(octal, 8)) if octal else "\0"
 
 
 def _times_named(text: str, pattern: re.Pattern[str]) -> int:
@@ -252,15 +262,24 @@ def _may_run(
     )
 
 
+def _own_folders(script: Sequence[str], roots: Collection[Sequence[str]]) -> range:
+    """Where to cut *script*'s path for each folder that is its bundle's alone.
+
+    All hooks share the folder right below a base (``.claude/hooks``).
+    """
+    below = [len(root) for root in roots if script[: len(root)] == root]
+    return range(min(max(below, default=len(script)) + 2, len(script) - 1), len(script))
+
+
 def _spells_a_script(command: str, paths: frozenset, bases: tuple, *, anywhere: bool) -> bool:
-    """Whether *command* spells a script's folder, or the script's path in steps (#7681).
+    """Whether *command* spells a folder of the bundle's, or the script's path in steps (#7681).
 
     The text is searched, not its words: cmd.exe and PowerShell split them by other
-    rules than the lexer (``cmd /c"a\\x.cmd"``, ``a\\x.cmd,arg``). The folder is enough
-    where no other file's name follows it, and the name counts without its extension, as
-    cmd.exe runs it. A directory change or an option cuts the path into steps:
-    ``cd a && b\\x``, ``start /d a b\\x.cmd``. A path counts from its root, from a base
-    or after ``..``; with *anywhere*, also below any other folder.
+    rules than the lexer (``cmd /c"a\\x.cmd"``, ``a\\x.cmd,arg``). A folder is enough
+    where no name follows it, and the name counts without its extension, as cmd.exe
+    runs it, and as a module (``python -m scripts.x``). A directory change or an option
+    cuts the path into steps: ``cd a && b\\x``, ``start /d a b\\x.cmd``. A path counts
+    from its root, from a base or after ``..``; with *anywhere*, also below any other folder.
     """
 
     def names(value: str) -> list[str]:
@@ -274,15 +293,20 @@ def _spells_a_script(command: str, paths: frozenset, bases: tuple, *, anywhere: 
         start = rf"(?:{start}(?<!/)(?:[.~]/)*|(?<=\.\./))"
 
     def stands(step: list[str], end: str = r"(?![\w.-])") -> bool:
-        path = "/".join(step)
-        return path != "" and bool(path in text and re.search(start + re.escape(path) + end, text))
+        if not any(step) or not all(part in text for part in step):
+            return False
+        return bool(re.search(start + "[/.]".join(map(re.escape, step)) + end, text))
 
     roots = [names(base.as_posix().rstrip("/")) for base in bases]
     for path in paths:
         stem, extension = posixpath.splitext(path)
         script = names(stem)
         reached = {0, *(len(root) for root in roots if script[: len(root)] == root)}
-        if any(stands(script[at:-1], r"(?!/?[\w.-])") for at in reached):
+        if any(
+            stands(script[at:end], r"(?!/?[\w.-]|\0)")
+            for end in _own_folders(script, roots)
+            for at in reached
+        ):
             return True
         for end in range(1, len(script)):
             if any(stands(script[at:end]) for at in reached if at < end):
@@ -294,8 +318,13 @@ def _spells_a_script(command: str, paths: frozenset, bases: tuple, *, anywhere: 
 
 
 def _names_the_same_file(text: str, files: Collection[Path], bases: Collection[Path]) -> bool:
-    """Whether a word of *text* is a script by another path: a link, a ``subst`` drive (#7681)."""
-    identities = {_identity(file) for file in files} - {None}
+    """Whether a word of *text* is a script, or a folder of the bundle's, by another path.
+
+    A link, a short name or a ``subst`` drive leads there too (#7681).
+    """
+    roots = [base.parts for base in bases]
+    own = {Path(*file.parts[:end]) for file in files for end in _own_folders(file.parts, roots)}
+    identities = {_identity(path) for path in {*files, *own}} - {None}
     escaped, parted = _read_by_windows(text)
     # cmd.exe pairs quotes by its own rules (``cmd /c ""a b\x" c"``), so what stands
     # between any two of them may be a path too.
@@ -306,9 +335,10 @@ def _names_the_same_file(text: str, files: Collection[Path], bases: Collection[P
         for part in (word, word.partition("=")[2])
     }
     paths = {path for word in words for path in _absolute_paths(word) or (word,)}
-    return bool(identities) and _names_identity(
-        (path for path in paths if not _asks_a_server(path)), identities, bases
-    )
+    paths = {path for path in paths if Path(path) != Path() and not _asks_a_server(path)}
+    # cmd.exe runs ``x.cmd`` as ``x``.
+    paths |= {path + file.suffix for path in paths for file in files}
+    return bool(identities) and _names_identity(paths, identities, bases, plain=False)
 
 
 def _every_word(command: str) -> Iterator[str]:
@@ -369,11 +399,11 @@ def _anchored(command: str, project_root: Path) -> str:
     return _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, command)
 
 
-def _names_identity(words, identities: set, bases: Collection[Path]) -> bool:
+def _names_identity(words, identities: set, bases: Collection[Path], *, plain: bool = True) -> bool:
     for word in words:
         if word.startswith("~/"):
             word = Path.home().as_posix() + word[1:]
-        if word in _SEPARATORS or _NOT_PLAIN.search(word.replace(" ", "")):
+        if word in _SEPARATORS or (plain and _NOT_PLAIN.search(word.replace(" ", ""))):
             continue
         anchored = word.startswith("/") or _DRIVE.match(word)
         candidates = [Path(word)] if anchored else [Path(base) / word for base in bases]
@@ -561,7 +591,12 @@ def _certainly_elsewhere(
     if _NOT_PLAIN.search(word.replace(" ", "")):
         return False
     if absolute := _absolute_paths(word):
-        if any(_linked_below(Path(Path(path).anchor or "/"), path) for path in absolute):
+        # ``/n/x`` is looked up as written; the drive Git Bash means may be a server's.
+        if any(
+            _linked_below(Path(Path(path).anchor or "/"), path)
+            for path in absolute
+            if path == word or not _asks_a_server(path)
+        ):
             return False  # a link may alias the bundle script: identity is not certain
         return all(_normalized(path) not in paths for path in absolute)
     relative = posixpath.normpath(word)
