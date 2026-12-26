@@ -199,9 +199,11 @@ class TestResolveScopeDepsAdditional:
         # Write a malformed project apm.yml
         (tmp_path / APM_YML_FILENAME).write_text("{invalid yaml]")
 
-        # Should not raise; packages should still be discovered
-        installed, _ = _resolve_scope_deps(tmp_path, _make_logger())
-        assert installed is not None
+        # Should not raise; packages should still be discovered, with no
+        # declared sources to match them against.
+        installed, orphaned = _resolve_scope_deps(tmp_path, _make_logger())
+        assert [(p["name"], p["version"]) for p in installed] == [("github/owner/repo", "1.0.0")]
+        assert orphaned == ["github/owner/repo"]
 
     def test_insecure_only_filter_returns_only_insecure(self, tmp_path: Path) -> None:
         """insecure_only=True filters out secure packages."""
@@ -451,17 +453,19 @@ class TestResolveScopeDepsWithPackages:
 
         # Set up declared dep in apm.yml
         (tmp_path / APM_YML_FILENAME).write_text(
-            "name: myproject\ndependencies:\n  - owner/myrepo\n"
+            "name: myproject\nversion: 1.0.0\ndependencies:\n  apm:\n    - owner/myrepo\n"
         )
 
-        # Create matching installed package
-        pkg_dir = modules_dir / "github" / "owner" / "myrepo"
+        # Create the installed package where the declared dep lands
+        pkg_dir = modules_dir / "owner" / "myrepo"
         pkg_dir.mkdir(parents=True)
         (pkg_dir / APM_YML_FILENAME).write_text("name: myrepo\nversion: 1.0.0\n")
 
         installed, orphaned = _resolve_scope_deps(tmp_path, _make_logger())
-        assert installed is not None
-        assert isinstance(orphaned, list)
+        assert orphaned == []
+        assert [(p["name"], p["source"], p["is_orphaned"]) for p in installed] == [
+            ("owner/myrepo", "github", False)
+        ]
 
     def test_no_packages_in_modules_returns_empty_lists(self, tmp_path):
         """apm_modules exists but contains no valid packages -> empty lists."""
