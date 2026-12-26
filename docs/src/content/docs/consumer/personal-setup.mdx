@@ -45,10 +45,11 @@ may change.
 
 2. **Ignore every destination.** In the team checkout, after `apm install` has
    run, tell git to ignore your skill folder *in each skill folder the team's
-   install deploys to*. A team that deploys through more than one harness
-   writes the same skill to more than one folder: `apm profile apply review
-   --dry-run` names every destination it would write, and `apm profile apply`
-   refuses any that Git does not ignore. APM never writes ignore rules for you:
+   install deploys to*. A team whose harnesses use different skill folders (for
+   example `copilot,claude`) writes the same skill to each of them:
+   `apm profile apply review --dry-run` names every destination it would write,
+   and `apm profile apply` refuses any that Git does not ignore. APM never
+   writes ignore rules for you:
 
    ```bash frame="terminal"
    printf '.claude/skills/my-review/\n' >> "$(git rev-parse --git-path info/exclude)"
