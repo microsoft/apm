@@ -13,7 +13,8 @@
     "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_a_printed_command[mkdir -p-_rich_error]",
     "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_a_printed_command[mkdir -p-_rich_warning]",
     "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_a_printed_command[mkdir -p-_rich_info]",
-    "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_the_mkdir_instructions_hint"
+    "tests/unit/test_console_utils.py::test_narrow_terminal_never_splits_the_mkdir_instructions_hint",
+    "tests/integration/test_compile_mkdir_hint_lifecycle.py::test_compile_mkdir_hint_stays_on_one_line_at_40_columns"
   ],
   "why_missed": "The narrow-terminal command tests covered only 'apm approve' and 'rm -r', the programs already in the shared _COMMAND list; no case printed the compile hint's mkdir command, so mkdir's absence from that list was never exercised (law: a printed command stays copy-pasteable on one line).",
   "negative_control": "With src/apm_cli/utils/console.py reverted to main ca36e76 (mkdir absent from _COMMAND) the four new cases fail: the three [mkdir -p-...] helper cases and test_narrow_terminal_never_splits_the_mkdir_instructions_hint, because the command wraps at 40 columns. With mkdir added to _COMMAND all four pass, and the prose-still-wraps guard test stays green."
