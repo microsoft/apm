@@ -745,10 +745,12 @@ _NONE = ((set(), set()), (set(), set()))
 
 
 def _approve_then_change(world: _UserWorld) -> tuple[CommandResult, CommandResult]:
-    """Install (parked: nothing approved yet), approve the plugin, install it, then
-    change one byte of its content and repack; return the approved and changed installs."""
+    """Install (parked: nothing approved yet), approve the plugin, install it twice (the
+    second run reads its native record), then change one byte of its content and repack;
+    return the second approved install and the changed one."""
     world.run("install", "-g")
     world.run("approve", "-g", world.bundle.as_posix())
+    world.run("install", "-g")
     approved = world.run("install", "-g")
     script = world.producer / "scripts" / "check.sh"
     script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
