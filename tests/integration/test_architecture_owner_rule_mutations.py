@@ -4105,7 +4105,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-policy-mcp-registry-evidence",
         rule_id="install-deployment-policy-mcp-registry-evidence",
         path="src/apm_cli/install/mcp/entry_integration.py",
-        old="new_registries = registries_by_server([dep], resolved_servers)",
+        old="new_registries = installed_registries([dep], resolved_servers)",
         new="new_registries = {}",
         intent="The single-server install writes the lock without the server's registry evidence.",
     ),

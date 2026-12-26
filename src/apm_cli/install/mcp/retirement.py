@@ -208,7 +208,7 @@ def record_refused_retirement(
     provenance: tuple[dict, dict],
     native_hashes: tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]],
     stamp_version: bool = False,
-    registries: dict[str, str] | None = None,
+    registries: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, builtins.set]:
     """Persist the claims a run wrote before a refused retirement stopped it (#4792).
 

@@ -709,7 +709,7 @@ def run_mcp_integration(  # noqa: PLR0913
         conflict = None
         from apm_cli.install.mcp.ownership import adoptable_root_mcp_entries
         from apm_cli.install.mcp.retirement import keep_retained_claims
-        from apm_cli.policy.mcp_registry_allow import registries_by_server
+        from apm_cli.policy.mcp_registry_allow import installed_registries
 
         # A --frozen install may already have moved these declared servers to
         # .mcp.json without recording it; their root entry is APM's write.
@@ -750,7 +750,7 @@ def run_mcp_integration(  # noqa: PLR0913
         new_mcp_servers = MCPIntegrator.get_server_names(mcp_deps) | retained
         new_mcp_configs = dict(current_view.configs) if current_view is not None else {}
         new_mcp_provenance = dict(current_view.provenance) if current_view is not None else {}
-        new_mcp_registries = registries_by_server(mcp_deps, resolved_servers)
+        new_mcp_registries = installed_registries(mcp_deps, resolved_servers)
 
         if conflict is not None:
             from apm_cli.install.mcp.ownership import retain_deferred_mcp_claims

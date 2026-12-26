@@ -89,7 +89,7 @@ class TestRunMcpIntegrationInstallBranch:
         mock_mcp.deduplicate.side_effect = lambda x: x
 
         def install(_deps, *_args, resolved_servers, **_kwargs):
-            resolved_servers.add("io.github.acme/server")
+            resolved_servers.add(("copilot", "io.github.acme/server"))
             return 1
 
         mock_mcp.install.side_effect = install
@@ -111,7 +111,7 @@ class TestRunMcpIntegrationInstallBranch:
             mcp_configs={"io.github.acme/server": dep.to_dict()},
             mcp_target_servers={},
             mcp_config_provenance={"io.github.acme/server": "io.github.acme/package"},
-            mcp_registries={"io.github.acme/server": "https://api.mcp.github.com"},
+            mcp_registries={("copilot", "io.github.acme/server"): "https://api.mcp.github.com"},
             native_hashes={},
             logger=ANY,
             fail_on_write_error=True,

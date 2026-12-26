@@ -85,15 +85,11 @@ def _without_secrets(url: str) -> str:
     return strip_url_userinfo_for_storage(url.strip()).partition("#")[0].partition("?")[0]
 
 
-def registries_by_server(
-    mcp_deps: Sequence[object], installed: Collection[str] | None = None
-) -> dict[str, str]:
+def registries_by_server(mcp_deps: Sequence[object]) -> dict[str, str]:
     """``{server name: canonical registry URL}`` for the registry servers in *mcp_deps*.
 
-    What an install records as the lockfile's ``mcp_registries`` evidence. It
-    passes the servers it *installed*, so a server this run left alone keeps the
-    row of the install that wrote it. Self-defined servers are left out; the
-    first declaration of a name wins, as it does for the server itself.
+    Self-defined servers are left out; the first declaration of a name wins, as
+    it does for the server itself.
     """
     registries: dict[str, str] = {}
     seen: set[str] = set()
@@ -102,12 +98,21 @@ def registries_by_server(
         if not isinstance(name, str) or not name or name in seen:
             continue
         seen.add(name)
-        if installed is not None and name not in installed:
-            continue
         resolved = resolved_registry(server)
         if resolved is not None:
             registries[name] = resolved[0]
     return registries
+
+
+def installed_registries(
+    mcp_deps: Sequence[object], installed: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """The registry behind each ``(runtime, server name)`` an install wrote or found matching.
+
+    ``record_mcp_registries`` turns these into the lockfile's ``mcp_registries`` rows.
+    """
+    registries = registries_by_server(mcp_deps)
+    return {target: registries[target[1]] for target in installed if target[1] in registries}
 
 
 def mcp_registry_checks(
@@ -152,7 +157,8 @@ def check_mcp_registry_allow(
     Install judges the registry each server resolves against now. Audit passes
     the lockfile's ``mcp_registries`` as *evidence* and judges the registry
     each server was installed from; a server with no recorded registry fails,
-    since nothing shows where it came from.
+    since nothing shows where it came from. Audit never reads this shell's
+    registry settings.
     """
     allowed = policy.registry.allow
     if allowed is None:
@@ -169,10 +175,8 @@ def check_mcp_registry_allow(
         if not name or name in seen:
             continue
         seen.add(name)
-        resolved = resolved_registry(server)
-        if resolved is None:
+        if getattr(server, "registry", None) is False:
             continue
-        url, source = resolved
         if evidence is not None:
             recorded = evidence.get(name)
             if recorded is None:
@@ -187,6 +191,8 @@ def check_mcp_registry_allow(
                 )
                 continue
             url, source = recorded, "lockfile"
+        else:
+            url, source = resolved_registry(server)
         if url in allowed:
             continue
         excludes = lambda allow, u=url: u not in allow  # noqa: E731

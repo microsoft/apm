@@ -150,6 +150,19 @@ def mcp_origin_fields(lock: Any) -> dict[str, Any]:
     return fields
 
 
+def record_mcp_registries(lock: Any, installed: Mapping[tuple[str, str], str]) -> None:
+    """Merge the registry of each ``(runtime, server name)`` an install wrote into the rows.
+
+    A row covers every target that holds the server, so it changes only when the
+    install reached all of them. Otherwise the untouched target still has the
+    connection the old row describes.
+    """
+    held = {(runtime, name) for runtime, names in lock.mcp_target_servers.items() for name in names}
+    for (_runtime, name), url in installed.items():
+        if all(target in installed for target in held if target[1] == name):
+            lock.mcp_registries[name] = url
+
+
 def prune_mcp_registries(lock: Any) -> None:
     """Drop ``mcp_registries`` rows for servers no longer recorded or now self-defined."""
     live = set(lock.mcp_servers)
@@ -160,24 +173,26 @@ def prune_mcp_registries(lock: Any) -> None:
     }
 
 
-# The last release that does not write ``mcp_registries``.
-_LAST_RELEASE_WITHOUT_MCP_REGISTRIES = "1.0.1"
+# The first release that writes ``mcp_registries``.
+_FIRST_RELEASE_WITH_MCP_REGISTRIES = "1.1.0"
 
 
 def _writes_mcp_registries(generator: object) -> bool:
     """Whether the APM named *generator* maintains ``mcp_registries``.
 
-    The running APM always does: a development build still carries the version
-    of the last release.
+    Prereleases of the first release count. The running APM always does: a
+    development build still carries the version of the last release.
     """
-    from ..utils.version_checker import is_newer_version
+    from ..utils.version_checker import release_precedence
     from .lockfile import installed_apm_version
 
     if not isinstance(generator, str) or generator == "unknown":
         return False
-    return generator == installed_apm_version() or is_newer_version(
-        _LAST_RELEASE_WITHOUT_MCP_REGISTRIES, generator
-    )
+    if generator == installed_apm_version():
+        return True
+    release = release_precedence(generator)
+    first = release_precedence(_FIRST_RELEASE_WITH_MCP_REGISTRIES)
+    return release is not None and first is not None and release[:3] >= first[:3]
 
 
 def recorded_mcp_registries(data: Mapping[str, Any]) -> dict[str, str]:

@@ -150,7 +150,7 @@ def integrate_mcp_entry(
     # are projected through the shared decision below.
     conflict = None
     installed = 0
-    resolved_servers: set[str] = set()
+    resolved_servers: set[tuple[str, str]] = set()
     try:
         installed = MCPIntegrator.install(
             [dep],
@@ -175,9 +175,9 @@ def integrate_mcp_entry(
         conflict = exc
     new_names = MCPIntegrator.get_server_names([dep])
     new_configs = MCPIntegrator.get_server_configs([dep])
-    from apm_cli.policy.mcp_registry_allow import registries_by_server
+    from apm_cli.policy.mcp_registry_allow import installed_registries
 
-    new_registries = registries_by_server([dep], resolved_servers)
+    new_registries = installed_registries([dep], resolved_servers)
     merged_names = old_servers | new_names
     merged_configs = dict(old_configs)
     merged_configs.update(new_configs)

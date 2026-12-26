@@ -364,6 +364,53 @@ def test_a_server_another_run_installed_keeps_its_recorded_registry(
     assert project.lock()["mcp_registries"] == {_SECOND: other.url, _SERVER: served.url}
 
 
+def test_a_partly_updated_server_keeps_the_registry_of_the_untouched_target(
+    tmp_path: Path, apm_binary_path: Path, registries
+) -> None:
+    served, other = registries
+    project = _Project(tmp_path, apm_binary_path, served)
+    project.write_manifest([_SERVER], targets=("cursor", "claude"))
+    installed = project.run("install", scenario="registry-partial-install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert project.lock()["mcp_registries"] == {_SERVER: served.url}
+
+    project.use_registry(other)
+    narrowed = project.run("install", "--target", "claude", scenario="registry-partial-narrowed")
+    assert narrowed.returncode == 0, narrowed.stdout + narrowed.stderr
+    assert project.lock()["mcp_registries"] == {_SERVER: served.url}
+    project.set_policy(_policy(registry=_allow(other.url)))
+    audited, check = project.audit("registry-partial-audit")
+    assert audited.returncode == 1, audited.stdout + audited.stderr
+    assert check["details"][0].startswith(f"{_SERVER}: registry '{served.url}'")
+
+    # Reaching every target clears it.
+    full = project.run("install", scenario="registry-partial-full")
+    assert full.returncode == 0, full.stdout + full.stderr
+    cleared, check = project.audit("registry-partial-cleared")
+    assert check["passed"] is True, cleared.stdout
+
+
+def test_audit_ignores_a_broken_saved_registry_when_the_lock_records_one(
+    tmp_path: Path, apm_binary_path: Path, registries
+) -> None:
+    served, _other = registries
+    project = _Project(tmp_path, apm_binary_path, served)
+    project.write_manifest([_SERVER])
+    project.set_policy(_policy(registry=_allow(served.url)))
+    project.audit("registry-broken-setting-seed")
+    assert project.run("install", scenario="registry-broken-setting-install").returncode == 0
+
+    del project.env["MCP_REGISTRY_URL"]
+    config = project.isolated.home / ".apm" / "config.json"
+    saved = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+    saved["mcp_registry_url"] = "https://registry.example.test:bad"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps(saved), encoding="utf-8")
+    audited, check = project.audit("registry-broken-setting-audit")
+    assert audited.returncode == 0, audited.stdout + audited.stderr
+    assert check["passed"] is True
+
+
 def test_frozen_install_refuses_a_changed_registry_without_writing_the_lock(
     tmp_path: Path, apm_binary_path: Path, registries
 ) -> None:

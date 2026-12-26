@@ -11,13 +11,14 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LockFile, installed_apm_version
-from apm_cli.deps.lockfile_support import prune_mcp_registries
+from apm_cli.deps.lockfile_support import prune_mcp_registries, record_mcp_registries
 from apm_cli.install.frozen_mcp_drift import registry_reasons
 from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.policy.inheritance import merge_policies
 from apm_cli.policy.mcp_registry_allow import (
     canonical_registry_url,
     check_mcp_registry_allow,
+    installed_registries,
     registries_by_server,
     registry_url_problem,
 )
@@ -275,7 +276,20 @@ class TestLockfile:
 
     def test_only_the_servers_a_run_installed_are_recorded(self):
         servers = [_registry("io.github.a/b"), _registry("io.github.c/d", CORP)]
-        assert registries_by_server(servers, {"io.github.c/d"}) == {"io.github.c/d": CORP}
+        installed = {("claude", "io.github.c/d"), ("claude", "local")}
+        assert installed_registries(servers, installed) == {("claude", "io.github.c/d"): CORP}
+
+    @pytest.mark.parametrize(
+        ("reached", "recorded"),
+        [(("claude", "cursor"), CORP), (("claude",), DEFAULT)],
+        ids=["every target", "one of two targets"],
+    )
+    def test_a_row_changes_only_when_every_target_was_reached(self, reached, recorded):
+        lock = LockFile()
+        lock.mcp_target_servers = {"claude": ["a"], "cursor": ["a", "b"], "vscode": ["b"]}
+        lock.mcp_registries = {"a": DEFAULT}
+        record_mcp_registries(lock, {(runtime, "a"): CORP for runtime in reached})
+        assert lock.mcp_registries == {"a": recorded}
 
     @pytest.mark.parametrize(
         ("generator", "trusted"),
@@ -283,13 +297,29 @@ class TestLockfile:
             (None, False),
             ("unknown", False),
             ("1.0.0", False),
-            ("1.0.2a1", True),
-            ("1.0.2", True),
+            ("1.0.2a1", False),
+            ("1.0.2", False),
+            ("1.1.0rc1", True),
             ("1.1.0", True),
+            ("1.2.0", True),
         ],
     )
     def test_rows_count_only_when_the_generator_supports_them(self, generator, trusted):
         """An older APM keeps the rows while it installs servers from elsewhere."""
+        lock = LockFile(apm_version=generator)
+        lock.mcp_servers = ["a"]
+        lock.mcp_registries = {"a": DEFAULT}
+        loaded = LockFile.from_yaml(lock.to_yaml())
+        assert loaded.mcp_registries == ({"a": DEFAULT} if trusted else {})
+
+    @pytest.mark.parametrize(
+        ("generator", "trusted"), [("1.0.1", False), ("1.0.2", False), ("1.1.0", True)]
+    )
+    def test_a_supported_build_rejects_rows_from_older_releases(
+        self, monkeypatch, generator, trusted
+    ):
+        """The running build trusts its own stamp, not the one of an older release."""
+        monkeypatch.setattr("apm_cli.version.get_version", lambda: "1.1.0")
         lock = LockFile(apm_version=generator)
         lock.mcp_servers = ["a"]
         lock.mcp_registries = {"a": DEFAULT}
