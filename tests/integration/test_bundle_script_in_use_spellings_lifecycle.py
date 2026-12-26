@@ -9,21 +9,34 @@ Required cells taken from QL's #5290 draft; its other cells stay there. The
 ``cwd-field`` cell runs the script through the handler's ``cwd`` (#5281).
 Owner: install/hook_script_refs.py and install/local_bundle_hook_cwd.py through
 install/local_bundle_hook_trust.py.
+
+The user-scope cells (#7681) install into a home folder whose path has a space and
+read a backslash every way: as a path separator, a shell escape and a ``printf`` escape.
 """
 
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld
 from tests.integration._marketplace_pack_kit import MarketplacePackWorld, output, tree_bytes, write
 from tests.integration.test_local_bundle_hooks_lifecycle import (
     _allow,
     _claims_of,
     _copilot_bundle_consumer,
     _packed_bundle,
+)
+from tests.integration.test_user_scope_linked_root_uninstall_lifecycle import (
+    _NAME,
+    _bundle_traces,
+    _hooked_bundle,
+    _snapshot,
 )
 
 pytestmark = [
@@ -175,3 +188,120 @@ def test_uninstall_bundle_is_not_blocked_by_a_shell_option_hook_running_another_
     assert not (consumer / script).exists(), text
     assert script not in _claims_of(consumer), text
     assert user_hook.read_bytes() == user_bytes
+
+
+def test_uninstall_bundle_is_not_blocked_by_a_user_hook_with_a_backslash_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7681: ``C:\\tools\\lint.exe`` runs no script of a project's bundle either."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    consumer, _hook = _copilot_bundle_consumer(world, tmp_path, "backslash-unrelated")
+    (script,) = [c for c in _claims_of(consumer) if c.endswith("/x.sh")]
+    user_hook = consumer / ".github" / "hooks" / "user.json"
+    write(user_hook, json.dumps(_handler("C:\\tools\\lint.exe")))
+    user_bytes = user_hook.read_bytes()
+
+    text = output(world.apm(consumer, "uninstall", "hookpkg"))
+
+    assert not (consumer / script).exists(), text
+    assert script not in _claims_of(consumer), text
+    assert user_hook.read_bytes() == user_bytes
+
+
+def _beside_a_user_hook(
+    tmp_path: Path, apm_binary_path: Path, spell: Callable[[str], str]
+) -> tuple[ReplayWorld, Path, Path]:
+    """Run ``install -g``, then add the user's own hook: *spell* of the script's path."""
+    world = ReplayWorld.create(tmp_path / "John Doe", apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    world.apm("install", "-g", str(_hooked_bundle(world, tmp_path)))
+    script = home / ".claude/hooks" / _NAME / "scripts/start.sh"
+    assert script.is_file()
+    settings = home / ".claude/settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    user = {"type": "command", "command": spell(script.as_posix())}
+    data["hooks"]["Stop"] = [{"hooks": [user]}]
+    write(settings, json.dumps(data, indent=2) + "\n")
+    return world, home, script
+
+
+@pytest.mark.windows_compat
+def test_uninstall_g_is_not_blocked_by_a_user_hook_with_a_backslash_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7681: ``C:\\tools\\lint.exe`` runs no script of the bundle."""
+    world, home, script = _beside_a_user_hook(
+        tmp_path, apm_binary_path, lambda _script: "C:\\tools\\lint.exe"
+    )
+
+    text = output(world.apm("uninstall", "-g", _NAME))
+
+    assert not script.exists(), text
+    assert _bundle_traces(home, home / ".claude") == [], text
+    kept = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
+    assert kept == {"Stop": [{"hooks": [{"type": "command", "command": "C:\\tools\\lint.exe"}]}]}
+
+
+def _git_bash(path: str) -> str:
+    """*path* as Git Bash spells it: ``C:/x`` is ``/c/x``, a POSIX path is itself."""
+    return re.sub(r"^([A-Za-z]):", lambda drive: f"/{drive[1].lower()}", path)
+
+
+@pytest.mark.windows_compat
+@pytest.mark.parametrize(
+    "spell",
+    [
+        lambda script: '"' + script.replace("/", "\\") + '"',
+        lambda script: "bash " + script.replace(" ", "\\ "),
+        lambda script: f'bash "{_git_bash(script)}"',
+        lambda _script: "printf 'start\\x2esh' | xargs sh",
+    ],
+    ids=["quoted-backslashes", "escaped-space", "git-bash-drive", "printf-escape"],
+)
+def test_uninstall_g_keeps_a_script_a_user_hook_runs(
+    tmp_path: Path, apm_binary_path: Path, spell: Callable[[str], str]
+) -> None:
+    """#7681: a hook that runs the script under any reading of a backslash keeps it."""
+    world, home, script = _beside_a_user_hook(tmp_path, apm_binary_path, spell)
+    before = _snapshot(home, home / ".claude")
+
+    result = world.apm("uninstall", "-g", _NAME, expect=None)
+    text = output(result)
+
+    assert script.is_file(), f"uninstall removed a script a user hook runs:\n{text}"
+    assert result.returncode == 1, text
+    assert "Remove or repair those files, then retry" in text, text
+    assert _snapshot(home, home / ".claude") == before, text
+
+
+@pytest.mark.windows_compat
+@pytest.mark.parametrize("proof", ["edited", "no-recorded-hash"])
+def test_uninstall_g_still_refuses_an_unproven_script_beside_a_backslash_hook(
+    tmp_path: Path, apm_binary_path: Path, proof: str
+) -> None:
+    """#7681: clearing the user's hook leaves the script itself to be proven."""
+    world, home, script = _beside_a_user_hook(
+        tmp_path, apm_binary_path, lambda _script: "C:\\tools\\lint.exe"
+    )
+    if proof == "edited":
+        script.write_text("#!/bin/sh\necho mine\n", encoding="ascii")
+    else:
+        lock = home / ".apm/apm.lock.yaml"
+        data = load_yaml(lock)
+        row = script.relative_to(home).as_posix()
+        del data["local_deployed_file_hashes"][row]
+        for deployment in data["deployments"]:
+            if deployment["value"] == row:
+                del deployment["content_hash"]
+        dump_yaml(data, lock)
+    before = _snapshot(home, home / ".claude")
+    script_bytes = script.read_bytes()
+
+    result = world.apm("uninstall", "-g", _NAME, expect=None)
+    text = output(result)
+
+    assert result.returncode == 1, text
+    assert "start.sh" in text and "settings.json" not in text, text
+    assert script.read_bytes() == script_bytes, text
+    assert _snapshot(home, home / ".claude") == before, text

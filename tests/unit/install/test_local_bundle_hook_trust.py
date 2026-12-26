@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -197,6 +198,9 @@ def test_a_handler_whose_cwd_climbs_out_of_a_link_is_in_use(tmp_path: Path) -> N
         ("bash -eu ./x.sh", "tools"),
         ("./prefix-x.sh", _SCRIPT_DIR),
         ("./scripts/x.sh", _SCRIPT_DIR),
+        (".\\x.sh", "tools"),
+        (".\\prefix-x.sh", _SCRIPT_DIR),
+        ("..\\scripts\\prefix-x.sh", _SCRIPT_DIR),
     ],
     ids=[
         "bare-name-elsewhere",
@@ -204,6 +208,9 @@ def test_a_handler_whose_cwd_climbs_out_of_a_link_is_in_use(tmp_path: Path) -> N
         "shell-flags-elsewhere",
         "longer-name-in-script-dir",
         "subdir-of-script-dir",
+        "backslash-elsewhere",
+        "longer-name-in-script-dir-backslash",
+        "longer-name-climbing-to-script-dir",
     ],
 )
 def test_a_cwd_handler_running_another_script_is_not_in_use(
@@ -295,8 +302,8 @@ def test_an_operand_through_a_link_is_in_use(
 
 @pytest.mark.parametrize(
     "command",
-    ["x.sh", "sh x.sh", "cd .. && ./scripts/x.sh", "./$NAME", "./../scripts/x.sh"],
-    ids=["path-lookup", "bare-argument", "moves", "expansion", "climbs"],
+    ["x.sh", "sh x.sh", "cd .. && ./scripts/x.sh", "./$NAME", "./../scripts/x.sh", "..\\x.sh"],
+    ids=["path-lookup", "bare-argument", "moves", "expansion", "climbs", "climbs-by-backslash"],
 )
 def test_a_cwd_handler_that_may_still_run_the_script_is_in_use(
     tmp_path: Path, command: str
@@ -305,6 +312,11 @@ def test_a_cwd_handler_that_may_still_run_the_script_is_in_use(
     assert _user_hook_with_cwd(tmp_path, command, _SCRIPT_DIR + "/sub") == {
         ".github/hooks/user.json"
     }
+
+
+def test_a_cwd_handler_that_drops_the_extension_is_in_use(tmp_path: Path) -> None:
+    """#7681: from the script's folder, cmd.exe runs ``x.cmd`` as ``.\\x``."""
+    assert _user_hook_with_cwd(tmp_path, ".\\x", _SCRIPT_DIR) == {".github/hooks/user.json"}
 
 
 def test_a_known_cwd_does_not_clear_a_sibling_handler_without_one(tmp_path: Path) -> None:
@@ -358,6 +370,7 @@ _SCRIPT = ".claude/hooks/hookpkg/hooks/scripts/x.sh"
         ("bash .github/hooks/otherpkg/scripts/x.sh", False),
         ('cd "$HOME" && sh /opt/tools/x.sh', False),
         ('sh "/opt/other .claude/hooks/hookpkg/hooks/scripts/./x.sh"', False),
+        ('"/opt/other .claude/hooks/hookpkg/hooks/scripts/./x.sh" arg', False),
         ("cd . && " * 20 + "true", False),
         ("./tools/lint.sh", False),
         ("./tools/max.sh", False),
@@ -406,6 +419,7 @@ _SCRIPT = ".claude/hooks/hookpkg/hooks/scripts/x.sh"
         "sibling-relative",
         "same-name-absolute",
         "quoted-absolute-with-space",
+        "quoted-program-with-space",
         "many-cd",
         "unrelated",
         "longer-name",
@@ -455,13 +469,448 @@ def test_script_references_keep_a_quoted_root_with_spaces_and_a_drive_path() -> 
         (spaced,),
         spaced,
     )
-    refs = (frozenset({"x.sh"}), frozenset({f"c:/project/{_SCRIPT}"}))
+    refs = script_refs(Path("C:/project"), [_SCRIPT])
     assert runs_script(
         "C:/project/.claude/hooks/hookpkg/hooks/scripts/./x.sh", refs, (Path("/"),), Path("/")
     )
     assert runs_script(
         "sh C:/project/.claude/hooks/hookpkg/hooks/scripts/./X.SH", refs, (Path("/"),), Path("/")
     )
+
+
+_HOME = "C:/Users/John Doe"
+_SLASHED = f"{_HOME}/{_SCRIPT}"
+_BACKSLASHED = _SLASHED.replace("/", "\\")
+_DOUBLED = _BACKSLASHED.replace("\\", "\\\\")
+_MIXED = _SLASHED.replace("/hooks/", "\\hooks\\")
+_ESCAPED = _SLASHED.replace(" ", "\\ ")
+_ESCAPED_DOT = _ESCAPED.replace("x.sh", "x\\.sh")
+_GIT_BASH = _SLASHED.replace("C:/", "/c/")
+_GIT_BASH_ESCAPED = _GIT_BASH.replace(" ", "\\ ")
+_CARET = _BACKSLASHED.replace(" ", "^ ")
+_CARET_IN_NAME = _CARET.replace("x.sh", "x^.sh")
+_HALF_QUOTED = _BACKSLASHED.replace("John Doe", '"John Doe"')
+_CURRENT_DRIVE = _BACKSLASHED.removeprefix("C:")
+_RELATIVE = _SCRIPT.replace("/", "\\")
+_CLIMBING = f"..\\John Doe\\{_RELATIVE}"
+_PACKAGE_DIR = _BACKSLASHED.removesuffix("\\scripts\\x.sh")
+_FOLDER = _RELATIVE.removesuffix("\\x.sh")
+
+
+def _in_use_from_home(command: str, script: str = _SCRIPT) -> bool:
+    """Whether *command* may run the bundle script of a home folder with a space in its name."""
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+
+    home = Path(_HOME)
+    return runs_script(command, script_refs(home, [script]), (home, home / ".claude"), home)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "C:\\tools\\lint.exe",
+        "C:\\tools\\lint.exe --fix src\\app",
+        '"C:\\Program Files\\nodejs\\node.exe" "C:\\my tools\\check.js"',
+        "\\\\server\\share\\lint.exe",
+        "grep -E '\\.py' notes.txt",
+        "bash /opt/my\\ tools/lint.sh",
+        "C:\\tools\\x.sh",
+        '"C:\\my tools\\x.sh"',
+        'bash -e ".\\my tools\\x.sh"',
+        '"C:\\my tools\\x.sh" "log=C:\\logs\\a.txt"',
+        'cmd /c "C:\\my tools\\x.sh"',
+        'bash -c "sh \\"C:/my tools/x.sh\\""',
+        ".\\tools\\x.sh",
+        "C:\\tools\\bin\\..\\x.sh",
+        "cmd /c C:\\my^ tools\\x.sh",
+        f'"C:\\another project\\{_RELATIVE}"',
+        f'"{_BACKSLASHED.replace("hookpkg", "otherpkg")}"',
+        f'"{_HOME}\\.claude\\hooks\\lint.cmd"',
+        f'"{_HOME}\\{_FOLDER}\\mine.cmd"',
+        f"{_FOLDER}\\test.cmd",
+        f"C:\\tools\\lint.exe --rules {_FOLDER}\\rules.json",
+        f'cd /d "{_HOME}\\.claude\\hooks" && node mine.js',
+        "cd /d C:\\repo && npm run x",
+        "cd /d C:\\repo && python -m hooks.scripts.x",
+        "start /d C:\\tools hooks\\scripts\\x.sh",
+        "bash /opt/my\\ tools/x.sh",
+        'bash "/c/tools/x.sh"',
+        "C:\\tools\\cd\\x.sh",
+        "C:\\tools\\printf\\x.sh",
+        '"C:\\dev\\C#\\x.sh"',
+        "C:\\tools\\x64\\x.sh",
+        "C:\\builds\\44\\x.sh",
+        "cd C:\\repo && C:\\tools\\x.sh",
+        'Set-Location C:\\repo; & "C:\\my tools\\x.sh"',
+        "cd /repo && /opt/tools/x.sh my\\ file",
+        "C:\\tools\\x.sh --out ..\\logs",
+        'cmd /c"C:\\tools\\x.sh"',
+        "echo done >> C:\\logs\\2026\\hook.log",
+    ],
+    ids=[
+        "tool",
+        "tool-with-arguments",
+        "quoted-tool-and-script",
+        "network-share",
+        "regular-expression",
+        "escaped-space",
+        "same-name",
+        "same-name-quoted",
+        "same-name-shell-operand",
+        "same-name-beside-a-setting",
+        "same-name-nested",
+        "same-name-nested-escaped-quotes",
+        "same-name-relative",
+        "same-name-climbing-inside-the-path",
+        "same-name-caret",
+        "copy-in-another-project",
+        "another-package",
+        "beside-the-package",
+        "own-file-beside-the-script",
+        "own-file-whose-name-starts-like-a-tab",
+        "own-file-whose-name-starts-like-a-return",
+        "own-file-from-the-folder-all-hooks-share",
+        "a-task-of-that-name",
+        "a-module-of-that-name",
+        "same-name-from-another-folder",
+        "same-name-escaped-space",
+        "same-name-git-bash-drive",
+        "same-name-in-a-folder-called-cd",
+        "same-name-in-a-folder-called-printf",
+        "same-name-in-a-folder-with-a-hash",
+        "same-name-in-a-folder-called-x64",
+        "same-name-in-a-numbered-folder",
+        "same-name-after-a-directory-change",
+        "same-name-quoted-after-a-directory-change",
+        "same-name-from-the-root-after-a-directory-change",
+        "same-name-beside-a-climbing-argument",
+        "same-name-glued-to-cmd-c",
+        "echo-to-a-log",
+    ],
+)
+def test_a_backslash_that_reaches_no_script_is_not_in_use(command: str) -> None:
+    """#7681: a hook running another program never holds the script, whatever its separators."""
+    assert not _in_use_from_home(command)
+
+
+_REACHES_THE_SCRIPT = {
+    # cmd.exe and PowerShell read a backslash as a path separator.
+    "quoted": f'"{_BACKSLASHED}"',
+    "powershell-file": f'powershell -NoProfile -File "{_BACKSLASHED}"',
+    "cmd-c": f'cmd /c "{_BACKSLASHED}"',
+    "cmd-doubled-quotes": f'cmd /c ""{_BACKSLASHED}""',
+    "cmd-caret-space": f"cmd /c {_CARET}",
+    "cmd-caret-in-the-name": f"cmd /c {_CARET_IN_NAME}",
+    "cmd-half-quoted": f"cmd /c {_HALF_QUOTED}",
+    "current-drive": f'cmd /c "{_CURRENT_DRIVE}"',
+    "relative": f"sh {_RELATIVE}",
+    "mixed-separators": f'sh "{_MIXED}"',
+    "doubled-separators": f'sh "{_DOUBLED}"',
+    "network-path": f'"\\\\server\\home\\{_SCRIPT}"'.replace("/", "\\"),
+    "device-path": f'"\\\\.\\{_BACKSLASHED}"',
+    "after-another-tool": f'C:\\tools\\lint.exe && sh "{_SLASHED}"',
+    "after-a-hash": f'sh C:/tools/x.sh C:\\logs#1; sh "{_SLASHED}"',
+    "bare-name-argument": "C:\\tools\\run.exe x.sh",
+    # They run the script from words a POSIX shell reads as one.
+    "cmd-from-git-bash": f'cmd //c "{_RELATIVE} --fix"',
+    "powershell-without-command": f'powershell "{_RELATIVE} --fix"',
+    "quote-glued-to-the-switch": f'cmd /c"{_RELATIVE}"',
+    "path-glued-to-the-switch": f"cmd /c{_RELATIVE}",
+    "quote-glued-to-two-switches": f'cmd /s/c"{_RELATIVE}"',
+    "quote-glued-to-the-dot-that-sources-it": f'."{_BACKSLASHED}"',
+    "climbing-path-glued-to-the-switch": f'cmd /c"{_CLIMBING}"',
+    "climbing-path-in-doubled-quotes": f'cmd /c ""{_CLIMBING}""',
+    "climbing-path-and-argument-in-doubled-quotes": f'cmd /c ""{_CLIMBING}" "a b""',
+    "option-glued-to-the-name": f"{_RELATIVE}/fix",
+    "comma-after-the-name": f"{_RELATIVE},fix",
+    "carets-between-escaped-quotes": f'bash -c "bash \\"{_CARET_IN_NAME}\\""',
+    # ``\x2e`` and ``\056`` are a dot to printf, echo -e and inline code.
+    "printf": "printf 'x\\x2esh' | xargs sh",
+    "printf-in-pieces": "printf 'x%s' '\\056sh' | xargs sh",
+    "echo-e": "echo -e 'x\\x2esh' | xargs sh",
+    "echo-n-e": "echo -n -e 'x.s\\x68' | xargs sh",
+    "ansi-c-quoting": "sh $'x\\x2esh'",
+    "echo-as-sh-reads-it": "echo 'x\\056sh' | xargs sh",
+    "awk": "awk 'BEGIN { system(\"sh x\\056sh\") }'",
+    "node": "node -e \"require('child_process').execSync('sh x\\u002esh')\"",
+    "node-braces": "node -e \"require('child_process').execSync('sh x\\u{2e}sh')\"",
+    "doubled-backslash": "sh -c \"echo 'x\\\\056sh' | xargs sh\"",
+    "python-tab-before-the-name": "python -c \"import os; os.system('sh\\tx.sh')\"",
+    "python-tab-before-the-path": f"python -c \"import os; os.system('sh\\t{_SCRIPT}')\"",
+    "python-folder": f"python -c \"import os; os.system('sh ./\\x2e{_SCRIPT[1:]}')\"",
+    # A POSIX shell, Git Bash included, reads a backslash as an escape.
+    "escaped-space": f"bash {_ESCAPED}",
+    "escaped-dot": f"bash {_ESCAPED_DOT}",
+    "nested-escaped-space": f"bash -c 'bash {_ESCAPED}'",
+    "nested-escaped-quotes": f'bash -c "bash \\"{_SLASHED}\\""',
+    "nested-escaped-dot-beside-same-name": "sh C:/tools/x.sh; bash -c './x\\.sh'",
+    "escaped-dot-piped-to-a-shell": "echo 'sh x\\.sh' | sh",
+    "escaped-dot-piped-to-xargs": "echo 'x\\.sh' | xargs sh",
+    "escaped-space-in-an-option": f"python run.py --hook={_ESCAPED}",
+    "wsl-drive": f"bash {_ESCAPED.replace('C:', '/mnt/c')}",
+    "cygwin-drive": f"bash {_ESCAPED.replace('C:', '/cygdrive/c')}",
+    # Git Bash spells ``C:/Users`` as ``/c/Users``.
+    "git-bash-drive-quoted": f'bash "{_GIT_BASH}"',
+    "git-bash-drive-upper-case-drive": f'bash "{_GIT_BASH.replace("/c/", "/C/")}"',
+    "git-bash-drive-escaped-space": f"bash {_GIT_BASH_ESCAPED}",
+    "git-bash-drive-nested": f"bash -c 'sh \"{_GIT_BASH}\"'",
+    "git-bash-drive-long-option": f'bash --login "{_GIT_BASH}"',
+    "git-bash-drive-in-an-option": f"python run.py --hook={_GIT_BASH_ESCAPED}",
+    # After a directory change a relative path may be the script's.
+    "cd": f'cd "{_PACKAGE_DIR}" && .\\scripts\\x.sh',
+    "cmd-cd-drive": f'CD /d "{_PACKAGE_DIR}" && scripts\\x.sh',
+    "powershell-set-location": f'Set-Location "{_PACKAGE_DIR}"; .\\scripts\\x.sh',
+    "folder-of-another-name": "cd C:\\linked && scripts\\x.sh",
+    "quote-glued-to-cmd-c": 'cd C:\\linked && cmd /c"scripts\\x.sh"',
+    "path-glued-to-cmd-c": "cd C:\\linked && cmd.exe /s/cscripts\\x.sh",
+    "loop-variable-below-a-drive": "for %i in (linked) do C:\\%i\\x.sh",
+}
+
+
+@pytest.mark.parametrize("command", _REACHES_THE_SCRIPT.values(), ids=_REACHES_THE_SCRIPT)
+def test_a_command_that_reaches_the_script_under_any_reading_keeps_it(command: str) -> None:
+    """#7681: one reading of a backslash that runs the script is enough to keep it."""
+    assert _in_use_from_home(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'"{_BACKSLASHED.removesuffix(".sh")}"',
+        f"{_FOLDER}\\x",
+        f'cmd //c "{_FOLDER}\\x"',
+        f"for %i in (x) do {_FOLDER}\\%i.cmd",
+        "for %i in (.claude\\hooks\\hookpkg) do %i\\hooks\\scripts\\x.cmd",
+        f'start "" /b /wait /d {_FOLDER} x',
+        f'start "" /b /wait /d "{_PACKAGE_DIR}" scripts\\x.cmd',
+        f'pwsh -WorkingDirectory "{_PACKAGE_DIR}" -Command scripts\\x.cmd',
+        f"env -C '{_PACKAGE_DIR}' 'scripts\\x.cmd'",
+        "cd /d .claude\\hooks\\hookpkg && cd hooks && scripts\\x",
+        "cd /d .claude\\hooks && hookpkg\\hooks\\scripts\\x",
+        'start /b /d .claude\\hooks\\"hookpkg" hooks\\scripts\\x.cmd',
+        f'call "{_PACKAGE_DIR}"\\"scripts\\x.cmd"',
+        f"{_FOLDER}\\x --root ..\\..\\..",
+        f"{_FOLDER}\\..\\scripts\\x --root ..\\..",
+        f'"..\\John Doe\\{_FOLDER}\\x"',
+        f'"\\Users\\John Doe\\{_FOLDER}\\x"',
+        f"C:\\Users\\JOHNDO~1\\{_FOLDER}\\x",
+        f"{_FOLDER}\\lib\\..\\x",
+    ],
+    ids=[
+        "no-extension",
+        "no-extension-relative",
+        "no-extension-from-git-bash",
+        "loop-variable",
+        "loop-variable-for-the-folder",
+        "start-in-the-scripts-folder",
+        "start-in-the-package-folder",
+        "powershell-working-directory",
+        "env-chdir",
+        "directory-changes",
+        "directory-change-to-the-folder-all-hooks-share",
+        "quoted-name",
+        "separator-between-quotes",
+        "climbing-argument",
+        "climbing-path-and-argument",
+        "no-extension-climbing",
+        "no-extension-current-drive",
+        "no-extension-short-name",
+        "no-extension-back-from-a-subfolder",
+    ],
+)
+def test_a_command_that_spells_the_scripts_folder_keeps_the_script(command: str) -> None:
+    """#7681: cmd.exe runs ``x.cmd`` as ``x``, and an option can say where a path starts."""
+    assert _in_use_from_home(command, _SCRIPT.replace("x.sh", "x.cmd"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /d .claude\\hooks\\hookpkg && python -m hooks.scripts.x",
+        "cd /d .claude\\hooks && python -m hookpkg.hooks.scripts.x",
+        'set "PYTHONPATH=.claude\\hooks\\hookpkg" && python -m hooks.scripts.x',
+        "uv run --directory .claude\\hooks\\hookpkg check",
+        'forfiles /p .claude\\hooks\\hookpkg /s /c "cmd /c @path"',
+        f'pytest "{_PACKAGE_DIR}"',
+    ],
+    ids=[
+        "module",
+        "module-from-the-folder-all-hooks-share",
+        "module-on-the-python-path",
+        "task-in-the-package-folder",
+        "every-file-below-the-package-folder",
+        "test-runner-on-the-package-folder",
+    ],
+)
+def test_a_folder_of_the_bundle_named_alone_keeps_the_script(command: str) -> None:
+    """#7681: what a command starts in the bundle's folder may reach the script by any name."""
+    assert _in_use_from_home(command, _SCRIPT.replace("x.sh", "x.py"))
+
+
+def test_words_that_name_no_path_are_not_the_scripts_folder() -> None:
+    """#7681: ``hooks lint`` is no path, so it does not hold ``.claude/hooks/lint/run.cmd``."""
+    assert not _in_use_from_home("C:\\tools\\run.exe hooks lint", ".claude/hooks/lint/run.cmd")
+
+
+def _link_dir(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_a_backslash_path_to_the_same_file_keeps_the_script(tmp_path: Path) -> None:
+    """#7681: a path through a linked ``.claude``, or a link by another name, runs it too."""
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+
+    home, dotfiles, copies = tmp_path / "home", tmp_path / "dotfiles", tmp_path / "copies"
+    scripts = dotfiles / "hooks/hookpkg/hooks/scripts"
+    home.mkdir()
+    for folder in (scripts, copies):
+        folder.mkdir(parents=True)
+        (folder / "x.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    _link_dir(home / ".claude", dotfiles)
+    _link_dir(tmp_path / "HOOKPK~1", dotfiles / "hooks/hookpkg")
+    (copies / "renamed.sh").hardlink_to(scripts / "x.sh")
+
+    def in_use(path: Path) -> bool:
+        command = f'cmd /c "{path.parent.as_posix()}\\{path.name}"'
+        return runs_script(command, script_refs(home, [_SCRIPT]), (home, home / ".claude"), home)
+
+    assert in_use(scripts / "x.sh")
+    assert in_use(copies / "renamed.sh")
+    assert not in_use(copies / "x.sh")
+    # cmd.exe needs no extension, and a folder of the bundle's holds the script.
+    assert in_use(scripts / "x")
+    assert in_use(tmp_path / "HOOKPK~1/hooks/scripts/x")
+    assert in_use(dotfiles / "hooks/hookpkg")
+    assert not in_use(copies / "x")
+    assert not in_use(dotfiles / "hooks")
+
+
+def test_a_tool_run_from_the_bundles_folder_is_not_in_use(tmp_path: Path) -> None:
+    """#7681: the handler's working directory alone names no script."""
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+
+    script = tmp_path / _SCRIPT
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    refs = script_refs(tmp_path, [_SCRIPT])
+
+    def in_use(command: str) -> bool:
+        return runs_script(command, refs, [script.parent], tmp_path, from_cwd=True)
+
+    assert not in_use("C:\\tools\\lint.exe --fix")
+    assert in_use(".\\x.sh --fix")
+
+
+@pytest.mark.parametrize(
+    "spell",
+    [
+        lambda link: f'cd C:\\tools && "{link.parent.as_posix()}\\{link.name}"',
+        lambda link: "sh " + link.as_posix().replace(" ", "\\ "),
+        lambda link: "bash -c 'sh " + link.as_posix().replace(" ", "\\ ") + "'",
+        lambda link: f'sh "{link.parent.parent}"/my\\ links/{link.name}',
+        lambda link: f'"..\\{link.parent.name}\\{link.name}"',
+        lambda link: f'sh C:\\logs#1; sh "{link.as_posix()}"',
+        lambda link: f'cmd /c ""{link.parent.as_posix()}\\{link.name}" --fix"',
+        lambda link: "python run.py --hook=" + link.as_posix().replace(" ", "\\ "),
+    ],
+    ids=[
+        "after-a-directory-change",
+        "escaped-space",
+        "nested-escaped-space",
+        "quoted-separator-and-escaped-space",
+        "climbing-from-the-home-folder",
+        "after-a-hash",
+        "cmd-doubled-quotes-and-an-option",
+        "value-of-an-option",
+    ],
+)
+def test_a_link_by_another_name_keeps_the_script(
+    tmp_path: Path, spell: Callable[[Path], str]
+) -> None:
+    """#7681: either reading may reach the script through a link, in a home with capitals too."""
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+
+    home, links = tmp_path / "Home", tmp_path / "my links"
+    script = home / _SCRIPT
+    script.parent.mkdir(parents=True)
+    links.mkdir()
+    for path in (script, links / "other.sh"):
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+    (links / "renamed.sh").hardlink_to(script)
+
+    def in_use(name: str) -> bool:
+        refs = script_refs(home, [_SCRIPT])
+        return runs_script(spell(links / name), refs, (home, home / ".claude"), home)
+
+    assert in_use("renamed.sh")
+    assert not in_use("other.sh")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows contacts a server to stat a path")
+@pytest.mark.parametrize(
+    ("command", "in_use"),
+    [
+        ("\\\\server\\share\\lint.exe", False),
+        ("C:\\tools\\lint.exe //server/share/lint.json", False),
+        ('C:\\tools\\lint.exe /"/server/share/lint.json"', False),
+        ("C:\\tools\\lint.exe //server/share/x.sh", True),
+        ('C:\\tools\\lint.exe /"/server/share/x.sh"', True),
+        ("N:\\tools\\lint.exe", False),
+        ("N:\\tools\\x.sh", True),
+        ("cmd /cN:\\tools\\x.sh", True),
+        ("sh /n/tools/x.sh", False),
+        ("sh /n/tools/x.sh C:\\logs", False),
+    ],
+    ids=[
+        "share",
+        "share-argument",
+        "quoted-share-argument",
+        "same-name-on-a-share",
+        "quoted-same-name-on-a-share",
+        "drive-of-another-machine",
+        "same-name-on-a-drive-of-another-machine",
+        "same-name-on-that-drive-glued-to-cmd-c",
+        "same-name-on-that-drive-in-git-bash",
+        "same-name-on-that-drive-in-git-bash-beside-a-backslash",
+    ],
+)
+def test_no_path_on_a_server_is_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, in_use: bool
+) -> None:
+    """#7681: looking a share up hands the user's credentials to the server a hook names."""
+    import os
+
+    from apm_cli.install.hook_script_refs import runs_script, script_refs
+    from apm_cli.utils.stat_token import filesystem_is_local
+
+    # A letter with no disk of this machine behind it stands for a mapped share.
+    mapped = next(f"{letter}:" for letter in "NOPQRSTUVW" if not filesystem_is_local(f"{letter}:/"))
+    script = tmp_path / _SCRIPT
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    refs = script_refs(tmp_path, [_SCRIPT])
+    asked: list[str] = []
+
+    def recording(look_up):
+        def recorded(path, *args, **kwargs):
+            asked.append(str(path).replace("\\", "/").upper())
+            if asked[-1].startswith(("//", mapped)):
+                raise FileNotFoundError(path)
+            return look_up(path, *args, **kwargs)
+
+        return recorded
+
+    monkeypatch.setattr(os, "stat", recording(os.stat))
+    monkeypatch.setattr(os, "lstat", recording(os.lstat))
+    command = command.replace("N:", mapped).replace("/n/", f"/{mapped[0].lower()}/")
+
+    assert runs_script(command, refs, (tmp_path,), tmp_path) is in_use
+    assert [path for path in asked if path.startswith(("//", mapped))] == []
 
 
 @pytest.mark.parametrize(
