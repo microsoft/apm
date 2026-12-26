@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -25,10 +26,19 @@ def _folded(path: Path) -> PurePath:
     return PurePath(str(path).casefold())
 
 
+def _runtime_posix() -> bool:
+    return sys.platform != "win32"
+
+
+def _split_runtime_command(command: str, *, posix: bool | None = None) -> list[str]:
+    """Use the runtime's quoting rules, preserving backslashes on Windows."""
+    return shlex.split(command, posix=_runtime_posix() if posix is None else posix)
+
+
 def _strip_prompt_flag(args: str, *, posix: bool | None = None) -> str:
-    """Remove only unquoted standalone ``-p`` flag tokens, preserving quoting."""
+    """Remove tokens the executor parses as ``-p``, preserving other tokens verbatim."""
     if posix is None:
-        posix = sys.platform != "win32"
+        posix = _runtime_posix()
     tokens: list[str] = []
     n = len(args)
     i = 0
@@ -59,8 +69,12 @@ def _strip_prompt_flag(args: str, *, posix: bool | None = None) -> str:
             else:
                 i += 1
         arg = args[start:i]
-        if arg != "-p":
-            tokens.append(arg)
+        try:
+            if _split_runtime_command(arg, posix=posix) == ["-p"]:
+                continue
+        except ValueError:
+            pass  # Leave unbalanced fragments for the executor to diagnose.
+        tokens.append(arg)
     return " ".join(tokens)
 
 
@@ -559,15 +573,7 @@ class ScriptRunner:
         Returns:
             subprocess.CompletedProcess: The result of the command execution
         """
-        import shlex
-
-        # Parse the command into arguments
-        if sys.platform == "win32":
-            # On Windows, use posix=False to preserve Windows quoting semantics
-            # (e.g., paths with spaces, quoted arguments like --model "gpt-4o mini")
-            args = shlex.split(command.strip(), posix=False)
-        else:
-            args = shlex.split(command.strip())
+        args = _split_runtime_command(command.strip())
 
         # Handle environment variables at the beginning of the command
         # Extract environment variables (key=value pairs) from the beginning of args

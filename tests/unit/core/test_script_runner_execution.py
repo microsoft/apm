@@ -441,7 +441,14 @@ class TestBuildCommands:
         assert _strip_prompt_flag(r'--add-dir "C:\my -p dir\" -p', posix=False) == (
             r'--add-dir "C:\my -p dir\"'
         )
-        assert _strip_prompt_flag('foo "-p" \\-p -p bar', posix=True) == 'foo "-p" \\-p bar'
+        assert _strip_prompt_flag(r'foo "-p" \-p -p bar', posix=True) == "foo bar"
+        assert _strip_prompt_flag(r'foo "-p" \-p -p bar', posix=False) == r'foo "-p" \-p bar'
+        assert _strip_prompt_flag("--prompt-file a-p -p") == "--prompt-file a-p"
+        assert _strip_prompt_flag('foo "keep -p', posix=True) == 'foo "keep -p'
+
+    @patch("sys.platform", "linux")
+    def test_build_copilot_strips_escaped_prompt_flag(self) -> None:
+        assert self.runner._build_copilot_command(r"\-p --model x", "") == "copilot --model x"
 
     def test_build_copilot_with_env_prefix(self) -> None:
         result = self.runner._build_copilot_command("", "", "ENV=v")
