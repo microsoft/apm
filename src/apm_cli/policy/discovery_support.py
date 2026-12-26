@@ -73,9 +73,10 @@ class PolicyFetchResult:
     layers: tuple[dict[str, str], ...] = field(default=(), repr=False)
 
     # -- Hash-pin fields (#827 supply-chain hardening) --
-    # raw_bytes_hash is the digest of the leaf policy bytes off the wire,
-    # in canonical "<algo>:<hex>" form. Persisted to the cache so subsequent
-    # cached reads can verify against the project's pin without re-fetching.
+    # raw_bytes_hash is the canonical "<algo>:<hex>" digest of the leaf policy
+    # (served bytes off the wire for URL/repository sources; content with line
+    # endings normalized to LF for local files). Persisted to the cache so
+    # subsequent cached reads can verify against the pin without re-fetching.
     raw_bytes_hash: str | None = None
     expected_hash: str | None = None  # The pin that was checked, if any
 
@@ -255,7 +256,7 @@ class _CacheEntry:
     chain_refs: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     fingerprint: str = ""
-    raw_bytes_hash: str = ""  # "<algo>:<hex>" of leaf bytes off wire (#827)
+    raw_bytes_hash: str = ""  # "<algo>:<hex>" (served bytes URL/repo; LF-normalized local) (#827)
     rule_origins: RuleOrigins | None = None  # bound attribution evidence (#6000)
 
 

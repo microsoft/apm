@@ -914,8 +914,7 @@ policy:
   hash_algorithm: sha256   # optional; sha256 (default), sha384, sha512
 ```
 
-Hash is computed on the raw UTF-8 bytes of the leaf policy (before YAML
-parsing). A mismatch is **always** fail-closed regardless of
+Hash is computed on the served UTF-8 bytes for URL and repository sources, and on content with line endings normalized to LF (CRLF and CR become LF) for local policy files (before YAML parsing). A mismatch is **always** fail-closed regardless of
 `policy.fetch_failure*` settings. Malformed pins are rejected at parse
 time. MD5 / SHA-1 not accepted.
 

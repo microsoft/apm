@@ -167,7 +167,7 @@ apm install
   mismatch, stops install, update and audit before anything is written, whatever
   `policy.fetch_failure_default` says. APM never falls back to discovery or to a stale
   cached copy. A fresh cached copy is used without a request.
-- **Pinned.** `policy.hash` in `apm.yml` pins the selected source's bytes.
+- **Pinned.** `policy.hash` in `apm.yml` pins the selected source (served bytes for URL and repository sources; content with line endings normalized to LF for local files).
 - **Named.** Every command names the active source. Owner/repo sources are not
   accepted here; use `--policy` for those.
 - **No borrowed credentials.** APM sends only credentials written in the URL itself,
