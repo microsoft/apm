@@ -115,11 +115,11 @@ def resolve_parsed_dependency_reference(
                 allow_insecure=allow_insecure,
             )
         return dependency_reference_cls.from_web_source(web_source), True
-    dep_ref = (
-        marketplace_dep_ref
-        if marketplace_dep_ref is not None
-        else dependency_reference_cls.parse(package)
-    )
+    dep_ref = marketplace_dep_ref
+    if dep_ref is None:  # apm.yml keeps the shorthand; this run keeps SSH (#7482)
+        from apm_cli.core.ssh_origins import note_ssh_source
+
+        note_ssh_source(dep_ref := dependency_reference_cls.parse(package))
     if (
         marketplace_dep_ref is None
         and dependency_reference_cls.needs_gitlab_direct_shorthand_probing(package, dep_ref)
@@ -284,7 +284,7 @@ def propagate_existing_registry_source(
     dependency_reference_cls: Any,
     logger: Any | None = None,
 ) -> bool:
-    """Carry an existing registry-sourced entry's source onto a fresh dep_ref.
+    """Carry an existing registry-sourced entry's source and id onto a fresh dep_ref.
 
     A bare CLI positional (e.g. ``owner/repo#1.0.0``) always parses with
     ``source=None``/``"git"`` -- the string parser has no registry
@@ -301,8 +301,9 @@ def propagate_existing_registry_source(
     )
     is_registry = existing_ref is not None and getattr(existing_ref, "source", None) == "registry"
     if is_registry:
-        dep_ref.source = "registry"
-        dep_ref.registry_name = existing_ref.registry_name
+        from apm_cli.install.skill_pin_identity import adopt_declared_id
+
+        adopt_declared_id(dep_ref, existing_ref)
         if logger:
             logger.verbose_detail(
                 f"[i] {identity}: registry source propagated from existing manifest entry"
@@ -562,27 +563,19 @@ def apply_cli_skill_pin(
     apm_yml_entries: dict,
     *,
     dependency_reference_cls: Any,
+    cross_section: CrossSectionDeclarations | None = None,
     default_registry: str | None = None,
     logger: Any | None = None,
 ) -> bool | None:
-    """Attach, merge, or reset a CLI ``--skill`` pin on ``dep_ref`` in place.
-
-    With an explicit ``cli_subset``, merge it additively with any persisted
-    ``skills:`` so repeated ``--skill`` invocations union rather than replace
-    (issue #1771). With ``--skill '*'`` (``skill_subset_from_cli`` True and an
-    empty ``cli_subset``), reset the pin back to the full bundle and record the
-    refreshed plain-string ``apm.yml`` entry under the reference's canonical key
-    so manifest and on-disk state agree on the whole bundle (issue #1786 reset).
-    """
+    """Merge named skills (#1771) or reset to the full bundle with --skill '*' (#1786)."""
     from apm_cli.core.remediation import scoped_command
+    from apm_cli.install import skill_pin_identity as pins
 
     identity = dep_ref.get_identity()
     if cli_subset:
-        from apm_cli.install.skill_pin_identity import declared_pin_ref, keep_declared_fields
-
         registry_wiring.route_skill_pin_to_default_registry(
             dep_ref,
-            declared_pin_ref(current_deps, dep_ref, dependency_reference_cls),
+            pins.declared_pin_ref(current_deps, dep_ref, dependency_reference_cls),
             default_registry,
         )
         dep_ref.skill_subset = normalize_and_merge_skill_subset(
@@ -591,22 +584,25 @@ def apply_cli_skill_pin(
             identity,
             dependency_reference_cls=dependency_reference_cls,
         )
-        return keep_declared_fields(
+        return pins.keep_declared_fields(
             current_deps, dep_ref, dependency_reference_cls, apm_yml_entries
         )
     if skill_subset_from_cli:
+        if default_registry and dep_ref.reference:
+            pins.check_reset_spelling(
+                dep_ref, current_deps, cross_section, dependency_reference_cls
+            )
         dep_ref.skill_subset = None
-        from apm_cli.install.skill_pin_identity import explicit_git_entry, reset_git_entry
 
         explicit_git = (  # v1.0.0 without a default registry: the shorthand
-            explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
+            pins.explicit_git_entry(current_deps, dep_ref, dependency_reference_cls)
             if default_registry
             else None
         )
         if explicit_git is not None:
             # An explicit ``git:`` entry stays on Git (#7645); '*' resets its bundle.
             dep_ref.source = "git"
-            apm_yml_entries[dep_ref.to_canonical()] = reset_git_entry(
+            apm_yml_entries[dep_ref.to_canonical()] = pins.reset_git_entry(
                 explicit_git, dep_ref.reference
             )
         else:
@@ -892,6 +888,7 @@ class CrossSectionDeclarations:
     dev: bool
     moved: tuple[str, ...] = ()
     borrowed: tuple[tuple[int, int, str], ...] = ()
+    other_deps: tuple[Any, ...] = ()
 
 
 def borrow_cross_section_declarations(
@@ -916,6 +913,7 @@ def borrow_cross_section_declarations(
         parse_dependency_entry,
     )
 
+    other_entries = tuple(other_deps)
     moved: builtins.list[str] = []
     borrowed: builtins.list[tuple[int, int, str]] = []
     for package in packages:
@@ -934,7 +932,7 @@ def borrow_cross_section_declarations(
             index = next(i for i, entry in enumerate(other_deps) if entry is declared[0])
             borrowed.append((index, len(current_deps), identity))
             current_deps.append(declared[0])
-    return CrossSectionDeclarations(dev, tuple(moved), tuple(borrowed))
+    return CrossSectionDeclarations(dev, tuple(moved), tuple(borrowed), other_entries)
 
 
 def settle_cross_section_declarations(

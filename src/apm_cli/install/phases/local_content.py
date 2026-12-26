@@ -57,6 +57,7 @@ from apm_cli.core.scope import manifest_file
 from apm_cli.deps.virtual_file import materialize_virtual_file_package, virtual_file_subdirectory
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.security.gate import is_vcs_metadata_name
+from apm_cli.utils.file_ops import refuse_special_file
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -165,13 +166,9 @@ def _root_holds_only_hook_primitives(root) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
-    """Hash the validated local-copy image without changing installed content.
-
-    Use the same directory copier or selected-file materializer as install
-    before the existing package hash, rather than hashing transformed output.
-    *framed* is the lock row's stream (``content_hash_framed``).
-    """
+def compute_local_package_hash(source: Path, *, framed: bool = True, overlay=None) -> str:
+    """Hash the local-copy image install's own copier makes, never transformed output.
+    *framed* is the lock row's stream; *overlay* {name: bytes} replaces files (#7375)."""
     from apm_cli.config import get_apm_temp_dir
     from apm_cli.utils.content_hash import compute_package_hash
 
@@ -179,6 +176,8 @@ def compute_local_package_hash(source: Path, *, framed: bool = True) -> str:
         snapshot = Path(stage) / "package"
         if source.is_dir():
             _copy_tree_dereferencing_validated(source, snapshot, source)
+            for name, data in (overlay or {}).items():
+                (snapshot / name).write_bytes(data)
         else:
             dependency = DependencyReference.parse(source.absolute().as_posix())
             admitted = read_local_package_source(dependency, source.parent)
@@ -479,14 +478,14 @@ def _copy_tree_dereferencing_validated(
                 _copy_tree_dereferencing_validated(
                     resolved, dst_entry, pkg_root, _visited=_visited | {resolved}
                 )
-                _copy_owner_writable(resolved, dst_entry, shutil.copystat)
+                _copy_owner_writable(resolved, dst_entry, shutil.copystat, pkg_root)
             else:
-                _copy_owner_writable(resolved, dst_entry, shutil.copy2)
+                _copy_owner_writable(resolved, dst_entry, shutil.copy2, pkg_root)
         elif entry.is_dir():
             _copy_tree_dereferencing_validated(entry, dst_entry, pkg_root, _visited=_visited)
-            _copy_owner_writable(entry, dst_entry, shutil.copystat)
+            _copy_owner_writable(entry, dst_entry, shutil.copystat, pkg_root)
         else:
-            _copy_owner_writable(entry, dst_entry, shutil.copy2)
+            _copy_owner_writable(entry, dst_entry, shutil.copy2, pkg_root)
 
 
 def _resolves_into_vcs_metadata(target: Path, pkg_root: Path) -> bool:
@@ -503,15 +502,16 @@ def _resolves_into_vcs_metadata(target: Path, pkg_root: Path) -> bool:
     return any(is_vcs_metadata_name(part) for part in parts)
 
 
-def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], object]) -> None:
+def _copy_owner_writable(src: Path, dst: Path, copy: Callable[..., object], package: Path) -> None:
     """Copy with *copy* (``copy2`` / ``copystat``), then grant the owner write access.
 
     A read-only source (a Nix store path, a read-only mount) must still yield
     a copy APM can replace and remove (#5544); the other mode bits, such as a
     script's execute bit, are kept. The source is never modified.
     """
+    info = src.stat()  # one stat, no open: refuses a special file; dst gets this mode (#7554)
+    refuse_special_file(src, mode=info.st_mode, package=package)
     copy(src, dst)
-    info = dst.stat()
     wanted = stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IRUSR | stat.S_IWUSR
     mode = stat.S_IMODE(info.st_mode)
     if mode & wanted != wanted:

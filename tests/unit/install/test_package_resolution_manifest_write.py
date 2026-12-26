@@ -279,7 +279,13 @@ def test_explicit_cli_ref_still_updates_the_kept_dev_declaration(tmp_path: Path)
 
 
 def _install_skills(
-    manifest: Path, declared: list, request: str, skills: tuple[str, ...], registry: bool = True
+    manifest: Path,
+    declared: list,
+    request: str,
+    skills: tuple[str, ...],
+    registry: bool = True,
+    *,
+    expect_refusal: bool = False,
 ) -> DependencyReference:
     """Install *request* with ``--skill`` under a default registry; return the reload."""
     from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
@@ -291,13 +297,17 @@ def _install_skills(
             "internal": {"url": "https://registry.example.test"},
         }
     dump_yaml_roundtrip(data, manifest)
+    before = manifest.read_bytes()
     with patch("apm_cli.commands.install._validate_package_exists", return_value=True):
-        _validate_and_add_packages_to_apm_yml(
+        packages, outcome = _validate_and_add_packages_to_apm_yml(
             [request],
             manifest_path=manifest,
             skill_subset=skills or None,
             skill_subset_from_cli=True,
         )
+    if expect_refusal:
+        assert not packages and outcome.invalid
+        assert manifest.read_bytes() == before
     data = load_yaml(manifest)
     package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
     return package.get_apm_dependencies()[0]
@@ -608,13 +618,17 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
 ) -> None:
     """#7632 class matrix: under a default registry, ``--skill`` (named or '*') never
     turns a declared ``git:`` entry or a host-named request into a registry entry, and
-    the declared entry stays one ``git:`` entry. Exception, a known defect (#7688):
-    under ``GITHUB_HOST``, '*' in another owner or repo casing (r5-reset) still adds
-    a second, plain entry next to the declared one, as on v1.0.0."""
+    a mixed-case wildcard reset must leave the declared entry alone (#7688)."""
     if ghes:
         monkeypatch.setenv("GITHUB_HOST", "ghes.corp.test")
     manifest = tmp_path / "apm.yml"
-    _install_skills(manifest, [dict(d) for d in declared], request_, skills)
+    _install_skills(
+        manifest,
+        [dict(d) for d in declared],
+        request_,
+        skills,
+        expect_refusal=bool(ghes and declared and not skills),
+    )
 
     text = manifest.read_text(encoding="utf-8")
     entries = load_yaml(manifest)["dependencies"]["apm"]
@@ -622,23 +636,17 @@ def test_skill_requests_never_move_a_declared_or_named_source_to_the_registry(
     data = load_yaml(manifest)
     package = APMPackage.from_mapping(data, package_path=manifest.parent, manifest_path=manifest)
     loaded = package.get_apm_dependencies()
-    if ghes and declared and not skills:
-        # '*' in another casing writes the request's own shorthand, which follows the
-        # plain-install routing as on v1.0.0; the declared entry itself stays on Git.
-        assert loaded[0].source != "registry", text
-    else:
-        assert all(dep.source != "registry" for dep in loaded), text
+    assert all(dep.source != "registry" for dep in loaded), text
     if not declared:
         # R7 parity guard: a host-named request writes v1.0.0's git: entry bytes.
         assert entries == [{"git": "github.com/acme/c", "ref": "1.0.0", "skills": ["beta"]}], text
     if ghes and declared:
-        # The host keeps casing: the declared entry stays as written and the request
-        # keeps its own casing. Named (r5-named): the install refuses the pair as two
-        # packages, as on v1.0.0. '*' (r5-reset): the install exits 0 with two entries;
-        # that is the known wrong result (#7688, same on v1.0.0) and this expected
-        # value must change when #7688 is fixed.
-        request = {"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]} if skills else _MIXED
-        assert entries == [declared[0], request], text
+        # Named requests keep their existing behaviour. A wildcard reset refuses
+        # the second spelling before the writer can add it.
+        expected = [declared[0]]
+        if skills:
+            expected.append({"git": "Acme/C", "ref": "1.0.0", "skills": ["beta"]})
+        assert entries == expected, text
     elif declared:
         assert len(entries) == 1 and isinstance(entries[0], dict), text
         assert "git" in entries[0], text

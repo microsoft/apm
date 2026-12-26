@@ -1,0 +1,24 @@
+{
+  "issue": 7574,
+  "pr": 7797,
+  "fixed_in": "Unreleased",
+  "summary": "A dependency's instruction file in a sub-folder of .apm/instructions or .github/instructions is not read, and neither apm install nor apm compile said so, while the package author's own project does compile it. unread_instructions in primitives/discovery.py now counts those files for each dependency the manifest or lockfile names, and both commands print its one line per dependency: compile while discovery reads the dependency (once per run, whether the team or the personal compile reads it first) or, for a personal --dry-run and for --check, from a listing of its own, install from the finalize phase and from the fast paths' renderer (install/fast_output.py), at project scope. What is compiled and deployed is unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once",
+    "replay.equals_full_run"
+  ],
+  "regression_tests": [
+    "tests/integration/test_nested_dependency_instructions_lifecycle.py::test_install_and_compile_each_name_the_skipped_files_once_and_change_nothing_else",
+    "tests/integration/test_nested_dependency_instructions_lifecycle.py::test_each_affected_dependency_gets_its_own_line_and_a_flat_one_gets_none",
+    "tests/integration/test_nested_dependency_instructions_lifecycle.py::test_a_first_install_names_a_transitive_dependency",
+    "tests/integration/test_nested_dependency_instructions_lifecycle.py::test_leftover_files_of_a_removed_dependency_are_not_named",
+    "tests/integration/test_nested_dependency_instructions_lifecycle.py::test_every_unchanged_install_of_a_git_dependency_prints_the_line",
+    "tests/integration/test_nested_dependency_instructions_lifecycle.py::test_a_personal_target_compile_names_the_skipped_file_once",
+    "tests/integration/test_nested_dependency_instructions_lifecycle.py::test_a_compile_check_names_the_skipped_file_once"
+  ],
+  "why_missed": "Discovery tests pinned that a dependency is read from a flat layout, and compile tests checked only what reached the output; no cell put an instruction in a dependency's sub-folder and asserted that the skipped file is named (law I7: nothing is skipped silently).",
+  "negative_control": "On main 007144dd every regression test above fails: install and compile print no line for the sub-folder files. The flat twin project in the first test prints no line and writes the same bytes on main and head."
+}

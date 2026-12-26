@@ -4,7 +4,8 @@ With no token set, a public GitHub repository and an SSH-to-HTTPS rewrite
 configured through ``GIT_CONFIG_COUNT`` / ``GIT_CONFIG_KEY_0`` /
 ``GIT_CONFIG_VALUE_0`` or through ``GIT_CONFIG_PARAMETERS``, ``apm install --ssh`` must follow the rewrite just as
 it does when the same rewrite lives in ``~/.gitconfig``. Without a rewrite, the
-SSH probe keeps failing with ``git ls-remote over SSH failed``.
+install fails as an SSH authentication failure for github.com, with the SSH
+remedy and no HTTPS credential advice (#7479).
 """
 
 from __future__ import annotations
@@ -175,5 +176,16 @@ def test_public_no_rewrite_control_preserves_ssh_behavior(
         output = result.stdout + result.stderr
         assert output.isascii(), output
         assert result.returncode == 1, output
-        assert "git ls-remote over SSH failed" in output, output
+        # #7479: a strict SSH key failure is named as SSH with its host, prints the one
+        # SSH remedy line ('ssh-add <key-file>') and no HTTPS credential advice.
+        assert "[x] SSH authentication failed for github.com" in output, output
+        remedy = [line for line in output.splitlines() if "ssh-add <key-file>" in line]
+        assert len(remedy) == 1, output
+        for https_step in (
+            "No token available",
+            "GITHUB_APM_PAT",
+            "gh auth login",
+            "credential helper",
+        ):
+            assert https_step not in output, (https_step, output)
         assert LifecycleStateSnapshot.capture(project, targets=("copilot",)) == before

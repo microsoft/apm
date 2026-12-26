@@ -36,8 +36,9 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
     """Journal a local-bundle install's deploy writes like a package install's (#5046).
 
     The journal follows the bundle's lockfile: it names the lockfile once it
-    is on disk and settles; an abandoned command (an interrupt, a refusal, an
-    uncommitted lockfile) puts every journaled path back in process (#7262). Only a
+    is on disk and settles; an abandoned command (an interrupt, a refusal, a
+    failure before its lockfile is staged, an uncommitted lockfile) puts every
+    journaled path back in process (#7262, #7290). Only a
     process killed mid-deploy leaves it for the next install, which replays
     it under the #4863 rules. Wrap the install inside its lockfile writer,
     under the lifecycle lock; a dry run writes nothing and is not journaled.
@@ -80,17 +81,30 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
             journal.mark_commit(committed)
         journal.discard()
 
+    record = journals.BundleRecord()
     write_seam.listen(seam, journal.after_write)
     try:
-        with journals.local_bundle_deploy_journal(journal, workspace, seam):
+        with journals.local_bundle_deploy_journal(journal, record, seam):
             yield
     except BaseException as error:
         write_seam.stop_listening(seam)
-        abandoned = not authority.commits_on_failure(error)
-        journals.bind_bundle_journal(journal, settle, abandoned=abandoned)
+        # A failure before the bundle's lockfile record is staged records nothing:
+        # put every write back and commit nothing it staged, a scope re-check's
+        # retirement of another bundle's hooks included (#7290, #7294).
+        unrecorded = not record.staged
+        if unrecorded:
+            authority.discard_staged_lockfile_writes()
+        commits = authority.commits_on_failure(error)
+        journals.bind_bundle_journal(
+            journal,
+            settle,
+            abandoned=unrecorded or not commits,
+            announce=unrecorded and commits,
+            outcome=record.settle_notes,
+        )
         raise
     write_seam.stop_listening(seam)
-    journals.bind_bundle_journal(journal, settle)
+    journals.bind_bundle_journal(journal, settle, outcome=record.settle_notes)
 
 
 def _committed_lockfile(apm_dir: Path) -> str | None:
@@ -301,6 +315,7 @@ class InstallTransaction:
         self._deploy_journal: DeployJournal | None = None
         self._journal_released = False
         self._journal_held_until_commit = False
+        self._install_ctx: Any = None  # the install whose deploys this journal records
         self._manifest_waits = False  # the manifest record settles after the deploy mark
         self._manifest_settle: Callable[[], None] | None = None
         self._created_target_roots: list[Path] = []
@@ -567,6 +582,7 @@ class InstallTransaction:
 
                 frozen = InstallService.frozen_disposition(ctx).withhold_lockfile_writes
                 self._journal_held_until_commit = frozen
+                self._install_ctx = ctx
             store_parent = get_apm_home() / "install-snapshots"
             # The pipeline's write root; replay matches it to the workspace root.
             root = getattr(ctx, "project_root", None) or _deploy_root_of(self.apm_modules_dir)
@@ -703,9 +719,19 @@ class InstallTransaction:
         return journal is not None and bool(journal.units)
 
     def release_deploy_targets(self) -> None:
-        """Every gate that scans deployed bytes passed: keep the journal until the lock commits."""
-        from apm_cli.deps import lockfile_write_authority as authority
+        """Every gate that scans deployed bytes passed: keep the journal until the lock commits.
 
+        With nothing staged that settlement would run at once, before the install's
+        services verdict can refuse and roll back: when only that verdict decides the
+        run, the journal waits for the services phase, which releases it (#7570).
+        """
+        from apm_cli.deps import lockfile_write_authority as authority
+        from apm_cli.install.outcome import verdict_awaits_services
+
+        ctx, self._install_ctx = self._install_ctx, None
+        if ctx is not None and authority.nothing_staged() and verdict_awaits_services(ctx):
+            ctx.journal_awaits_services = self
+            return
         with self._lock:
             journal = self._deploy_journal
             if journal is None or self._journal_released:

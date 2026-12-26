@@ -618,8 +618,8 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         if not writers or not writers <= personal:
             continue
         if not conflict.untrusted:
-            for name in writers:
-                dropped.setdefault(name, []).append(conflict.path)
+            for name in writers:  # the path, and the skill folder it moves aside with (#7712)
+                dropped.setdefault(name, []).append((conflict.path, conflict.directory))
         elif _team_owner(conflict.path, owners) is not None:
             # INT (c), #5955: a personal file that would replace a team-owned one at
             # the same path is refused; the team's bytes are never changed.
@@ -629,7 +629,9 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         return False
     ctx.targets = [t for t in ctx.targets if t.name not in {*dropped, *collided}]
     ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in {*dropped, *collided})
-    name_conflict_withholds(ctx.logger, dropped, collided)
+    name_conflict_withholds(
+        ctx.logger, dropped, collided, legacy=bool(getattr(ctx, "legacy_skill_paths", False))
+    )
     return True
 
 
@@ -649,6 +651,18 @@ def _deploy_roots(name: str, *, legacy_skill_paths: bool = False) -> tuple[str, 
     return tuple(sorted(root for root in roots if root and root != "."))
 
 
+def _checked_roots(name: str, legacy_skill_paths: bool) -> tuple[str, ...]:
+    """The folders the install validates or writes for harness *name* (#7700).
+
+    Target roots are validated in the default skill layout before
+    ``--legacy-skill-paths`` moves skills home, so a legacy run checks both layouts.
+    """
+    roots = set(_deploy_roots(name))
+    if legacy_skill_paths:
+        roots.update(_deploy_roots(name, legacy_skill_paths=True))
+    return tuple(sorted(roots))
+
+
 def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
     """Withhold a detected personal harness whose deploy root is a symlink (#7633):
     deployment refuses to write through a link, and a personal harness never
@@ -664,10 +678,10 @@ def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
     from apm_cli.utils.path_security import first_symlink_component
 
     legacy = bool(getattr(ctx, "legacy_skill_paths", False))
-    team_roots = {root for name in team for root in _deploy_roots(name, legacy_skill_paths=legacy)}
+    team_roots = {root for name in team for root in _checked_roots(name, legacy)}
     withheld: dict[str, str] = {}
     for name in personal:
-        for root in _deploy_roots(name, legacy_skill_paths=legacy):
+        for root in _checked_roots(name, legacy):
             try:
                 linked = first_symlink_component(ctx.project_root, ctx.project_root / root)
             except (OSError, ValueError):
@@ -829,8 +843,12 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             # Own .apm/ outputs reconcile every run (`local`): a removed source is retired.
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
-        # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())})
+        # Local .apm/ outputs of this run are routed next (route_personal_local). A member
+        # this run kept on disk unwritten (its folder kept for an edit) is still shipped (#7911).
+        kept = getattr(ctx, "kept_deployed_values", None) or ()
+        retired = retire_personal(
+            root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())}, kept=kept
+        )
         name_kept_personal(ctx, retired)
         from apm_cli.core.receipt_orphans import release_team_replaced
 

@@ -728,21 +728,12 @@ class DeploymentMaterializationSession:
 
     def binding(self) -> dict[str, Any]:
         """The binding fields of a receipt for this installation, creating its identity once."""
-        from apm_cli.integration.write_seam import atomic_write_text, mkdir
+        from apm_cli.core.local_state import ensure_local_state
+        from apm_cli.integration.write_seam import atomic_write_text
 
         self._validate_paths()
         if self._installation is None:
-            mkdir(self.identity_path.parent, mode=0o700, parents=True, exist_ok=True)
-            ignore = self.identity_path.parent / ".gitignore"
-            self._validate_paths()
-            if ignore.exists():
-                if ignore.read_bytes() != b"*\n":
-                    raise ValueError(
-                        f"Refusing to replace existing installation identity ignore rules: {ignore}. "
-                        "Preserve this directory's contents and move it aside before retrying."
-                    )
-            else:
-                atomic_write_text(ignore, "*\n", new_file_mode=0o600, create_only=True)
+            ensure_local_state(self.identity_path.parent, self._validate_paths)
             installation = uuid.uuid4().hex
             atomic_write_text(
                 self.identity_path, installation + "\n", new_file_mode=0o600, create_only=True
@@ -1007,11 +998,11 @@ class DeploymentLedgerCodec(RowProjection):
 
     @staticmethod
     def recorded_target_names(
-        lockfile: LockFile, *, scope: str, supported_targets: Collection[str]
+        lockfile: LockFile, *, scope: str | None, supported_targets: Collection[str]
     ) -> tuple[str, ...]:
         """Project concrete target identities from recorded deployment state."""
         rows = _deployment_queries.recorded_rows(lockfile) or ()
-        targets = {r.locator.target for r in rows if r.locator.scope == scope}
+        targets = {r.locator.target for r in rows if scope is None or r.locator.scope == scope}
         return tuple(sorted(targets.intersection(supported_targets)))
 
     @staticmethod

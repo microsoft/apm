@@ -1,5 +1,6 @@
 """APM dependency management CLI commands."""
 
+import os
 import re
 import shutil
 import sys
@@ -12,6 +13,7 @@ from apm_cli.core.remediation import (
     DEPENDENCIES_NOT_INSTALLED,
     DEPENDENCY_UNPLACED,
     ORPHANED_PACKAGES_PRUNE,
+    apm_modules_symlink_remedy,
 )
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
@@ -37,6 +39,7 @@ from ...models.dependency.materialization import (
 )
 from ...models.manifest_io import InvalidManifestError
 from ...utils.credential_rendering import display_ref
+from ...utils.file_ops import is_link
 from ...utils.path_security import PathTraversalError
 from .._helpers import (
     UnknownPackageError,
@@ -1168,12 +1171,24 @@ def tree(global_):
 )
 @click.option("--yes", "-y", is_flag=True, default=False, help="Skip confirmation prompt")
 @serialized_lifecycle_unless("dry_run")
-def clean(dry_run: bool, yes: bool):
+def clean(dry_run: bool, yes: bool) -> None:
     """Remove entire apm_modules/ directory."""
     logger = CommandLogger("deps-clean")
 
     project_root = Path(".")
     apm_modules_path = project_root / APM_MODULES_DIR
+
+    # A symlink or a Windows junction: clean removes neither, nor what it points to (#7889).
+    if is_link(str(apm_modules_path)):
+        try:
+            target = os.readlink(apm_modules_path)
+        except OSError as exc:
+            message = f"apm_modules is a link, but its target is unreadable: {str(exc)!a}."
+        else:
+            message = f"apm_modules is a link to {target!a}."
+        logger.refusal(message, soft_wrap=True)
+        logger.error_tip(apm_modules_symlink_remedy(), soft_wrap=True)  # with its refusal (#7899)
+        sys.exit(1)
 
     if not apm_modules_path.exists():
         logger.progress("No apm_modules/ directory found - already clean")

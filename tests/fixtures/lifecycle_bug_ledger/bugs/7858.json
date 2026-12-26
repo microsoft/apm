@@ -1,0 +1,24 @@
+{
+  "issue": 7858,
+  "pr": 7862,
+  "fixed_in": "Unreleased",
+  "summary": "A parenthesised context link an earlier apm left in a Kiro steering rule (.kiro/steering), a package-root *.agent.md or a nested .apm/agents/<dir>/*.agent.md still failed apm audit --ci and apm install --frozen after the #7705 fix, because the stale-render proof did not know the steering folder and looked for agents in .apm/agents only. The proof now takes deployed folders from the targets' own primitive mappings and finds an agent by file, where the agent integrator finds it.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_parenthesised_link_from_every_layout_still_verifies[kiro-steering]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_parenthesised_link_from_every_layout_still_verifies[root-agent]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_a_parenthesised_link_from_every_layout_still_verifies[nested-agent]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_edited_earlier_render_from_a_found_source_is_drift[kiro-steering]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_edited_earlier_render_from_a_found_source_is_drift[root-agent]",
+    "tests/lifecycle/scenarios/test_user_scope.py::test_an_edited_earlier_render_from_a_found_source_is_drift[nested-agent]"
+  ],
+  "why_missed": "The #7705 upgrade cells covered a skill, an .apm/agents agent, a nested skill member and a root SKILL.md, but no Kiro steering rule and no agent outside .apm/agents' top level, so the hand-written folder table in the stale-render source lookup was never checked against the targets' deploy folders or the agent integrator's discovery set.",
+  "negative_control": "On #7707's head b4f99e71 the kiro-steering, root-agent and nested-agent cells fail apm audit --ci with drift on .kiro/steering/p-rule.md and .claude/agents/p-agent.md; the edited-render controls stay red after the fix (audit --ci rc 1 naming the file, install --frozen rc 1)."
+}

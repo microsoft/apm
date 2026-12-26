@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
-    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.request import InstallRequest
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.reference import DependencyReference
 
@@ -72,19 +73,58 @@ def local_catalog_selection_reasons(
     return reasons
 
 
+def _only_packed_lockfile_changed(
+    dependency: LockedDependency, source: Path, modules: Path
+) -> bool:
+    """Whether bundle *source* differs from its locked snapshot only in its packed lockfile.
+
+    A repack records a new packing time (#7375). The installed image supplies
+    the locked ``apm.lock.yaml`` bytes; the lock row's hash stays the oracle.
+    """
+    from apm_cli.bundle.local_bundle import detect_local_bundle
+    from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+    from apm_cli.install.phases.local_content import compute_local_package_hash
+
+    if not (source.is_dir() and (source / "apm.lock.yaml").is_file()):
+        return False
+    try:
+        # The path route's directory rule: an APM source package is no bundle.
+        if detect_local_bundle(source) is None:
+            return False
+        image = dependency.to_dependency_ref().get_install_path(modules)
+        locked = image / "apm.lock.yaml"
+        if locked.is_symlink() or not locked.is_file():
+            return False
+        observed = compute_local_package_hash(
+            source,
+            framed=dependency.content_hash_framed,
+            overlay={"apm.lock.yaml": read_lockfile_bytes(locked)},
+        )
+    except (OSError, ValueError):
+        return False
+    return dependency.content_hash in (observed, observed.removeprefix("sha256:"))
+
+
 def local_content_reasons(
     apm_package: APMPackage,
     lockfile: LockFile,
     manifest_deps: list[DependencyReference],
+    modules_dir: Path | None = None,
+    *,
+    special_files: list[str] | None = None,
 ) -> list[str]:
     """Name selected local dependencies whose content differs from the lock.
 
     The one local-content verdict that ``install --frozen`` and the ``apm
-    audit --ci`` replay apply (#4447).
+    audit --ci`` replay apply (#4447). *modules_dir* is the installed image
+    (``install --root DIR`` keeps sources in $PWD and the image under DIR).
+    A caller that prints its own remedy for a special file passes *special_files*: it
+    collects each dependency refused for one, whose reason then carries no remedy (#7554).
     """
     from collections import deque
     from dataclasses import replace
 
+    from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
     from apm_cli.deps.apm_resolver import APMDependencyResolver
     from apm_cli.deps.local_identity import locked_spelling, transitive_local_identity
     from apm_cli.deps.local_identity import root_local_dirs as collect_root_local_dirs
@@ -106,6 +146,7 @@ def local_content_reasons(
         return []
     package_root = Path(apm_package.package_path).resolve()
     consumer_root = apm_package.source_path or package_root
+    modules = modules_dir or package_root / "apm_modules"
     rules = build_replacement_index(apm_package.replace_rules or [])
     root_local_dirs = collect_root_local_dirs(manifest_deps, consumer_root)
     parent_index = build_local_parent_index(lockfile)
@@ -157,6 +198,12 @@ def local_content_reasons(
                     first, *rest = refusal.splitlines()
                     reasons.extend((f"  - {first}", *(f"    {line}" for line in rest)))
                     continue
+                if _only_packed_lockfile_changed(dependency, selected_source, modules):
+                    reasons.append(
+                        f"  - local bundle {declared.local_path!r} was repacked: its packed "
+                        "apm.lock.yaml changed and the rest matches its locked snapshot"
+                    )
+                    continue
                 reasons.append(
                     f"  - local dependency {declared.local_path!r} content differs "
                     "from its locked snapshot"
@@ -175,7 +222,7 @@ def local_content_reasons(
                     child = rules.bind(
                         child,
                         consumer_root=consumer_root,
-                        modules_dir=package_root / "apm_modules",
+                        modules_dir=modules,
                         parent=key,
                         is_dev=dependency.is_dev,
                     )
@@ -202,7 +249,36 @@ def local_content_reasons(
                         locked_spelling(child, lockfile.dependencies, root, directory=anchored)
                     )
         except (LocalResolutionError, OSError, ValueError) as exc:
+            detail = str(exc)
+            if special_files is not None and isinstance(exc, CompiledOutputSpecialFileError):
+                special_files.append(key)
+                detail = exc.refusal
             reasons.append(
-                f"  - local dependency {declared.local_path!r} cannot be verified: {exc}"
+                f"  - local dependency {declared.local_path!r} cannot be verified: {detail}"
             )
     return reasons
+
+
+LOCAL_CHANGED = "--frozen: local dependency content does not match apm.lock.yaml."
+
+
+def frozen_local_reasons(
+    request: InstallRequest,
+    lockfile: LockFile,
+    manifest_deps: list[DependencyReference],
+    modules_dir: Path,
+) -> tuple[list[str], str | None]:
+    """``install --frozen``'s :func:`local_content_reasons`, and a special file's one step.
+
+    Moving a locked file aside changes the content and ``--no-frozen`` stops on a special
+    file too, so with one present only restoring the locked content converges (#7554).
+    """
+    special_files: list[str] = []
+    reasons = local_content_reasons(
+        request.apm_package, lockfile, manifest_deps, modules_dir, special_files=special_files
+    )
+    if not special_files:
+        return reasons, None
+    from apm_cli.core.remediation import FROZEN_LOCAL_SPECIAL_FILE
+
+    return reasons, FROZEN_LOCAL_SPECIAL_FILE.same_command_sentence()

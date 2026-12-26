@@ -2493,27 +2493,17 @@ def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer
 _COMPILE_MOVED = KnownFailure(
     "#7749",
     "apm compile aborts on the personal-layer read in a worktree moved without git",
-    r"this worktree was moved without git",
+    # anchored on the compile assertion and its error: install's [!] line carries the
+    # same phrase, so no other failure may read as this known failure
+    r"^compile-7749: .*Error during compilation: .*this worktree was moved without git",
 )
+_WORKTREES = ["moved-without-git", "repaired", "submodule", "healthy"]
 
 
-@pytest.mark.parametrize(
-    "worktree",
-    [
-        pytest.param("moved-without-git", marks=_COMPILE_MOVED.mark()),
-        "repaired",
-        "submodule",
-        "healthy",
-    ],
-)
-def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
-    tmp_path: Path, worktree: str
-) -> None:
-    # #6608 C3i S2 (QL, J's real-binary finding): a plain `mv` of a linked worktree is
-    # still a git checkout whose tracking is unknown, never "no git": the team split
-    # applies, --target cursor stays personal and is withheld under ONE [!] naming
-    # `git worktree repair`; the lock and .gitattributes keep their bytes. Control: a
-    # healthy linked worktree deploys cursor as personal, lock unchanged.
+def _worktree_install(tmp_path: Path, worktree: str):
+    """Bob's linked worktree in the *worktree* state after ``apm install --target
+    cursor``: ``(bob, linked, result, lock, attributes before, repaired warning)``.
+    It asserts nothing, so the compile cell's known failure never spans this step."""
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
     bob = world.dev("bob", harness="claude")
@@ -2534,37 +2524,71 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     before = attributes.read_bytes() if attributes.exists() else None
     if worktree in ("repaired", "submodule"):
         _policy(world, bob, "claude-cursor", ("claude", "cursor"))
+    warned = None
     if worktree == "repaired":
         warned = bob.apm("install", "--target", "cursor")
-        assert "git worktree repair" in warned.stdout + warned.stderr, _args(bob, warned)
         bob.git("worktree", "repair")
-
     result = bob.apm("install", "--target", "cursor")
+    return bob, linked, result, lock, before, warned
+
+
+@pytest.mark.parametrize("worktree", _WORKTREES)
+def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
+    tmp_path: Path, worktree: str
+) -> None:
+    # #6608 C3i S2 (QL, J's real-binary finding): a plain `mv` of a linked worktree is
+    # still a git checkout whose tracking is unknown, never "no git": the team split
+    # applies, --target cursor stays personal and is withheld under ONE [!] naming
+    # `git worktree repair`; the lock and .gitattributes keep their bytes. Control: a
+    # healthy linked worktree deploys cursor as personal, lock unchanged.
+    bob, linked, result, lock, before, warned = _worktree_install(tmp_path, worktree)
+    if warned is not None:
+        assert "git worktree repair" in warned.stdout + warned.stderr, _args(bob, warned)
 
     args = _args(bob, result)
     lines = (result.stdout + result.stderr).splitlines()
     repair = [ln for ln in lines if "git worktree repair" in ln]
+    attributes = linked / ".gitattributes"
     assert result.returncode == 0, args
     assert (linked / "apm.lock.yaml").read_bytes() == lock, args
     assert (attributes.read_bytes() if attributes.exists() else None) == before, args
     assert (linked / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    if worktree in ("repaired", "submodule"):
+        assert all(text.isascii() for text in (result.stdout, result.stderr)), args
     personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
-    moved = worktree == "moved-without-git"
-    if moved:
-        assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
-        noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
-        assert noted == repair, (noted, args)
-        cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
-        assert not personal.exists() and cursor_files == [], (cursor_files, args)
-    else:
+    if worktree != "moved-without-git":
         assert repair == [] and personal.is_file(), (repair, args)
+        return
+    assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
+    noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
+    assert noted == repair, (noted, args)
+    cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
+    assert not personal.exists() and cursor_files == [], (cursor_files, args)
+
+
+@pytest.mark.parametrize(
+    "worktree",
+    [
+        pytest.param(w, marks=_COMPILE_MOVED.mark()) if w == "moved-without-git" else w
+        for w in _WORKTREES
+    ],
+)
+def test_apm_compile_in_a_worktree_moved_without_git_compiles_the_team_files(
+    tmp_path: Path, worktree: str
+) -> None:
+    # #7581: a worktree moved without git turns off only the personal layer, so
+    # `apm compile` still succeeds and names `git worktree repair` once; the other
+    # worktree states compile without it. The install step's own checks live in the
+    # cell above, outside this cell's known failure.
+    bob, _linked, _result, _lock, _before, _warned = _worktree_install(tmp_path, worktree)
+
     compiled = bob.apm("compile")
     compile_said = compiled.stdout + compiled.stderr
-    assert compiled.returncode == 0, _args(bob, compiled)
+    assert compiled.returncode == 0, f"compile-7749: {_args(bob, compiled)}"
+    moved = worktree == "moved-without-git"
     assert ("git worktree repair" in compile_said) == moved, _args(bob, compiled)
     if worktree in ("repaired", "submodule"):
-        said = (result.stdout, result.stderr, compiled.stdout, compiled.stderr)
-        assert all(text.isascii() for text in said), said
+        assert all(text.isascii() for text in (compiled.stdout, compiled.stderr)), compile_said
 
 
 @pytest.mark.parametrize("made_by", ["init", "clone"])
@@ -2606,6 +2630,140 @@ def test_a_separate_git_dir_checkout_deploys_personal_targets_as_any_checkout(
 
     assert again.returncode == 0, _args(bob, again)
     assert (_tree_bytes(bob.project), _tree_bytes(git_dir)) == files, _args(bob, again)
+
+
+_PERSONAL_OFF_LINE = (
+    r"\[!\] Ignoring this clone's personal harness record \S+ \(the Git config (.+?) {cause}, "
+    r"so APM cannot tell whether its Git directory is this checkout's; only personal "
+    r"settings are off for this checkout; the team install is complete\): APM writes no "
+    r"personal file until it can read it; to use personal settings here, {step}, then rerun\."
+)
+_INCLUDED_STEP = re.compile(
+    _PERSONAL_OFF_LINE.format(
+        cause=r"includes other files \((\[include[^\n]*?\])\)",
+        step=r"remove every \[include\] and \[includeIf\] section from (.+?) \(copy the "
+        r"settings the included files set into that file first\)",
+    )
+)
+_UNREAD_STEP = re.compile(
+    _PERSONAL_OFF_LINE.format(
+        cause=r"is over 64 KiB or has a line APM cannot read",
+        step=r"keep (.+?) under 64 KiB with no line `(git config --file .+? --list)` rejects",
+    )
+)
+_INCLUDED = "[user]\n\tname = included\n"
+# Each unread config shape: what is appended to the Git directory's config.
+_UNREAD_SHAPES = {
+    "include": "[include]\n\tpath = extra.inc\n",
+    "includeIf": '[includeIf "onbranch:main"]\n\tpath = extra.inc\n',
+    "over-limit": "".join(f"# {n:05d} {'x' * 90}\n" for n in range(720)),
+    "malformed-header": "[core ]\n\tbare = false\n",
+}
+
+
+def _apply_printed_step(bob, said: str, config: Path, shape: str) -> None:
+    """Run the one step the [!] line printed for *shape*, exactly as printed."""
+    if shape in ("include", "includeIf"):
+        (found,) = _INCLUDED_STEP.findall(said)
+        named, header, step_config = found
+        assert named == step_config and Path(step_config).resolve() == config.resolve()
+        # Copy the settings the included files set into that file, then remove the section.
+        text = config.read_text("utf-8") + _INCLUDED
+        config.write_text(text, encoding="utf-8")
+        name = header[1:-1].replace(' "', ".").removesuffix('"')
+        bob.git_in(config.parent, "config", "--file", step_config, "--remove-section", name)
+        return
+    (found,) = _UNREAD_STEP.findall(said)
+    named, step_config, command = found
+    assert named == step_config and Path(named).resolve() == config.resolve()
+    assert shlex.split(command)[3] == named, command
+
+    def run_as_printed() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            command, shell=True, cwd=config.parent, env=bob.env, capture_output=True, text=True
+        )
+
+    listed = run_as_printed()
+    lines = config.read_text("utf-8").splitlines(keepends=True)
+    if listed.returncode != 0:
+        # "fatal: bad config line N in file <config>": remove that line.
+        bad = int(re.search(r"bad config line (\d+) in file", listed.stderr).group(1))
+        del lines[bad - 1]
+    else:
+        assert config.stat().st_size > 64 * 1024, listed.stderr
+        lines = [line for line in lines if not line.startswith("# ")]
+    config.write_text("".join(lines), encoding="utf-8")
+    assert config.stat().st_size <= 64 * 1024
+    assert run_as_printed().returncode == 0
+
+
+@pytest.mark.parametrize("shape", sorted(_UNREAD_SHAPES))
+@pytest.mark.parametrize("layout", ["separate-git-dir", "spaced-separate-git-dir", "submodule"])
+def test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step(
+    tmp_path: Path, layout: str, shape: str
+) -> None:
+    # #7581 follow-up: a Git directory whose config APM cannot read in full (it includes
+    # other files, is over the size limit or has a line Git rejects) turns off only the
+    # personal layer, with one safe step. Run as printed, that step turns personal
+    # settings back on and leaves the team files, the lock, the settings the included
+    # file set and (for a submodule) the parent's index as they were. A Git directory
+    # path with a space proves the printed command runs as printed in a shell.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    parent = tmp_path / "parent"
+    if layout.endswith("separate-git-dir"):
+        git_dir = tmp_path / ("bob git" if layout.startswith("spaced") else "bob-git")
+        bob.git("init", "--quiet", f"--separate-git-dir={git_dir}")
+    else:
+        bob.git_in(tmp_path, "init", "--quiet", str(parent))
+        add = ("-c", "protocol.file.allow=always", "submodule", "add", str(bob.project), "sub")
+        bob.git_in(parent, *add)
+        bob.project, git_dir = parent / "sub", parent / ".git" / "modules" / "sub"
+    _policy(world, bob, "claude-cursor", ("claude", "cursor"))
+    config = git_dir / "config"
+    (git_dir / "extra.inc").write_text(_INCLUDED, encoding="utf-8")
+    config.write_text(config.read_text("utf-8") + _UNREAD_SHAPES[shape], encoding="utf-8")
+    lock = (bob.project / "apm.lock.yaml").read_bytes()
+    team = _tree_bytes(bob.project / ".claude")
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+
+    def index() -> list[str]:
+        return (
+            bob.git_in(parent, "ls-files", "--stage").stdout.splitlines()
+            if (parent / ".git").is_dir()
+            else []
+        )
+
+    def user_name() -> str:
+        return bob.git_in(bob.project, "config", "--get", "user.name", check=False).stdout
+
+    staged, name = index(), user_name()
+    assert shape.startswith("include") is (name == "included\n"), name
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args, said = _args(bob, result), result.stdout + result.stderr
+    steps = _INCLUDED_STEP if shape.startswith("include") else _UNREAD_STEP
+    assert result.returncode == 0 and said.isascii() and len(steps.findall(said)) == 1, args
+    assert ".git file" not in said and "git worktree repair" not in said, args
+    assert not personal.exists(), args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert _tree_bytes(bob.project / ".claude") == team, args
+
+    _apply_printed_step(bob, said, config, shape)
+    again = bob.apm("install", "--target", "cursor")
+
+    args, said = _args(bob, again), again.stdout + again.stderr
+    assert again.returncode == 0 and "Ignoring this clone" not in said, args
+    assert personal.is_file(), args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert _tree_bytes(bob.project / ".claude") == team, args
+    assert index() == staged, args
+    if shape.startswith("include"):
+        assert user_name() == name, args
+    compiled = bob.apm("compile")
+    assert compiled.returncode == 0, _args(bob, compiled)
 
 
 # Kills the install at its first post-commit state write (the saved choice), after
@@ -2909,6 +3067,7 @@ def _materialized(dev) -> set[str]:
     return {Path(value).relative_to(root).as_posix() for value in data["destinations"].values()}
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("tracking", ["known", "unknown"])
 def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says(
     tmp_path: Path, tracking: str
@@ -3864,9 +4023,10 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
 ) -> None:
     # #6907 Copilot service_integration:104 (QL FOLD): team kiro, only a root MCP server
     # (a services-only install), and a hand-written file in the MCP write's governed
-    # directory. `--target claude --runtime claude` lands the MCP write on kiro like
-    # `--target claude` alone, so `unmanaged_files: deny` judges that landing the same
-    # way: the install refuses and kiro's MCP config is never written.
+    # directory. #7278: an explicit list is exact for MCP, so `--target claude` (with or
+    # without `--runtime claude`) writes no MCP config: nothing lands on kiro, the deny
+    # has nothing to refuse, and one [i] line names claude. Team control: a plain install
+    # lands the MCP write on kiro, so `unmanaged_files: deny` refuses it as before.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(
@@ -3894,8 +4054,14 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
     result = bob.apm("install", *flags)
 
     args = _args(bob, result)
-    assert result.returncode == 1, args
-    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert result.returncode == 0, args
+    assert "unmanaged_files" not in result.stdout + result.stderr, args
+    assert "run 'apm targets add claude'" in result.stdout, args
+    assert (mcp.read_bytes() if mcp.exists() else None) == before, args
+    team = bob.apm("install")
+    args = _args(bob, team)
+    assert team.returncode == 1, args
+    assert "unmanaged_files" in team.stdout + team.stderr, args
     assert (mcp.read_bytes() if mcp.exists() else None) == before, args
 
 
@@ -6015,6 +6181,7 @@ def _deployment_records_name(dev, rel: str) -> bool:
     return False
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later(
     tmp_path: Path,
 ) -> None:
@@ -6279,6 +6446,7 @@ def _tracked(dev, rel: str) -> bool:
     return dev.git("ls-files", "--error-unmatch", rel, check=False).returncode == 0
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("deleter", _DELETERS)
 @pytest.mark.parametrize("edited", [True, False], ids=["edited-same-bytes", "unedited-same-bytes"])
 def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
@@ -6397,6 +6565,7 @@ def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path:
     assert _tracked(bob, rel), args
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("deleter", _DELETERS)
 def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -> None:
     """J29 negative control per deleter: a team record's committed leftover the team
@@ -6410,6 +6579,7 @@ def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -
     assert _tracked(bob, skill), args
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 def test_install_retires_an_unedited_team_leftover_and_an_untracked_personal_copy(
     tmp_path: Path,
 ) -> None:
@@ -6461,6 +6631,7 @@ _TEAM_RETIREMENTS = {
 }
 
 
+@pytest.mark.lifecycle_smoke  # keep-or-delete negative control (#7904)
 @pytest.mark.parametrize("retirement", sorted(_TEAM_RETIREMENTS))
 def test_the_lock_wins_a_dual_claimed_tracked_render_a_team_retirement_drops(
     tmp_path: Path, retirement: str
@@ -6838,3 +7009,88 @@ def test_only_the_selected_skills_of_a_package_are_named_as_cross_read(tmp_path:
     assert not (bob.project / ".claude" / "skills" / "build").exists(), args
     told = [line for line in output.splitlines() if "is also read by your team's" in line]
     assert len(told) == 1 and "'review'" in told[0], (told, args)
+
+
+def test_a_personal_write_leaves_a_render_the_team_still_claims_byte_for_byte(
+    tmp_path: Path,
+) -> None:
+    """Control for the lock-wins fold: the team lock AND Bob's personal receipt claim the
+    tracked render, and the team keeps claiming it. Bob's install, with a note of his
+    own in the folder, neither rewrites nor drops it: bytes unchanged, git clean but for
+    his note, the lock still claims it."""
+    bob, rel = _dual_claimed_render(TeamWorld(tmp_path))
+    before = (bob.project / rel).read_bytes()
+    note = bob.project / rel.rsplit("/", 1)[0] / "my-notes.md"
+    note.write_text("my own notes\n", encoding="utf-8")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / rel).read_bytes() == before, args
+    assert _tracked(bob, rel), args
+    changed = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    assert [line for line in changed if not line.endswith("my-notes.md")] == [], args
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+
+
+def _personal_review_with_a_guide(world: TeamWorld, *extra: str) -> tuple[Dev, Dev, str]:
+    """The team's review skill ships SKILL.md, guide.md and *extra*; Bob's personal cursor
+    copy holds them all. Returns Ana, Bob and the personal SKILL.md path."""
+    ana = _team_project(world)
+    for name in ("guide.md", *extra):
+        ana.write(f"packages/review/{name}", f"# Review {name}\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the review skill ships more files")
+    bob = world.dev("bob", harness="cursor")
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _args(bob, installed)
+    rel = next(p for p in sorted(_receipt_digests(bob)) if p.endswith("review/SKILL.md"))
+    return ana, bob, rel
+
+
+def test_a_personal_skill_folder_kept_for_an_edit_keeps_its_unedited_shipped_file(
+    tmp_path: Path,
+) -> None:
+    """#7911: Bob edits guide.md of his personal review skill, so his next installs keep
+    the folder as his. SKILL.md, which the package still ships and he never edited,
+    stays byte for byte and his record, nothing is reported removed, and his edit stays,
+    through two installs. Red on v1.0.1 9e2e36cb and main e843f17f."""
+    _ana, bob, rel = _personal_review_with_a_guide(TeamWorld(tmp_path))
+    shipped = (bob.project / rel).read_bytes()
+    guide = bob.project / rel.replace("SKILL.md", "guide.md")
+    guide.write_text("# Review guide.md\nmy edit\n", encoding="utf-8")
+
+    results = [bob.apm("install") for _ in range(2)]
+
+    args = tuple(_args(bob, result) for result in results)
+    assert [result.returncode for result in results] == [0, 0], args
+    assert (bob.project / rel).is_file(), ("an unedited shipped personal file was removed", args)
+    assert (bob.project / rel).read_bytes() == shipped, args
+    assert not any(_said(result, "Removed") for result in results), args
+    assert guide.read_text(encoding="utf-8") == "# Review guide.md\nmy edit\n", args
+    assert rel in _receipt_digests(bob), args
+
+
+def test_a_file_the_package_stopped_shipping_still_leaves_a_personal_skill_kept_for_an_edit(
+    tmp_path: Path,
+) -> None:
+    """#7911 control: the package drops old.md while Bob's personal copy of the folder is
+    kept for his guide.md edit. old.md, unedited, is removed from his personal path and
+    named; his edit stays."""
+    ana, bob, rel = _personal_review_with_a_guide(TeamWorld(tmp_path), "old.md")
+    folder = bob.project / rel.rsplit("/", 1)[0]
+    (folder / "guide.md").write_text("# Review guide.md\nmy edit\n", encoding="utf-8")
+    assert (folder / "old.md").is_file()
+    (ana.project / "packages" / "review" / "old.md").unlink()
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the review skill stops shipping old.md")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (folder / "old.md").exists(), args
+    assert _said(result, "old.md"), args
+    assert (folder / "guide.md").read_text(encoding="utf-8") == "# Review guide.md\nmy edit\n", args

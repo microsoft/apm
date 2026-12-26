@@ -1,0 +1,15 @@
+{
+  "issue": 7688,
+  "pr": 7947,
+  "fixed_in": "Unreleased",
+  "summary": "With a default registry and an enterprise GitHub host, a versioned wildcard skill reset could add a second spelling of a declared package and report success without deploying all skills. A conflicting spelling is now refused before writing the manifest.",
+  "failure_modes": ["outcome"],
+  "properties": ["outcome.status_matches_state"],
+  "why_missed": "Named skill requests checked the declared package across casing differences, but wildcard resets took a separate path. The lifecycle matrix recorded the duplicate entry as an expected failure.",
+  "regression_tests": [
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_enterprise_skill_pin_in_another_casing_never_skips_a_skill",
+    "tests/integration/test_registry_skill_pin_lifecycle.py::test_skill_pin_casing_class_table_keeps_the_invariant",
+    "tests/unit/install/test_skill_reset_case.py::test_reset_refuses_a_second_spelling_before_writing"
+  ],
+  "negative_control": "On the unmodified main branch, test_reset_refuses_a_second_spelling_before_writing fails for both owner and repository casing changes across git, id and string declarations because the manifest gains a second entry."
+}

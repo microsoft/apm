@@ -150,3 +150,69 @@ def test_a_readable_team_shapes_compile_without_a_warning(
     assert "could not be inferred" not in compiled, compiled
     assert "Use pytest for tests." in (project / "AGENTS.md").read_text(encoding="utf-8")
     assert (project / "CLAUDE.md").is_file(), compiled
+
+
+def test_a_parenthesised_context_link_compiles_and_checks_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7705: ``manual(v2).context.md`` resolves from the root AGENTS.md."""
+    scenario = Scenario.create(tmp_path, apm_binary_path)
+    project = scenario.isolated.work_root / "proj"
+    write(project / "apm.yml", "name: demo\nversion: 1.0.0\ntargets: [codex]\n")
+    write(project / ".apm/context/manual.context.md", "First\n")
+    write(project / ".apm/context/manual(v2).context.md", "Second\n")
+    write(
+        project / ".apm/instructions/demo.instructions.md",
+        '---\ndescription: Guides\napplyTo: "**"\n---\n'
+        "[Plain](../context/manual.context.md)\n"
+        "[Versioned](../context/manual(v2).context.md)\n",
+    )
+
+    compiled = output(scenario.run("compile", cwd=project))
+    agents = (project / "AGENTS.md").read_text(encoding="utf-8")
+
+    assert "not found" not in compiled, compiled
+    assert "[Plain](.apm/context/manual.context.md)" in agents, agents
+    assert "[Versioned](.apm/context/manual(v2).context.md)" in agents, agents
+    assert (project / ".apm/context/manual(v2).context.md").is_file()
+    scenario.run("compile", "--check", cwd=project)
+
+
+@pytest.mark.parametrize("case", ["missing", "notes", "marked", "team"])
+def test_single_agents_personal_instructions(tmp_path: Path, case: str) -> None:
+    """An empty inferred team leaves CLAUDE.local.md alone (#7617)."""
+    from tests.lifecycle.team_world import TeamWorld
+
+    dev = TeamWorld(tmp_path).dev("ana")
+    # A root AGENTS.md would independently prevent a personal Claude write.
+    dev.write("apm.yml", "name: proj\nversion: 1.0.0\ncompilation:\n  output: TEAM.md\n")
+    dev.write(".apm/instructions/tests.instructions.md", _RULE)
+    if case == "team":
+        dev.write(".cursor/settings.json", "{}\n")
+    dev.git("add", "-A")
+    dev.git("commit", "-qm", "team")
+    (dev.project / ".claude").mkdir()
+    local = "CLAUDE.local.md"
+    if case == "notes":
+        dev.write(local, "Personal notes\r\n")
+    elif case == "marked":
+        from apm_cli.compilation.personal_instructions import MARK_END, MARK_START
+
+        dev.write(local, f"{MARK_START}\nPrevious instructions\n{MARK_END}\n")
+
+    before = dev.snapshot()
+    compiled = dev.apm("compile", "--single-agents")
+    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    assert compiled.stdout.isascii() and compiled.stderr.isascii()
+    after = dev.snapshot()
+    assert "Use pytest for tests." in (dev.project / "TEAM.md").read_text(encoding="utf-8")
+    expected = {**before, "TEAM.md": after["TEAM.md"]}
+    if case == "team":
+        assert "Use pytest for tests." in (dev.project / local).read_text(encoding="utf-8")
+        expected[local] = after[local]
+    assert after == expected
+
+    checked = dev.apm("compile", "--check")
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert checked.stdout.isascii() and checked.stderr.isascii()
+    assert dev.snapshot() == after

@@ -1050,6 +1050,10 @@ def _audit_ci_gate(
         # policy outcome itself below.
         return resolve_trust_policy(cfg.project_root, announce=False, fetch_result=fetch_policy())
 
+    from ..install.split_registry_id import warn_split_ids_on_audit
+
+    warn_split_ids_on_audit(cfg.project_root, replay_policy)
+
     # The discovery replay_policy routes; render records bind to it (#4940).
     replay_fetch = None if no_policy and not policy_source else fetch_policy
     materialization = resolve_ci_audit_materialization(
@@ -1578,7 +1582,8 @@ def _audit_content_scan(
             for entry in coverage:
                 if entry.file in blocked and not entry.strippable:
                     logger.error_detail(
-                        "Manual review required: " + printable_ascii_text(entry.location)
+                        "Manual review required: " + printable_ascii_text(entry.location),
+                        err=False,
                     )
             logger.error(
                 "Content was not modified: structured/shared or external prompt findings, or incomplete coverage, "
@@ -2075,7 +2080,10 @@ def audit(  # noqa: PLR0913 -- Click handler
                 from .audit_ci_checks import warn_generated_marking_drift
 
                 warn_generated_marking_drift(project_root)
+            from ..install.split_registry_id import warn_split_ids_on_audit
+
             _warn_claude_marketplace_policy(project_root)
+            warn_split_ids_on_audit(project_root, no_policy=no_policy)
             _report_shared_marketplace(project_root)
         _audit_content_scan(
             cfg,

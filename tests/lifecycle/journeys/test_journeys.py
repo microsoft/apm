@@ -44,6 +44,7 @@ Journey YAML schema (``schema: 1``)
           - {released_record: user, text: <text>}  # the released-source record's bytes
                                          # (its roots list kept, or written empty)
           - {drop_receipts: true}        # remove $APM_HOME's deployment receipts
+          - {fifo: <path>}               # a named pipe replaces that file (posix_only journeys)
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
           - {rendered_by: 0.39.2, path: <path>, text: <text>}  # an older apm left
@@ -141,7 +142,9 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -233,6 +236,11 @@ _KILL_AFTER_SEAL = (
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
 # the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
+    # The printed retry is bare apm update. Answer its real consent prompt
+    # without changing the command to include --yes.
+    "confirm-update": (
+        "import io, sys\nsys.stdin = io.StringIO('y\\n')\nsys.stdin.isatty = lambda: True\n"
+    ),
     # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
     # records its first write, as a SIGKILL there would leave it.
     "killed-before-deploy-record": (
@@ -317,7 +325,7 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
 # and an applied update refreshes the registered marketplace's metadata cache.
 _APM_HOME_WRITES_ON_SUCCESS: Mapping[str, tuple[str, ...]] = {
     "install": ("cache/marketplace/version-pins.json", "cache/marketplace/version-pins.lock"),
-    "update": ("cache/marketplace/lifecycle-market.meta.json",),
+    "update": ("cache/marketplace/lifecycle-market.meta.json", "install-snapshots"),
 }
 _UNTRACKED_ROOTS = frozenset({".git", ".apm-local"})
 _DECLARED_WRITES = ("apm.yml", "apm.lock.yaml", ".gitignore", "apm_modules/")
@@ -855,12 +863,35 @@ class JourneyRun:
             if "rendered_by" in edit:
                 _rendered_by(self.world, edit)
                 continue
+            if "fifo" in edit:
+                pipe = _world_path(self.world, edit["fifo"])
+                pipe.unlink()
+                os.mkfifo(pipe)
+                continue
             path = _world_path(self.world, edit.get("append") or edit["replace"])
-            text = path.read_text(encoding="utf-8") if path.exists() or "replace" in edit else ""
             if "append" in edit:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text + _sub(edit["text"]), encoding="utf-8")
+                # Keep newly created entries independent of the process umask.
+                missing = []
+                for parent in path.parents:
+                    if parent.exists():
+                        break
+                    missing.append(parent)
+
+                for parent in reversed(missing):
+                    parent.mkdir()
+                    if os.name == "posix":
+                        parent.chmod(0o755)
+
+                if path.exists():
+                    text = path.read_text(encoding="utf-8")
+                    path.write_text(text + _sub(edit["text"]), encoding="utf-8")
+                else:
+                    with path.open("x", encoding="utf-8") as handle:
+                        handle.write(_sub(edit["text"]))
+                    if os.name == "posix":
+                        path.chmod(0o644)
             else:
+                text = path.read_text(encoding="utf-8")
                 old = _sub(edit["old"])
                 assert old in text, f"edit: {old!r} not in {path.name}"
                 path.write_text(text.replace(old, _sub(edit["new"]), 1), encoding="utf-8")
@@ -2456,31 +2487,11 @@ def _matches(path: str, pattern: str) -> bool:
 
 
 def _announced(path: str, text: str) -> bool:
-    """An output line names *path* or one of its parent directories, or (for a harness's
-    MCP config file) names it as "<Harness> MCP config", the product's uniform MCP label
-    (mcp_integrator.py; QL triage, J09 step 9)."""
+    """An output line names *path* or one of its parent directories. MCP cleanup
+    lines name the config file itself (#6986), so no harness label branch is needed."""
     parts = path.split("/")
     names = [path] + ["/".join(parts[:k]) + "/" for k in range(2, len(parts))]
-    return any(name in text for name in names) or any(
-        label in text for label in _mcp_config_labels(path)
-    )
-
-
-def _mcp_config_labels(path: str) -> list[str]:
-    """The "<Harness> MCP config" labels of the harnesses whose project root holds the
-    MCP config file *path*; none for any other file."""
-    from apm_cli.adapters.client._remote_shapes import harness_label
-    from apm_cli.integration.targets import KNOWN_TARGETS
-
-    root, _, name = path.rpartition("/")
-    if not (name.startswith("mcp") and name.endswith(".json")):
-        return []
-    top = root.split("/", 1)[0]
-    return [
-        f"{harness_label(target)} MCP config"
-        for target, profile in KNOWN_TARGETS.items()
-        if profile.root_dir == top
-    ]
+    return any(name in text for name in names)
 
 
 def _declared(path: str, step: dict) -> bool:
@@ -2587,6 +2598,8 @@ def _params() -> list:
         marks = [pytest.mark.lifecycle_smoke] if jid in golden else []
         if jid in _WINDOWS_KNOWN and os.name == "nt":
             marks.append(_WINDOWS_KNOWN[jid].mark())
+        if load_journey(path).get("posix_only"):
+            marks.append(pytest.mark.skipif(os.name == "nt", reason=f"{jid} is posix_only"))
         params.append(pytest.param(path, id=jid, marks=marks))
     return params
 
@@ -2987,3 +3000,56 @@ def test_marketplace_twin_catalog_is_the_real_one(tmp_path: Path) -> None:
     real = [plugin["name"] for plugin in catalog["plugins"]]
 
     assert sorted(real) == sorted(consumer.UPSTREAM_PLUGINS), real
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX file permissions")
+def test_append_preserves_existing_permissions(tmp_path: Path) -> None:
+    """Append sets modes only on newly created entries under umask 002 (#7424)."""
+    existing_dir = tmp_path / "existing"
+    existing_dir.mkdir()
+    existing_dir.chmod(0o700)
+
+    existing_file = existing_dir / "existing.txt"
+    existing_file.write_text("original", encoding="utf-8")
+    existing_file.chmod(0o600)
+
+    step = {
+        "edit": [
+            {"append": "$HOME/existing/existing.txt", "text": " updated"},
+            {"append": "$HOME/existing/new/nested/file.txt", "text": "new"},
+        ]
+    }
+
+    # Isolate the umask so the pytest worker remains unaffected.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "from types import SimpleNamespace\n"
+                "from tests.lifecycle.journeys.test_journeys import JourneyRun\n"
+                "world = SimpleNamespace(home=Path(sys.argv[1]))\n"
+                "run = JourneyRun(world=world, journey={}, index_entry={})\n"
+                "assert run._prepare(json.loads(sys.argv[2])) == []\n"
+            ),
+            str(tmp_path),
+            json.dumps(step),
+        ],
+        umask=0o002,
+        check=True,
+        timeout=60,
+    )
+
+    new_dir = existing_dir / "new"
+    nested_dir = new_dir / "nested"
+    new_file = nested_dir / "file.txt"
+
+    assert stat.S_IMODE(existing_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(existing_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(new_dir.stat().st_mode) == 0o755
+    assert stat.S_IMODE(nested_dir.stat().st_mode) == 0o755
+    assert stat.S_IMODE(new_file.stat().st_mode) == 0o644
+    assert existing_file.read_text(encoding="utf-8") == "original updated"
+    assert new_file.read_text(encoding="utf-8") == "new"

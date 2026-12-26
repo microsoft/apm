@@ -1599,19 +1599,32 @@ _CONTENT_BLIND_WARNED = False
 
 
 def warn_content_blind_grants_once(ctx: ExecTrustContext | None, logger: Any) -> None:
-    """Warn once per run about approvals that are not pinned to content."""
+    """Warn once per run about approvals that are not pinned to content.
+
+    Only a grant that deploys is named (a deny wins over it: nothing deploys
+    unreviewed); its pin step names the keys approve accepts (#7541, #7566)."""
     global _CONTENT_BLIND_WARNED
-    grants = content_blind_grants(ctx)
-    if _CONTENT_BLIND_WARNED or not grants or logger is None:
+    if _CONTENT_BLIND_WARNED or ctx is None or logger is None:
+        return
+    grants = [
+        (package, exec_type)
+        for package, exec_type in content_blind_grants(ctx)
+        if resolve_exec_decision(ctx, package, exec_type).allowed
+    ]
+    if not grants:
         return
     _CONTENT_BLIND_WARNED = True
+    from .approve_remedy import approve_blockers, approve_keys_command
+
+    causes = approve_blockers({p for p, _t in grants}, None, ctx=ctx)
+    pin = approve_keys_command(p for p, _t in grants if causes.get(p) is None)
     shown = ", ".join(f"{package} ({exec_type})" for package, exec_type in grants[:3])
     more = f" and {len(grants) - 3} more" if len(grants) > 3 else ""
     noun = "approval is" if len(grants) == 1 else "approvals are"
     logger.warning(
         f"{len(grants)} executable {noun} not pinned to content: {shown}{more}. "
         "Upstream changes deploy without review.\n"
-        "    Review: apm approve --list  |  Pin: apm approve <package>",
+        "    Review: apm approve --list" + (f"  |  Pin: {pin}" if pin else ""),
         symbol="warning",
     )
 

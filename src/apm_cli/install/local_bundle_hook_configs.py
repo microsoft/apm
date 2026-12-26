@@ -16,10 +16,59 @@ import contextlib
 import os
 import time
 from collections.abc import Callable, Collection
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 DISABLED_HOOKS_DIR = "disabled-hooks"
 DISABLED_SUFFIX = ".disabled"
+
+
+def _record_value(path: Path, project_root: Path) -> str:
+    """Return the lockfile value for *path*: project-relative, else absolute."""
+    if path.is_relative_to(project_root):
+        return path.relative_to(project_root).as_posix()
+    return path.as_posix()
+
+
+def _relative_value(value: str, project_root: Path) -> str:
+    path = Path(value)
+    return _record_value(path, project_root) if path.is_absolute() else value
+
+
+def contained_bundle_path(project_root: Path, value: str, prefixes: Collection[str]) -> Path | None:
+    """Return the in-project path a bundle record or lock row names, or ``None``.
+
+    Records and lock rows are committed files, so a value is acted on only
+    when it names a path under one of *prefixes* (project-relative roots such
+    as ``.github/hooks/``) with no ``.``/``..`` segment and no linked
+    component, and resolves inside *project_root*.
+    """
+    from pathlib import PureWindowsPath
+
+    from apm_cli.utils.path_security import (
+        PathTraversalError,
+        ensure_path_within,
+        has_symlink_component,
+    )
+
+    root = Path(project_root)
+    rel = _relative_value(value, root).replace("\\", "/")
+    parts = rel.split("/")
+    if (
+        not prefixes
+        or Path(rel).is_absolute()
+        or PureWindowsPath(rel).is_absolute()
+        or any(part in ("", ".", "..") for part in parts)
+        or not rel.startswith(tuple(prefixes))
+    ):
+        return None
+    path = root / rel
+    if has_symlink_component(root, path):
+        return None
+    try:
+        ensure_path_within(path, root)
+    except PathTraversalError:
+        return None
+    return path
 
 
 def split_edited_configs(
@@ -70,7 +119,6 @@ def bundle_config_path(project_root: Path, value: str, targets) -> Path | None:
         _hooks_dir_prefix,
         _per_file_targets,
         _script_path,
-        contained_bundle_path,
     )
 
     per_file = _per_file_targets(targets)
@@ -126,12 +174,15 @@ def move_aside(
     (#5174): a linked ``.apm`` or component raises ``SymlinkedDeployError`` and
     nothing moves. A rename keeps the move atomic; a cross-device move copies
     and then unlinks. Each move gets its own stamp directory, created
-    exclusively, so an earlier move is never overwritten.
+    exclusively, so an earlier move is never overwritten. A *value* outside the
+    deploy root is absolute: it keeps its path below that directory.
     """
     from apm_cli.install.deployed_paths import refuse_symlinked_deploy
     from apm_cli.integration import write_seam
+    from apm_cli.utils.path_security import ensure_path_within
 
     rel = _relative(value, project_root).lstrip("/")
+    rel = rel[len(PureWindowsPath(rel).anchor) :]  # drop drive (C:/) so it stays inside (#7838)
     user = _user_scope(project_root, lock_dir) if user_scope is None else user_scope
     root = disabled_hooks_root(project_root, lock_dir, user)
     # Project scope checks every component below the project (.apm included);
@@ -141,6 +192,7 @@ def move_aside(
     refuse_symlinked_deploy(root / stamp, base)
     folder = _exclusive_dir(root, stamp)
     aside = folder / f"{rel}{DISABLED_SUFFIX}"
+    ensure_path_within(aside, folder)
     write_seam.mkdir(aside.parent, parents=True, exist_ok=True)
     refuse_symlinked_deploy(aside, base)
     try:
@@ -214,8 +266,6 @@ def script_row_slugs(project_root: Path, value: str, bases: Collection[str]) -> 
     resolved spelling of a folder the user linked (``<root>/hooks`` into dotfiles) is
     still the bundle's. A row with an empty, ``.`` or ``..`` segment names nothing.
     """
-    from apm_cli.install.local_bundle_hook_trust import _relative_value
-
     rel = _relative_value(value, project_root).replace("\\", "/")
     if any(part in ("", ".", "..") for part in rel.split("/")[rel.startswith("/") :]):
         return ()
@@ -302,7 +352,7 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
     folder that is a link the ``-g`` link policy follows (the user's, never into a
     package), only below its target, never a row with a ``.``/``..`` segment, and never
     through a folder below the hooks root that is a link the same policy refuses."""
-    from apm_cli.utils.path_security import owned_link_target
+    from apm_cli.utils.path_security import is_user_link, owned_link_target
     from apm_cli.utils.user_link_policy import USER_LINK_ROOTS
 
     rel = value.replace("\\", "/")
@@ -313,7 +363,7 @@ def row_through_user_link(project_root: Path, value: str, targets) -> tuple[Path
         if not (callable(getattr(target, "supports", None)) and target.supports("hooks")):
             continue
         hooks = Path(project_root) / target.root_dir / "hooks"
-        if not hooks.is_symlink() or owned_link_target(hooks) is None:
+        if not is_user_link(hooks) or owned_link_target(hooks) is None:
             continue
         real = os.path.realpath(hooks)
         if key.startswith(os.path.normcase(real) + os.sep):
@@ -329,7 +379,7 @@ def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
     link policy follows: the user's own and never into a package. Resolving *folder*
     whole would hide such a link from the removal guard (#7355: one owner,
     path_security.owned_link_target)."""
-    from apm_cli.utils.path_security import owned_link_target
+    from apm_cli.utils.path_security import is_user_link, owned_link_target
 
     for base in bases:
         try:
@@ -339,7 +389,7 @@ def _links_admitted(folder: Path, bases: tuple[Path, ...]) -> bool:
         current = base
         for part in parts:
             current = current / part
-            if current.is_symlink() and owned_link_target(current) is None:
+            if is_user_link(current) and owned_link_target(current) is None:
                 return False
         return True
     return False
@@ -369,8 +419,6 @@ def claims_of(project_root: Path, configs, claims, lockfile=None) -> set[str]:
 
 
 def _relative(value: str, project_root: Path) -> str:
-    from apm_cli.install.local_bundle_hook_trust import _relative_value
-
     return _relative_value(value, project_root)
 
 
@@ -393,7 +441,7 @@ def settle_edited_configs(
     (no recorded hash) is moved aside on either path (R156); one it cannot move stays
     in place with its claim and the caller reports the retirement incomplete.
     """
-    from apm_cli.utils.path_security import SymlinkedDeployError
+    from apm_cli.utils.path_security import PathTraversalError
 
     # One config can be recorded in several spellings (relative, absolute, through a
     # user link): act once per file, keyed by its canonical path.
@@ -427,7 +475,7 @@ def settle_edited_configs(
         path = bundle_config_path(project_root, value, targets)
         try:
             aside = move_aside(project_root, path, value, lock_dir=lock_dir, user_scope=user_scope)
-        except SymlinkedDeployError as exc:
+        except PathTraversalError as exc:
             unmoved.update(forms)
             notices.append(f"Cannot move hook config {_relative(value, project_root)} aside: {exc}")
             continue
@@ -640,6 +688,7 @@ def set_aside_edited_scripts(
     from apm_cli.core.remediation import BUNDLE_HOOK_CONFIG_RESTORE
     from apm_cli.install.local_bundle_hook_trust import _script_path
     from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.path_security import PathTraversalError, SymlinkedDeployError
 
     slug, reason, diagnostics, logger, user_scope = report
     failed: set[str] = set()
@@ -661,7 +710,9 @@ def set_aside_edited_scripts(
             aside = move_aside(
                 project_root, found[0], value, lock_dir=lock_dir, user_scope=user_scope
             )
-        except OSError as exc:
+        except SymlinkedDeployError:
+            raise
+        except (OSError, PathTraversalError) as exc:
             failed.add(value)
             _report(diagnostics, logger, slug, f"Cannot move hook script {value} aside: {exc}")
             continue

@@ -596,7 +596,9 @@ def test_agentic_workflow_frontmatter_has_no_assignment_outputs() -> None:
         frontmatter = yaml.safe_load(path.read_text(encoding="ascii").split("---", 2)[1])
         outputs = set(frontmatter["safe-outputs"])
         assert not forbidden & outputs
-        assert set(frontmatter["permissions"].values()) == {"read"}
+        writes = {scope for scope, access in frontmatter["permissions"].items() if access != "read"}
+        # Copilot inference with the run's own token, not a repository write (#7837).
+        assert writes == ({"copilot-requests"} if path == TRIAGE_WORKFLOW else set())
 
 
 def test_pr_review_lock_keeps_advisory_writers_only() -> None:

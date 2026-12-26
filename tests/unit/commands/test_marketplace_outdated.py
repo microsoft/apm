@@ -509,8 +509,16 @@ class TestOutdatedExceptionHandler:
         mock_inst.close = MagicMock()
 
         result = runner.invoke(marketplace, ["outdated"])
-        # Either the error is shown as a table row (BuildError catch) or in output
-        assert result.exit_code in (0, 1)
+        # When the resolver raises on a package, that package is reported as
+        # failed (status [x]) with the error text, and the command exits 1
+        # because the other package is upgradable.
+        assert result.exit_code == 1
+        assert "pkg-beta" in result.output
+        assert "[x]" in result.output
+        assert "unexpected" in result.output
+        # The failure must be reported on the package row, not as a
+        # command-wide abort.
+        assert "Failed to check outdated packages" not in result.output
 
 
 class TestOutdatedVerboseWithUpgradable:

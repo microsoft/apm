@@ -261,6 +261,7 @@ def reset_console_singletons() -> None:
     """
     import rich
 
+    from apm_cli.core.ssh_origins import forget_ssh_sources
     from apm_cli.deps.transport_selection import forget_fallback_notices
     from apm_cli.utils import themed_console
     from apm_cli.utils.console import _reset_console
@@ -275,6 +276,7 @@ def reset_console_singletons() -> None:
     themed_console._console = None
     forget_declared_values()
     forget_fallback_notices()
+    forget_ssh_sources()
 
 
 @pytest.fixture(autouse=True)

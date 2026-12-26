@@ -1,6 +1,6 @@
 """The stable journey catalogue: tests/lifecycle/journeys/index.yaml (refs #4110).
 
-The index names all 40 consumer, producer and enterprise journeys, their
+The index names all 42 consumer, producer and enterprise journeys, their
 steps and the output oracles (O1-O13, O8 split into O8a and O8b) and normalizers (N1-N7) they use. The
 release-acceptance skill and the journey runner both read it, so its ids,
 step numbers and oracle ids are pinned here.
@@ -32,7 +32,7 @@ INDEX = _ROOT / "tests" / "lifecycle" / "journeys" / "index.yaml"
 DOCS = _ROOT / "docs" / "src" / "content" / "docs"
 PERSONA_DIRS = ("consumer", "producer", "enterprise")
 _ID = re.compile(
-    r"^(E01|E02|E03|E04|E05|E06|E07|E08|J01|J02|J03|J04|J05|J06|J07|J08|J09|J10|J11|J12|J13|J14|J15|J26|J27|J28|J29|J30|J31|J32|J33|J34|J35|J36|J37|J38|P01|P02|P03|P04)$"
+    r"^(E01|E02|E03|E04|E05|E06|E07|E08|J01|J02|J03|J04|J05|J06|J07|J08|J09|J10|J11|J12|J13|J14|J15|J26|J27|J28|J29|J30|J31|J32|J33|J34|J35|J36|J37|J38|J39|J42|P01|P02|P03|P04)$"
 )
 _ORACLE_ID = re.compile(r"^O([1-9]|1[0-3])$")
 _NORMALIZER_ID = re.compile(r"^N[1-7]$")
@@ -67,8 +67,8 @@ def check_index(index: dict, docs_root: Path = DOCS) -> list[str]:
         problems.append(f"normalizers must be exactly N1-N7, got {sorted(normalizers)}")
     journeys = index.get("journeys") or []
     ids = [journey.get("id") for journey in journeys]
-    if len(ids) != 40 or len(set(ids)) != 40:
-        problems.append(f"expected 40 unique journey ids, got {len(set(ids))} of {len(ids)}")
+    if len(ids) != 42 or len(set(ids)) != 42:
+        problems.append(f"expected 42 unique journey ids, got {len(set(ids))} of {len(ids)}")
     problems.extend(f"bad journey id {jid!r}" for jid in ids if not _ID.match(str(jid)))
     golden = {journey.get("id") for journey in journeys if journey.get("golden") is True}
     if golden != GOLDEN:
@@ -141,7 +141,7 @@ def test_index_matches_the_pinned_schema() -> None:
     ("mutation", "expected"),
     [
         (lambda idx: idx["journeys"][0].update(id="J16"), "bad journey id"),
-        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "40 unique"),
+        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "42 unique"),
         (lambda idx: idx["journeys"][0]["steps"].pop(0), "steps must number"),
         (lambda idx: idx["journeys"][0]["steps"][0].update(oracles=["O99"]), "undefined"),
         (lambda idx: idx["oracles"].pop("O13"), "exactly O1-O13"),
@@ -389,18 +389,18 @@ def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
 @pytest.mark.parametrize(
     ("path", "line", "announced"),
     [
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Cursor MCP config", True),
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Claude Code MCP config", False),
-        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from Cursor MCP config", False),
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from .cursor/mcp.json", True),
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from .claude/mcp.json", False),
+        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from .cursor/mcp.json", False),
         (".cursor/mcp.json", "[+] wrote .cursor/mcp.json", True),
     ],
-    ids=["harness-label", "other-harness-label", "not-an-mcp-config", "path"],
+    ids=["config-path", "other-config-path", "not-an-mcp-config", "path"],
 )
-def test_o6_reads_the_harness_mcp_label_only_for_that_harness_config(
+def test_o6_reads_the_mcp_config_path_only_for_that_config(
     path: str, line: str, announced: bool
 ) -> None:
-    """QL triage (J09 step 9): "<Harness> MCP config" is the product's uniform MCP
-    label, so it announces that harness's MCP config file and nothing else."""
+    """#6986: cleanup messages name the config file changed, so that path
+    announces that harness's MCP config file and nothing else."""
     from tests.lifecycle.journeys.test_journeys import _announced
 
     assert _announced(path, line) is announced

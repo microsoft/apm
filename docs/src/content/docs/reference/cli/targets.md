@@ -136,6 +136,8 @@ apm targets remove cursor --local   # removes its deployed files
   instead, and names once a personal copy a pull already replaced. Run an
   install after editing: when no install runs between your edit and the
   pull, git leaves no trace of the edit, so APM cannot name it.
+- Editing one file of a personal skill keeps the skill's other files: an
+  install removes only files the package no longer ships.
 - A personal harness never fails the team install. If its copy would replace
   a team file at the same path (for example in `.agents/skills/`), that
   harness is not deployed and one `[!]` line names the path and
@@ -186,6 +188,8 @@ Code's `CLAUDE.local.md`:
 - The record follows the project, not its path. After moving or renaming a
   subproject, run `apm install` (or `apm compile`) once so git ignores its
   personal files at the new path; the old line goes.
+- With an empty inferred team, `apm compile --single-agents` leaves
+  `CLAUDE.local.md` untouched unless you pass `--target claude`.
 - It is not written when git tracks `CLAUDE.local.md`, or when the
   repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
   stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line

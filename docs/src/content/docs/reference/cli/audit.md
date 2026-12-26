@@ -192,6 +192,14 @@ Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
 
+In default mode without `security.audit.fail_on_drift`, `apm audit -f json`
+keeps `passed` and `coverage.complete` `true` when a deployed file drifted or
+the drift check could not run: a drifted file is not mentioned in the JSON, and
+a check that could not run shows only as a warning on stderr. To gate CI, use
+`apm audit --ci`, which fails on drift and when the drift replay fails. A
+replay skipped because the install cache is empty does not fail it; the drift
+check lists that skip under `not_run`, so run `apm install` first.
+
 ### CI gate
 
 | Flag | Default | Description |
@@ -376,7 +384,9 @@ audit never modifies it. `unrecorded` applies when
 replay produced the same normalized bytes as the project but no exact or
 directory `deployed_files` claim covers the path. For shared merge-hook
 targets, audit compares only APM-owned hook entries; user-owned hooks do not
-create drift. The APM-owned sidecar is compared as JSON, ignoring object-key
+create drift. An entry of yours identical to a package's hook counts as that
+hook, unless `apm install` would adopt it; an entry that differs in any way
+does not. The APM-owned sidecar is compared as JSON, ignoring object-key
 order and formatting while retaining every field and list order. Changed
 commands, ownership markers, or execution order still report `modified`, as
 do malformed JSON, duplicate keys, and non-JSON constants (`NaN`, `Infinity`,

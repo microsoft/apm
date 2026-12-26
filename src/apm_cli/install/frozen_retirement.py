@@ -213,6 +213,43 @@ def refuse_withdrawn_bundle_lsp(
         raise _stale_decisions_error(withdrawn)
 
 
+_HOOKS_STAY_ACTIVE = (
+    "The unadmitted bundle hooks stay deployed and active until the install named above "
+    "retires them."
+)
+
+
+def unadmitted_bundle_hooks_error(
+    request: InstallRequest, committed: LockFile, lockfile_dir: Path
+) -> Exception | None:
+    """The ``--frozen`` refusal when a deny withdrew a deployed bundle's hooks, or None.
+
+    Retiring them drops lock rows only a plain install may write (#7605), so
+    ``--frozen`` refuses with the verdict and remedy ``apm audit --ci`` prints.
+    """
+    from apm_cli.install.errors import FrozenInstallError
+    from apm_cli.policy.ci_checks import _check_local_bundle_hooks, resolve_audit_scope
+
+    deploy_root, user_scope, targets = resolve_audit_scope(lockfile_dir, committed)
+    result = _check_local_bundle_hooks(
+        deploy_root,
+        committed,
+        request.apm_package,
+        targets,
+        user_scope=user_scope,
+        no_policy=bool(request.no_policy),
+        ownership=False,
+    )
+    if result.passed:
+        return None
+    return FrozenInstallError(
+        f"--frozen: {result.message}.",
+        reasons=[f"  - {detail}" for detail in result.details],
+        # The verdict names its one remedy, as audit's does; refusing leaves the hooks live.
+        tip=_HOOKS_STAY_ACTIVE,
+    )
+
+
 def deployed_vcs_metadata_error(
     committed: LockFile, scope: Any = None
 ) -> FrozenInstallError | None:
@@ -247,16 +284,11 @@ def vcs_metadata_remedy(*, user_scope: bool) -> remediation.Remediation:
 
     ``--frozen`` and ``apm audit --ci`` print it for deployed ``.git`` metadata.
     """
-    from apm_cli.core.scope import get_source_root_override
-    from apm_cli.install.manifest_journal import shell_words
-
     remedy = remediation.FROZEN_VCS_METADATA_DEPLOYED
     if user_scope:
         return remedy.with_command("apm install --global --no-frozen")
-    if get_source_root_override() is not None:
-        # Under --root the command runs in DIR; name it absolutely so it runs from anywhere.
-        root = shell_words([str(Path.cwd())])
-        return remedy.with_command(f"apm install --root {root} --no-frozen")
+    # Under --root the rendered remedy repeats the bound --root word (relative spelling
+    # first, else <deploy-root> and what to type there: root_redirect, 5050152709).
     return remedy
 
 
@@ -265,6 +297,8 @@ def refuse_frozen_retirements(
 ) -> None:
     """Every ``--frozen`` refusal of a retirement only a plain install may perform."""
     refuse_withdrawn_bundle_lsp(request, committed, lockfile_dir)
+    if (error := unadmitted_bundle_hooks_error(request, committed, lockfile_dir)) is not None:
+        raise error
     if (error := deployed_vcs_metadata_error(committed, request.scope)) is not None:
         raise error
 
