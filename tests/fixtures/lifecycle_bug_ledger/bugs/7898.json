@@ -1,0 +1,19 @@
+{
+  "issue": 7898,
+  "pr": 7984,
+  "fixed_in": "Unreleased",
+  "summary": "The apm approve and apm deny refusal for folders apm_modules holds without apm.lock.yaml printed each folder name as it is on disk, so a name holding a newline split one entry across two lines and a tab printed raw. unread_packages now renders each folder name as printable ASCII (a control character, a tab included, as a visible \\xNN escape), one line per folder.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_the_unread_refusal_names_each_folder_on_stderr_on_one_line[approve-all]",
+    "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_the_unread_refusal_names_each_folder_on_stderr_on_one_line[deny]",
+    "tests/lifecycle/scenarios/test_approve_unread_folder_refusal.py::test_pending_keeps_its_warning_and_folders_on_stdout"
+  ],
+  "why_missed": "The unread-folder cells used plain folder names only, never one holding a control character.",
+  "negative_control": "On main beed596d src test_pending_keeps_its_warning_and_folders_on_stdout fails: assert False where 'name/skills/s: 1 hook(s)'.startswith('  bad\\x0aname/'), the name split over two lines; the two refusal rows print the same split name. Mutant: _shown() returns its argument unchanged -> all three fail. Tab (review 5053785588): on 1133712b src the same three cells fail at index 1: '  tab\\tname/skills/s' != '  tab\\\\x09name/skills/s'."
+}

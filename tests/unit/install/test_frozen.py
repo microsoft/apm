@@ -764,6 +764,40 @@ class TestFrozenRunEndToEnd:
 
         return _fake_pipeline
 
+    @pytest.mark.parametrize("deferred", [True, False], ids=["services-deferred", "in-pipeline"])
+    def test_a_frozen_personal_retire_waits_for_the_final_verdict(
+        self, tmp_path: Path, deferred: bool
+    ):
+        """#7570 review: when the caller settles the services verdict after the run
+        (post_install_after_services), the frozen verdict's queued personal actions
+        wait for that final success, with the post-install hook; a run that settles
+        in the pipeline still runs them at once."""
+        from dataclasses import replace
+
+        from apm_cli.install.frozen_withdrawal import after_frozen_verdict
+        from apm_cli.models.results import InstallDisposition, InstallResult
+
+        # Nothing locked or deployed: the real frozen judges pass on their own.
+        _write_apm_yml(tmp_path)
+        _write_lockfile(tmp_path, [])
+        request = replace(
+            _make_request(project_dir=tmp_path, manifest_deps=[]),
+            post_install_after_services=deferred,
+        )
+        retired: list[str] = []
+
+        def _pipeline(_pkg, **_kwargs):
+            after_frozen_verdict(lambda: retired.append("personal"))
+            return InstallResult(disposition=InstallDisposition.SUCCESS, exit_code=0)
+
+        with patch("apm_cli.install.pipeline.run_install_pipeline", new=_pipeline):
+            result = InstallService().run(request)
+
+        assert retired == ([] if deferred else ["personal"])
+        if deferred:
+            result.post_install()
+            assert retired == ["personal"]
+
     def test_failed_pipeline_keeps_its_own_diagnostics(self, tmp_path: Path):
         """A failed install must not be re-reported as a lockfile complaint.
 

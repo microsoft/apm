@@ -938,7 +938,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             from .frozen_withdrawal import held_until_released
             from .phases import post_deps_local as _post_deps_local_phase
 
-            with held_until_released():  # personal state waits for the release gate
+            with held_until_released(ctx):  # personal state waits for the release gate
                 _run_phase("post_deps_local", _post_deps_local_phase, ctx)
                 ctx.final_lockfile = LockFile.read(get_lockfile_path(ctx.apm_dir))
                 check_before_release(ctx, ctx.final_lockfile)

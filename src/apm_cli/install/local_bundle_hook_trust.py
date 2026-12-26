@@ -24,10 +24,15 @@ from typing import Any
 
 from apm_cli.core.remediation import BUNDLE_HOOKS_RETIRED, kept_note
 from apm_cli.install.hook_script_refs import hook_commands, runs_script, script_refs
+
+# Three path helpers live in their sibling; used here and re-exported for existing callers.
 from apm_cli.install.local_bundle_hook_configs import (
+    _record_value,
+    _relative_value,
     bundle_config_path,
     claims_of,
     config_key,
+    contained_bundle_path,
     set_aside_edited_scripts,
     set_aside_running_entries,
     settle_edited_configs,
@@ -73,13 +78,6 @@ class UnadmittedBundleHooks:
     slug: str
     reason: str
     hook_files: tuple[str, ...] = ()
-
-
-def _record_value(path: Path, project_root: Path) -> str:
-    """Return the lockfile value for *path*: project-relative, else absolute."""
-    if path.is_relative_to(project_root):
-        return path.relative_to(project_root).as_posix()
-    return path.as_posix()
 
 
 def _collect_per_file(
@@ -258,43 +256,6 @@ def bundle_hook_ownership(
     return problems
 
 
-def contained_bundle_path(project_root: Path, value: str, prefixes: Collection[str]) -> Path | None:
-    """Return the in-project path a bundle record or lock row names, or ``None``.
-
-    Records and lock rows are committed files, so a value is acted on only
-    when it names a path under one of *prefixes* (project-relative roots such
-    as ``.github/hooks/``) with no ``.``/``..`` segment and no linked
-    component, and resolves inside *project_root*.
-    """
-    from pathlib import PureWindowsPath
-
-    from apm_cli.utils.path_security import (
-        PathTraversalError,
-        ensure_path_within,
-        has_symlink_component,
-    )
-
-    root = Path(project_root)
-    rel = _relative_value(value, root).replace("\\", "/")
-    parts = rel.split("/")
-    if (
-        not prefixes
-        or Path(rel).is_absolute()
-        or PureWindowsPath(rel).is_absolute()
-        or any(part in ("", ".", "..") for part in parts)
-        or not rel.startswith(tuple(prefixes))
-    ):
-        return None
-    path = root / rel
-    if has_symlink_component(root, path):
-        return None
-    try:
-        ensure_path_within(path, root)
-    except PathTraversalError:
-        return None
-    return path
-
-
 def _target_base(project_root: Path, target: Any) -> Path:
     root_dir = Path(target.root_dir)
     return root_dir.parent if root_dir.is_absolute() else Path(project_root)
@@ -360,6 +321,7 @@ def _retire_per_file(
     stays owned and visible instead of orphaned. A sidecar that cannot be rewritten keeps its
     record and is reported, so the deleted files' lock rows are still reconciled.
     """
+    from apm_cli.install.local_bundle_hook_retirement import record_sidecar_change
     from apm_cli.integration import write_seam
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR
     from apm_cli.integration.hook_ownership import (
@@ -388,9 +350,11 @@ def _retire_per_file(
             if item.slug not in records:
                 continue
             key, files = records[item.slug]
-            write_per_file_bundle_record(
+            changed = write_per_file_bundle_record(
                 sidecar, item.slug, key, [v for v in files if v in kept or v in retain]
             )
+            if changed:
+                record_sidecar_change(target.root_dir, sidecar.name)
         except (OSError, ValueError, TypeError):
             unwritten.add(_record_value(sidecar, Path(project_root)))
     return kept, unwritten
@@ -643,11 +607,6 @@ def bundle_hook_identities(
     return found
 
 
-def _relative_value(value: str, project_root: Path) -> str:
-    path = Path(value)
-    return _record_value(path, project_root) if path.is_absolute() else value
-
-
 def _per_file_configs_running(
     project_root: Path, targets: Any, owned: Collection[str], scripts: Collection[str]
 ) -> set[str]:
@@ -822,7 +781,7 @@ def retire_bundle_hooks(
     script that cannot be deleted, or a sidecar that cannot be rewritten, is named too; then the
     scripts and retained claims stay and no retirement is announced.
     """
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.deps.lockfile import LockFile, ensure_lockfile_writable, get_lockfile_path
     from apm_cli.install.local_bundle_hook_scripts import (
         held_scripts,
         note_kept_script,
@@ -857,6 +816,10 @@ def retire_bundle_hooks(
         for value, why in sorted(held.items()):
             note_kept_script(_relative_value(value, project_root), slug, logger, diagnostics, why)
         return BundleHookRetirement(True, held=tuple(sorted(held)))
+    if lockfile is not None:
+        # Before the first retirement write: a lockfile its rows cannot leave retires
+        # nothing, so no row outlives its file and the retry finds them all (#7277).
+        ensure_lockfile_writable(get_lockfile_path(lock_dir))
     failed = retire_merged_bundle_entries(project_root, targets, slug)
     if failed:
         return BundleHookRetirement(True, tuple(failed))

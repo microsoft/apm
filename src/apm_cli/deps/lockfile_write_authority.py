@@ -507,6 +507,12 @@ def lockfile_scratch_writes() -> Iterator[None]:
         _active_writer.reset(writer)
 
 
+def nothing_staged() -> bool:
+    """Whether this command stages no lockfile write, so a commit action runs at once."""
+    scope = _scope()
+    return scope is None or not scope.pending
+
+
 def after_lockfile_commit(action: Callable[[], None], *, first: bool = False) -> None:
     """Run *action* once what this command staged is on disk.
 

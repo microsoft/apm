@@ -10,6 +10,7 @@ from click.testing import CliRunner
 
 from apm_cli.core.remediation import (
     COPILOT_APP_WORKFLOW_UNBOUND,
+    DEPLOYED_PATH_NOT_REGULAR,
     DRY_RUN_INCOMPLETE,
     FROZEN_LOCKFILE_WITHHELD,
     LOCKFILE_MISSING,
@@ -234,3 +235,43 @@ def test_under_ci_a_printed_install_names_the_form_that_converges(
     assert LOCKFILE_MISSING.sentence() == "Run 'apm install --no-frozen' to generate apm.lock.yaml."
     result = CliRunner().invoke(_command([LOCKFILE_MISSING]), ["-g"])
     assert "'apm install -g --no-frozen'" in result.output, result.output
+
+
+@pytest.mark.parametrize("ci", [False, True], ids=["local", "ci"])
+def test_a_remedy_that_repeats_the_command_names_only_the_command(
+    monkeypatch: pytest.MonkeyPatch, ci: bool
+) -> None:
+    """#7554: the user runs the command they ran, so its packages and options are never
+    repeated, and CI's --no-frozen, which they may not have given, is not added."""
+    if ci:
+        monkeypatch.setenv("CI", "1")
+    seen: list[str] = []
+
+    @click.command("install")
+    @click.option("-g", "global_", is_flag=True)
+    def run(global_: bool) -> None:
+        bind_remedy_scope(user_scope=global_)
+        seen.append(DEPLOYED_PATH_NOT_REGULAR.same_command_sentence())
+
+    for argv in ([], ["-g"]):
+        CliRunner().invoke(run, argv, catch_exceptions=False)
+
+    assert seen == [
+        "Move it aside, then run the same 'apm install' command again to finish the install.",
+        "Move it aside, then run the same 'apm install -g' command again to finish the install.",
+    ]
+
+
+def test_another_command_has_no_same_install_to_run_again() -> None:
+    """#7554: 'apm update' refuses the same path, but its user ran no install."""
+    seen: list[str] = []
+
+    @click.command("update")
+    def run() -> None:
+        bind_remedy_scope(user_scope=False)
+        seen.append(DEPLOYED_PATH_NOT_REGULAR.same_command_sentence())
+
+    CliRunner().invoke(run, [], catch_exceptions=False)
+
+    assert seen == ["Move it aside, then run 'apm install' to finish the install."]
+    assert "the same 'apm install' command" in DEPLOYED_PATH_NOT_REGULAR.same_command_sentence()

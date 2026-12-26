@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "apm-cli"
 version = "1.0.1"
-description = "MCP configuration tool"
+description = "An open-source dependency manager for the agent supply chain"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {file = "LICENSE"}
 authors = [
-    {name = "Daniel Meppiel", email = "user@example.com"}
+    {name = "Daniel Meppiel"}
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -55,6 +55,13 @@ dev = [
 build = [
     "pyinstaller>=6.17.0",
 ]
+
+[project.urls]
+Homepage = "https://microsoft.github.io/apm/"
+Documentation = "https://microsoft.github.io/apm/"
+Repository = "https://github.com/microsoft/apm"
+Issues = "https://github.com/microsoft/apm/issues"
+Changelog = "https://github.com/microsoft/apm/blob/main/CHANGELOG.md"
 
 [project.scripts]
 apm = "apm_cli.entrypoint:main"

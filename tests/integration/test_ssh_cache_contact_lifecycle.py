@@ -17,8 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration.test_ado_ssh_transport_lifecycle import (
+    _SKILL_NAME,
+    _SKILL_TEXT,
     _assert_ok,
     _hermetic,
     _project,
@@ -132,6 +134,87 @@ def test_ssh_update_through_the_cache_makes_no_https_contact(
         assert load_yaml(project / "apm.lock.yaml")["dependencies"][0]["resolved_commit"] == (
             second
         )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("host", sorted(_HOSTS))
+def test_a_later_ssh_run_needing_new_blobs_from_a_partial_cache_makes_no_https_contact(
+    tmp_path: Path, apm_binary_path: Path, host: str
+) -> None:
+    """Run 1 under --ssh fills a partial (sparse) cache checkout of one skill. Run 2
+    under --ssh installs another skill of the same commit, whose blobs the first cone
+    never fetched: the cache lands the canonical HTTPS URL as origin, yet no git call
+    (lazy blob fetch included) reaches HTTPS or looks up a credential (#7546 review,
+    the #7754 promise)."""
+    spec, ssh_target = _HOSTS[host]
+    host_name = spec.split("/", 1)[0]
+    isolated = IsolatedApmEnvironment.create(tmp_path / "c", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    repository, _first = _seed_ado_repo(isolated, environment)
+    other = repository.worktree / "skills" / "other-skill"
+    other.mkdir(parents=True)
+    text = _SKILL_TEXT.replace(_SKILL_NAME, "other-skill").replace("Hello.", "Other.")
+    (other / "SKILL.md").write_text(text, encoding="utf-8")
+    commit = _commit_and_push(repository.worktree, environment)
+    git = shutil.which("git")
+    assert git is not None
+    for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+        # The origin serves blob:none clones, so run 2's blobs are truly missing locally.
+        subprocess.run(
+            (git, "--git-dir", str(repository.origin), "config", key, "true"), check=True
+        )
+    ssh_log = isolated.root / "ssh.jsonl"
+    shim = isolated.root / "ssh_shim.py"
+    _write_ado_ssh_shim(shim, log=ssh_log, origin=repository.origin, git=git)
+    policy = _hermetic(isolated, environment)
+    trace = isolated.root / "git-trace.log"
+    server = _start_proxy()
+    try:
+        environment.update(_proxy_env(server), GIT_SSH_COMMAND=_ssh_command(shim))
+        environment.pop("APM_NO_CACHE", None)
+        if host == "ado-server":
+            environment["ADO_HOST"] = host_name
+        first = {"git": spec, "path": f"skills/{_SKILL_NAME}"}
+        project = _project(isolated, host, [first])  # a sparse (partial) cache checkout
+        runner = ApmLifecycleRunner((str(apm_binary_path),))
+        _assert_ok(
+            runner.run(
+                ("install", "--ssh", "--policy", str(policy)),
+                cwd=project,
+                env=environment,
+                scenario_id=f"ssh-partial-{host}-first",
+            )
+        )
+        manifest = load_yaml(project / "apm.yml")
+        manifest["dependencies"]["apm"].append({"git": spec, "path": "skills/other-skill"})
+        dump_yaml(manifest, project / "apm.yml")
+        ssh_log.unlink(missing_ok=True)
+        _RecordingProxyHandler.recorded.clear()
+        second = runner.run(
+            ("install", "--ssh", "--policy", str(policy)),
+            cwd=project,
+            env={**environment, "GIT_TRACE": str(trace)},
+            scenario_id=f"ssh-partial-{host}-second",
+        )
+
+        output = second.stdout + second.stderr
+        _assert_ok(second)
+        traced = _git_trace(trace)
+        assert "--filter=blob:none" in traced or "promisor" in traced, traced  # partial cache
+        assert "credential fill" not in traced, traced
+        assert "remote-https" not in traced, traced
+        assert not [t for t in _proxy_targets() if t.rsplit(":", 1)[0] == host_name], (
+            _proxy_targets(),
+            output,
+        )
+        assert {e["target"] for e in _read_ssh_events(ssh_log)} <= {ssh_target}, output
+        rows = load_yaml(project / "apm.lock.yaml")["dependencies"]
+        assert {row["resolved_commit"] for row in rows} == {commit}, rows
+        deployed = (project / ".agents" / "skills").glob("*/SKILL.md")
+        skills = sorted(path.parent.name for path in deployed)
+        assert skills == sorted([_SKILL_NAME, "other-skill"]), skills
     finally:
         server.shutdown()
         server.server_close()

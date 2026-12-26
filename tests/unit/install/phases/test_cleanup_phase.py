@@ -627,10 +627,15 @@ class TestOrphanCleanupFullRun:
             patch(
                 "apm_cli.install.phases.cleanup.remove_stale_deployed_files",
                 return_value=mock_result,
-            ),
+            ) as remove,
             patch("apm_cli.install.phases.cleanup.BaseIntegrator.cleanup_empty_parents"),
         ):
-            cleanup.run(ctx)  # must not raise
+            cleanup.run(ctx)
+
+        # Without a logger the orphan's files are still removed, only not reported.
+        remove.assert_called_once()
+        assert remove.call_args.args[0] == ["file.md"]
+        assert remove.call_args.kwargs["dep_key"] == "gone"
 
 
 # ---------------------------------------------------------------------------
@@ -970,10 +975,15 @@ class TestStaleCleanupFullRun:
             patch(
                 "apm_cli.install.phases.cleanup.remove_stale_deployed_files",
                 return_value=mock_result,
-            ),
+            ) as remove,
             patch("apm_cli.install.phases.cleanup.BaseIntegrator.cleanup_empty_parents"),
         ):
-            cleanup.run(ctx)  # must not raise
+            cleanup.run(ctx)
+
+        # Without a logger the stale file is still removed, only not reported.
+        remove.assert_called_once()
+        assert set(remove.call_args.args[0]) == {old}
+        assert remove.call_args.kwargs["dep_key"] == "pkg"
 
 
 # ---------------------------------------------------------------------------

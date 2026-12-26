@@ -14,7 +14,10 @@ from tests.lifecycle.world.clone import clone
 from tests.lifecycle.world.contract import PackageRef, Services, World
 from tests.lifecycle.world.scopes import (
     apm_home_outside_home,
+    link_relative,
+    link_user_root,
     login_azure,
+    root_into_package,
     spaced_home,
     use_ado_pat,
     use_policy,
@@ -29,8 +32,11 @@ __all__ = [
     "apm_home_outside_home",
     "build_template",
     "clone",
+    "link_relative",
+    "link_user_root",
     "login_azure",
     "registry",
+    "root_into_package",
     "spaced_home",
     "use_ado_pat",
     "use_policy",

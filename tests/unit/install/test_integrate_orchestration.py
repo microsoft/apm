@@ -659,15 +659,23 @@ class TestCheckCoworkCaps:
         _check_cowork_caps(ctx)  # Should not raise
 
     def test_no_cowork_target_skips(self, tmp_path: Path) -> None:
-        from apm_cli.install.phases.integrate import _check_cowork_caps
+        from apm_cli.install.phases.integrate import _COWORK_MAX_SKILL_SIZE, _check_cowork_caps
 
         ctx = _make_ctx(tmp_path)
+        ctx.logger = MagicMock()
+        # Another target's root holds a skill over the cowork size cap.
+        other_root = tmp_path / "other"
+        (other_root / "big-skill").mkdir(parents=True)
+        (other_root / "big-skill" / "SKILL.md").write_bytes(b"x" * (_COWORK_MAX_SKILL_SIZE + 1))
         t = MagicMock()
         t.name = "other-target"
-        t.resolved_deploy_root = None
+        t.resolved_deploy_root = other_root
         ctx.targets = [t]
 
-        _check_cowork_caps(ctx)  # Should not raise
+        _check_cowork_caps(ctx)
+
+        ctx.logger.warning.assert_not_called()
+        ctx.diagnostics.warn.assert_not_called()
 
     def test_count_cap_warning(self, tmp_path: Path) -> None:
         from apm_cli.install.phases.integrate import _COWORK_MAX_SKILLS, _check_cowork_caps

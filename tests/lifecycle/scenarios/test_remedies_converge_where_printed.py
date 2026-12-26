@@ -27,6 +27,7 @@ import yaml
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import identity, serve_repository
 from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.lifecycle.world.contract import World
 from tests.lifecycle.world.packages import MCP_SERVER
 from tests.lifecycle.world.scopes import use_ado_pat
@@ -88,8 +89,10 @@ def test_deps_clean_prints_a_remedy_that_removes_only_the_link(
     assert ArtifactSnapshotSet.capture(roots) == linked
     assert refused.returncode == 1, _output(refused)
     assert refused.stderr.isascii() and refused.stdout.isascii()
-    assert refused.stderr.splitlines() == [f"[x] apm_modules is a symlink to {pointer!a}."]
-    (hint,) = refused.stdout.splitlines()
+    # The remedy goes to stderr with its refusal (#7899).
+    assert refused.stdout == "", _output(refused)
+    refusal, hint = refused.stderr.splitlines()
+    assert refusal == f"[x] apm_modules is a link to {pointer!a}."
     match = re.fullmatch(r"\[i\] Run '([^']+)' to remove only the link\.", hint)
     assert match, hint
     command = match[1]
@@ -788,6 +791,31 @@ def test_every_remedy_of_a_ci_frozen_refusal_converges_as_printed(
     assert again.returncode == 0, _output(again)
 
 
+def test_a_narrow_terminal_prints_the_approve_command_in_one_piece(
+    lifecycle_world: World,
+) -> None:
+    """#7519: a command copied from a narrow terminal runs as printed."""
+    world = lifecycle_world
+    use_policy(world, "exec-gate-on")
+    _declare(world, "project", "p-exec")
+    # TTY_COMPATIBLE makes Rich treat the captured output as a terminal.
+    world.env.update(TTY_COMPATIBLE="1", COLUMNS=str(WORLD_COLUMNS // 10))
+
+    parked = driver.run(world, ["install"])
+
+    assert parked.returncode == 0, parked.stdout
+    assert _surfaces(world, "project") == set(), "parked until approved"
+    assert "install completed without deploying them" not in parked.stdout, "prose still wraps"
+    copied = re.search(r"Trust one: (apm approve .+?)  \|", parked.stdout)
+    assert copied, parked.stdout
+    assert f"Run '{copied[1]}' to approve its hooks" in parked.stdout, parked.stdout
+    ran = _run_verbatim(world, copied[1], "project")
+    assert ran.returncode == 0, _output(ran)
+    installed = driver.run(world, ["install"])
+    assert installed.returncode == 0, _output(installed)
+    assert _surfaces(world, "project"), _output(installed)
+
+
 # Run inside the CLI: right after p-skill's ref is admitted, its origin is force-pushed
 # and the admitted commit pruned, as a rewrite between admission and fetch does (#5138).
 _FORCE_PUSH_AFTER_ADMISSION = """
@@ -1264,3 +1292,147 @@ def test_the_step_that_hides_a_credential_is_refused_cleanly_as_typed(
     assert "Traceback" not in _output(refused), _output(refused)
     assert manifest.read_bytes() == before, _output(refused)
     assert not (world.project / "apm_modules").exists(), _output(refused)
+
+
+@pytest.mark.parametrize(
+    ("word", "secret"),
+    [
+        ("https://x-access-token:FAKE0secret@github.com/o/r", "FAKE0secret"),
+        ("owner/repo/password=/Q9", "password=/Q9"),  # #8020: a slash-first keyword value
+        ("%20https://user:FAKE0/x@github.com/o/r", "FAKE0/x"),  # #8020: encoded whitespace
+        ("//user:FAK/x@github.com/o/r", "FAK/x"),  # #8020: scheme-relative, a slash
+        # #8024: a long user with a "/" before a dotless host, in both spellings
+        ("//AbCdEfGhIjKlMnOpQrSt/uv@host/o/r", "AbCdEfGhIjKlMnOpQrSt"),
+        ("https://AbCdEfGhIjKlMnOpQrSt/uv@host/o/r", "AbCdEfGhIjKlMnOpQrSt"),
+    ],
+    ids=[
+        "userinfo",
+        "slash-value",
+        "encoded-space",
+        "scheme-relative",
+        "long-user-dotless-host-scheme-relative",
+        "long-user-dotless-host-https",
+    ],
+)
+def test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, secret: str
+) -> None:
+    """#7891, #8020: an install killed after it wrote apm.yml left its record. The next
+    install restores apm.yml and prints the retry; neither it nor the record holds the
+    credential the package argument carried, and the retry run as printed refuses before
+    any write, naming what to type."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import ManifestJournal
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+    monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
+    journal = ManifestJournal(manifest, world.project, before, [word])
+    journal.expect(before.decode() + "# added\n")
+    manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    release_record_owner(journal.path)  # its install died (5055498303)
+
+    resumed = _run_verbatim(world, "apm install", "project")
+
+    said = _output(resumed)
+    store = Path(world.env["APM_HOME"]) / "install-snapshots"
+    kept = b"".join(p.read_bytes() for p in store.rglob("*") if p.is_file())
+    assert secret not in said and secret.encode() not in kept, said
+    assert manifest.read_bytes() == before, said
+    step = re.search(r"Run (['\"])(apm install .+?)\1 to add it again", said)
+    assert step and "<your-package>" in step.group(2), said
+    assert "Type the package you gave in place of <your-package>" in said, said
+    retried = _run_verbatim(world, step.group(2), "project")
+    assert retried.returncode != 0, _output(retried)
+    assert "placeholder, not a package: nothing was installed" in _output(retried)
+    assert "Traceback" not in _output(retried), _output(retried)
+    assert manifest.read_bytes() == before, _output(retried)
+
+
+@pytest.mark.parametrize(
+    ("word", "refusal"),
+    [
+        ("//intranet/owner/repo@v1", "Protocol-relative URLs are not supported"),
+        ("https://intranet/owner/repo@v1", "Invalid Git host: 'intranet'"),
+        ("//corporategitserver/owner/repo@v1", "Protocol-relative URLs are not supported"),
+        ("https://corporategitserver/owner/repo@v1", "Invalid Git host: 'corporategitserver'"),
+        ("//corporategitserver/owner/repo@main", "Protocol-relative URLs are not supported"),
+    ],
+    ids=[
+        "scheme-relative",
+        "https",
+        "long-host-scheme-relative",
+        "long-host-https",
+        "long-host-branch-scheme-relative",
+    ],
+)
+def test_an_interrupted_install_s_retry_keeps_a_word_without_a_credential_and_runs_as_printed(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch, word: str, refusal: str
+) -> None:
+    """5055803632, 5056298921: "//intranet/owner/repo@v1" holds no credential; its "@v1" is
+    path, in either spelling and after a long host name too. The record and the printed
+    retry keep it as typed, and the retry run as printed installs the other package of
+    that command and skips only the word APM refuses."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import ManifestJournal
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+    good = str(world.packages["p-skill"].spec)
+    monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
+    journal = ManifestJournal(manifest, world.project, before, [good, word])
+    journal.expect(before.decode() + "# added\n")
+    manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    release_record_owner(journal.path)  # its install died
+
+    resumed = _run_verbatim(world, "apm install", "project")
+
+    said = _output(resumed)
+    assert manifest.read_bytes() == before, said
+    step = re.search(r"Run (['\"])(apm install .+?)\1 to add it again", said)
+    assert step and word in step.group(2), said
+    assert "<your-package>" not in said, said
+    retried = _run_verbatim(world, step.group(2), "project")
+    assert retried.returncode == 0, _output(retried)
+    assert refusal in _output(retried), _output(retried)
+    assert "Traceback" not in _output(retried), _output(retried)
+    declared = (yaml.safe_load(manifest.read_bytes()).get("dependencies") or {}).get("apm") or []
+    assert any("p-skill" in str(entry) for entry in declared), _output(retried)
+    assert word not in manifest.read_text(encoding="utf-8"), _output(retried)
+
+
+def test_audit_reads_an_old_install_record_without_changing_it(
+    lifecycle_world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5049167851: an install record an earlier version left keeps a package argument as
+    typed. `apm audit` only reads it: its advice names <your-package>, never the
+    credential, and the record stays byte for byte (only the next install's locked
+    replay cleans it)."""
+    import json
+
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import ManifestJournal
+
+    world = lifecycle_world
+    manifest = world.project / "apm.yml"
+    before = manifest.read_bytes()
+    secret = "FAKE0secret"
+    monkeypatch.setenv("APM_HOME", world.env["APM_HOME"])
+    journal = ManifestJournal(manifest, world.project, before, ["./x"])
+    journal.expect(before.decode() + "# added\n")
+    manifest.write_bytes(before + b"# added\n")  # the kill lands here
+    record = json.loads(journal.path.read_text(encoding="utf-8"))
+    record["packages"] = [f"https://x-access-token:{secret}@github.com/o/r"]
+    journal.path.write_text(json.dumps(record), encoding="utf-8")  # as v1.0.1 kept it
+    release_record_owner(journal.path)  # its install died
+    kept = journal.path.read_bytes()
+
+    audited = _run_verbatim(world, "apm audit", "project")
+
+    said = _output(audited)
+    assert audited.returncode != 0, said
+    assert "<your-package>" in said, said
+    assert secret not in said, said
+    assert journal.path.read_bytes() == kept, said

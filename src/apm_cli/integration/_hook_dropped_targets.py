@@ -537,9 +537,9 @@ def _retire_proven(result: dict, project_root: Path, target, markers: frozenset[
     from apm_cli.integration.cleanup_verdict import kept_file_line
 
     from .hook_bundle import hook_cleanup_root
+    from .hook_edited_notice import edited_entry_notice
     from .hook_ownership import (
         clean_source_entries,
-        edited_entry_notice,
         kept_entry_claims,
         restore_records,
         target_user_scope,
@@ -670,6 +670,7 @@ def shared_edited_entry_lines(
     from apm_cli.core.scope import get_apm_home
 
     from .cleanup_verdict import kept_file_line, kept_twin_entry_line
+    from .hook_moved_entry import is_moved
     from .hook_ownership import (
         _content_key,
         _target_view,
@@ -701,7 +702,9 @@ def shared_edited_entry_lines(
                 if isinstance(record, dict) and record.get("_apm_source") in markers
             }
         )
-        kept = kept_unproven_entries(hooks, sidecar, set(markers))
+        # A moved entry is named by the cleanup's own notice, never called edited (#7744).
+        unproven = kept_unproven_entries(hooks, sidecar, set(markers))
+        kept = [pair for pair in unproven if not is_moved(pair[1], markers)]
         if named := invocation_memo("hook-former-twins"):  # the twin owner named these (I9)
             kept = [(e, item) for e, item in kept if (shown, e, _content_key(item)) not in named]
         if recorded and kept:

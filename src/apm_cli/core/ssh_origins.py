@@ -90,6 +90,75 @@ def is_ssh_host_port(host: str | None, port: int | None) -> bool:
         return key in _ORIGINS
 
 
+# Repositories an explicit SSH command-line source named this run (#7482):
+# (host, port, repository) -> SSH user. apm.yml records them as shorthand
+# (req-mf-009), so the install that reads it back still starts over SSH.
+_SSH_SOURCES: dict[tuple[str, int | None, str], str] = {}
+
+
+def _source_key(host: str | None, port: int | None, repo_url: str | None):
+    if not host or not repo_url:
+        return None
+    from apm_cli.models.dependency.identity import normalize_package_repo_url
+
+    # The host decides path casing: GitHub folds it, an unknown git host may not.
+    repo = normalize_package_repo_url(repo_url.strip("/"), host=host)
+    return _canonical_host(host), port, repo
+
+
+def note_ssh_source(dep_ref) -> None:
+    """Record a command-line dependency declared over SSH (``ssh://`` or ``user@host:``)."""
+    if (getattr(dep_ref, "explicit_scheme", None) or "").lower() != "ssh":
+        return
+    key = _source_key(
+        getattr(dep_ref, "host", None), getattr(dep_ref, "port", None), dep_ref.repo_url
+    )
+    if key is not None:
+        with _LOCK:
+            _SSH_SOURCES[key] = dep_ref.ssh_user or "git"
+
+
+def noted_ssh_source(dep_ref):
+    """*dep_ref* as the SSH command-line source of this run that named it, or None (#7482)."""
+    from dataclasses import is_dataclass, replace
+
+    if getattr(dep_ref, "explicit_scheme", None) or not is_dataclass(dep_ref):
+        return None
+    user = noted_ssh_user(dep_ref.host, dep_ref.port, dep_ref.repo_url)
+    if user is None or dep_ref.is_azure_devops():
+        return None
+    return replace(dep_ref, explicit_scheme="ssh", ssh_user=user, transport_unknown=False)
+
+
+def forget_ssh_sources() -> None:
+    """Start a new run's record of SSH command-line sources.
+
+    The invocation boundary (``invocation_memo.invocation_scope``) calls it when a
+    command ends, so a later command in the same process never inherits them.
+    """
+    with _LOCK:
+        _SSH_SOURCES.clear()
+
+
+def noted_ssh_user(host: str | None, port: int | None, repo_url: str | None) -> str | None:
+    """The SSH user of a repository an SSH command-line source named this run, or None.
+
+    While invocations overlap no run may read another's notes (the invocation memo's
+    rule, #6940 review): each falls back to its own preference.
+    """
+    from apm_cli.core.invocation_memo import invocation_overlapped
+
+    if not _SSH_SOURCES or invocation_overlapped():
+        return None
+    key = _source_key(host, port, repo_url)
+    if key is None:
+        return None
+    with _LOCK:
+        user = _SSH_SOURCES.get(key)
+    # An invocation that began while this one waited for the lock may have noted it.
+    return None if invocation_overlapped() else user
+
+
 # Git config keys whose values are paths a child resolves against HOME.
 _PATH_CONFIG_SUFFIXES = (".sslcainfo", ".sslcapath", ".sslcert", ".sslkey")
 

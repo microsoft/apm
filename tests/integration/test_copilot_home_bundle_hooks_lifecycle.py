@@ -291,13 +291,14 @@ def test_a_relative_copilot_home_refuses_and_changes_nothing(
     assert (copilot / _HOOK_FILE).is_file() and (copilot / _SCRIPT).is_file()
 
 
-# Captured from main (edcf0b0b) with COPILOT_HOME unset: this PR leaves them as they were.
+# With COPILOT_HOME unset, both the hook and its approval record use the default root.
 _UNSET_INSTALL_LINES = [
     "[>] Installing local bundle from <TMP>/out/hookpkg-1.0.0",
     "[!] Skipped packed bundle path '.claude-plugin/plugin.json' for target copilot: "
     "it is not a primitive file APM deploys for that target.",
     "[*] Installed 3 file(s) from local bundle (1 skipped)",
     "  |-- 3 file(s) deployed -> .agents/skills/, .copilot/hooks/",
+    "  |-- 1 hook(s) integrated -> .copilot/hooks/, .copilot/apm-hooks.json",
 ]
 _UNSET_DEFAULT_ROOT = [
     "home/.copilot",

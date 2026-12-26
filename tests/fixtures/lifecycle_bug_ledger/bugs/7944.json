@@ -1,0 +1,20 @@
+{
+  "issue": 7944,
+  "pr": 7951,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall _local/kit-1.0.0, with bundle kit's hooks deployed and a folder ./kit holding another bundle installed as 'other', printed 'apm uninstall kit'; run as printed, that step selected the folder as a path and removed the other bundle's hooks. The line now asks uninstall's one bare-name rule: it prints the name step only where that name selects the bundle, the move-aside step where a bundle-shaped folder of that name is taken first, and no step otherwise.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_the_printed_step_never_selects_a_same_named_bundle_folder",
+    "tests/integration/test_uninstall_absent_local_key_lifecycle.py::test_a_deployed_local_bundle_is_never_called_not_installed"
+  ],
+  "why_missed": "The #7534 cells followed the printed step only in a project with no folder named like the bundle, so the step was never run where uninstall reads the name as a path first (law: every printed step does what it says).",
+  "negative_control": "On the merge of #7277 5958921d and #7608 597bdcf3 (local_bundle_truth identical to train O8 84e82f20) the cell fails: the line prints 'Run apm uninstall kit' with no move-aside step, and P1-AG's repro shows that step removes 'other''s hooks instead of kit's."
+}

@@ -136,6 +136,8 @@ apm targets remove cursor --local   # removes its deployed files
   instead, and names once a personal copy a pull already replaced. Run an
   install after editing: when no install runs between your edit and the
   pull, git leaves no trace of the edit, so APM cannot name it.
+- Editing one file of a personal skill keeps the skill's other files: an
+  install removes only files the package no longer ships.
 - A personal harness never fails the team install. If its copy would replace
   a team file at the same path (for example in `.agents/skills/`), that
   harness is not deployed and one `[!]` line names the path and
