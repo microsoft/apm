@@ -50,3 +50,18 @@ def test_fast_output_announce_targets_emits_saved_notice_and_clears_on_remove(
     after_out = capsys.readouterr().out
     assert "Targets: opencode" in after_out
     assert "Re-applied saved personal" not in after_out
+
+
+def test_fast_output_announce_targets_resolves_default_targets_when_none(
+    tmp_path: Path, capsys
+) -> None:
+    (tmp_path / "apm.yml").write_text(
+        "name: demo\nversion: 1.0.0\ntargets:\n  - opencode\n", encoding="utf-8"
+    )
+    manifest = APMPackage.from_apm_yml(tmp_path / "apm.yml")
+
+    logger = CommandLogger("install")
+    fast_output._announce_targets(tmp_path, manifest, logger, None)
+
+    out = capsys.readouterr().out
+    assert "Targets: opencode" in out
