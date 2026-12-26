@@ -1,5 +1,6 @@
 {
   "issue": 8011,
+  "pr": 8059,
   "fixed_in": "Unreleased",
   "summary": "With apm compile --watch running and apm.yml removed or moved away, editing a primitive still printed 'File changed:' and 'Recompiled to' and rewrote the compiled files, while a one-shot apm compile in the same folder refuses. The watcher now checks for the root apm.yml before any rebuild: while it is missing, no edit rebuilds and the existing 'Manifest missing, skipping rebuild' [!] line prints once per disappearance. apm.yml coming back rebuilds as before.",
   "failure_modes": [
