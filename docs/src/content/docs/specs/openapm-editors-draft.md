@@ -24,8 +24,75 @@ a cut of adopted amendments. Nothing on this page is normative until a
 published version adopts it. Implementations and tooling MUST NOT pin to
 this page; pin to an exact published version.
 
-Amendment numbers continue the [Appendix D](/apm/specs/openapm-v01/#appendix-d-revision-history)
-sequence of OpenAPM v0.1 until the next cut.
+Amendment numbers continued the [Appendix D](/apm/specs/openapm-v01/#appendix-d-revision-history)
+sequence of OpenAPM v0.1 until the 1.0.0 cut; that sequence closed at 0.1.108.
+From 1.0.0 on, an amendment is numbered against the version it targets, as
+`<MAJOR.MINOR>-<NN>` (for example 1.1-01 for OpenAPM 1.1.0), or
+`<MAJOR.MINOR.PATCH>-<NN>` for a patch-class erratum. Its class follows
+[OpenAPM 1.0.0 Section 9.1](/apm/specs/openapm-v100/#91-spec-versioning).
+
+## Proposed for OpenAPM 1.1
+
+| Number | Issue | Class (OpenAPM 1.0.0 Section 9.1) | Requirement IDs affected | Status |
+|--------|-------|-----------------------------------|--------------------------|--------|
+| 1.1-01 | [#5952](https://github.com/microsoft/apm/issues/5952) | Minor: accepts more outside the guaranteed domain. Verdict class changed: a `target:` or `targets:` token `agy` moves from rejected ([req-tg-008](/apm/specs/openapm-v100/#req-tg-008), [req-mf-005](/apm/specs/openapm-v100/#req-mf-005)) to accepted as `antigravity`. No verdict on a document that conforms to 1.0.0 changes. | [req-tg-008](/apm/specs/openapm-v100/#req-tg-008) and [req-mf-005](/apm/specs/openapm-v100/#req-mf-005) (alias admitted; no count change); Section 4.2.1 alias paragraph; Appendix E.5 | Proposed for 1.1; Section 9.3 panel and comment period pending |
+
+### 1.1-01 (proposed): `agy` is an alias of `antigravity`
+
+Amendment for issue #5952 (scope record
+https://github.com/microsoft/apm/issues/5952#issuecomment-7730035457).
+Status: proposed for OpenAPM 1.1.0. It amends
+[OpenAPM 1.0.0](/apm/specs/openapm-v100/); 1.0.0 keeps its bytes. No
+requirement ID, keyword or statement count changes.
+
+**Section 4.2.1** gains this paragraph after the paragraph on the legacy
+aliases `agents` and `vscode`:
+
+The alias `agy` denotes the `antigravity` target. It MAY appear under
+`target:` and under `targets:` wherever a target identifier is accepted,
+including dependency-entry `targets` subsets and user-scope manifests, and a
+conforming consumer MUST treat it exactly as `antigravity`: in target
+selection, in the [req-tg-008](/apm/specs/openapm-v100/#req-tg-008)
+effective target intersection and in recorded lockfile state. A consumer
+that writes a lock entry MUST record `antigravity`, never `agy`, in
+`target_subset` and `subset_pairings`; a consumer that reads a lock entry
+recording `agy` MUST read it as `antigravity`, dropping any resulting
+duplicate and restoring the canonical sort order, before the
+[req-rs-018](/apm/specs/openapm-v100/#req-rs-018) consistency and
+frozen-replay comparisons. An implementation that rewrites a manifest MUST
+replace `agy` in place with `antigravity` and drop any resulting duplicate,
+keeping the first occurrence. Unlike `vscode`, `agy` is not deprecated, and a
+consumer SHOULD NOT warn on it.
+
+**Section 8.5.3, [req-tg-008](/apm/specs/openapm-v100/#req-tg-008)**: in the
+sentence listing what `targets:` accepts, "the deprecated alias `vscode`
+(which a consumer treats exactly as `copilot`, including in recorded
+lockfile state, per Section 4.2.1)" reads "the deprecated alias `vscode`
+and the alias `agy` (which a consumer treats exactly as `copilot` and
+`antigravity` respectively, including in recorded lockfile state, per
+Section 4.2.1)", and the rejection clause "a `targets:` token that is not
+canonical, `vscode`, or `all`" reads "a `targets:` token that is not
+canonical, `vscode`, `agy`, or `all`".
+
+**Appendix E.5**: the sentence "Some implementations accept further
+spellings, such as `agy` for `antigravity`; this specification does not yet
+register them, and a normative alias table is planned for a later 0.1.x
+revision." reads "Section 4.2.1 also registers `agy` for `antigravity`
+(amendment 1.1-01); other spellings are not registered."
+
+Compatibility (informative): a manifest that uses `agy` is outside the
+1.0.0 guaranteed domain, so a 1.0.0 consumer still rejects it under
+req-tg-008, failing closed before any write. A lockfile written under this
+amendment records `antigravity`, which every 1.0.0 consumer reads. The
+manifest JSON Schema `targets` pattern already admits `agy`; no schema
+resource changes. Command-line target flags, such as `--target agy`, are
+outside this specification.
+
+**Appendix D** gains this row in the 1.1.0 revision history:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 1.1-01 | 2026-12-18 | Amendment for issue #5952. Section 4.2.1 registers `agy` as an alias of `antigravity` under `target:` and `targets:`, treated exactly as `antigravity` and recorded as `antigravity` in lock state; [req-tg-008](/apm/specs/openapm-v100/#req-tg-008) admits it under `targets:`; Appendix E.5 updated. Minor (Section 9.1): accepts more outside the guaranteed domain. No statement is added; the count is unchanged. |
 
 ## Proposed amendments
 
