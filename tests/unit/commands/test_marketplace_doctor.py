@@ -809,8 +809,12 @@ class TestDoctorMarketplaceYmlError:
             _make_run_result(0),
         ]
         result = runner.invoke(cli, ["doctor"])
-        # Either passes or fails gracefully
-        assert result.exit_code in (0, 1, 2)
+        assert result.exit_code == 0, result.output
+        normalized = " ".join(result.output.split())
+        assert "marketplace config" in normalized
+        assert "[!]" in normalized
+        assert "apm.yml marketplace block has errors:" in normalized
+        assert "invalid_key" in normalized
 
 
 # ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ from apm_cli.commands.marketplace.plugin import _SHA_RE, _resolve_ref  # noqa: F
 from apm_cli.install.locking import lifecycle_lock
 from apm_cli.marketplace.builder import BuildOptions, MarketplaceBuilder
 from apm_cli.marketplace.migration import load_marketplace_config
-from apm_cli.marketplace.ref_resolver import RemoteRef
+from apm_cli.marketplace.ref_resolver import GitLsRemoteError, RemoteRef
 
 pytestmark = pytest.mark.component
 
@@ -708,21 +708,28 @@ class TestPackageSetApmYmlBranch:
     """Cover line 69: yml.name == 'apm.yml' when ref is mutable."""
 
     @patch(
-        "apm_cli.marketplace.ref_resolver.RefResolver.list_remote_refs",
-        return_value=[],
+        "apm_cli.marketplace.ref_resolver.RefResolver.resolve_ref_sha",
+        side_effect=GitLsRemoteError(
+            package="acme/existing-package",
+            summary="Git ref or repository not found during ls-remote.",
+            hint="Verify the remote exists and the ref is spelled correctly.",
+        ),
     )
-    def test_set_ref_via_apm_yml_loads_from_apm_yml(self, mock_list, runner, tmp_path, monkeypatch):
+    def test_set_ref_via_apm_yml_loads_from_apm_yml(
+        self, mock_resolve, runner, tmp_path, monkeypatch
+    ):
         """When apm.yml contains the marketplace block, load_marketplace_from_apm_yml is called (line 69)."""
         monkeypatch.chdir(tmp_path)
         _write_apm_yml_with_marketplace(tmp_path)
-        # list_remote_refs returns empty → ref not resolved, package found but
-        # _resolve_ref can't resolve → exits non-0, but line 69 is executed.
+        # resolve_ref_sha raises GitLsRemoteError so the test stays offline and
+        # deterministically proves load_marketplace_from_apm_yml loaded the entry.
         result = runner.invoke(
             marketplace,
             ["package", "set", "existing-package", "--ref", "HEAD"],
         )
-        # Either resolves or errors, but line 69 should have been hit
-        assert result.exit_code in (0, 1, 2), result.output
+        assert result.exit_code == 2, result.output
+        assert "Failed to resolve HEAD for 'acme/existing-package'" in result.output
+        mock_resolve.assert_called_once_with("acme/existing-package", "HEAD")
 
 
 # ---------------------------------------------------------------------------
