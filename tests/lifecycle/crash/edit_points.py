@@ -26,6 +26,9 @@ DEFERRED_COMMIT = "apm_cli.deps.lockfile_write_authority:_commit"
 TEAM_SET_WRITE = "apm_cli.core.team_targets:publish_team_set"
 # apm approve: the project consent store is apm.yml's executables block.
 CONSENT_WRITE = "apm_cli.security.executables:write_project_executables"
+# Export has a manifest-only commit and may leave reusable patch files on failure.
+# test_keep_preserves_concurrent_save exercises both sides using the export fixture.
+PATCH_WRITE = "apm_cli.commands._patch_publication:PatchPublication._commit_manifest"
 # Scenarios that commit no lockfile: no injected commit failure reaches them.
 NO_LOCKFILE_COMMIT = frozenset({"approve"})
 _PUBLISH = "apm_cli.install.manifest_journal:ManifestJournal.publish"
@@ -35,6 +38,7 @@ _PUBLISH = "apm_cli.install.manifest_journal:ManifestJournal.publish"
 # it. The architecture rule ``contracts-tests-edit-seam-writers`` fails on a writer
 # missing here and on an entry that names no writer: a new writer declares a seam.
 WRITER_SEAMS: dict[str, str] = {
+    "apm_cli.commands._patch_publication:PatchPublication.publish": PATCH_WRITE,
     "apm_cli.commands.approve:_save_store": CONSENT_WRITE,
     # Uninstall's apm.yml edit is staged in a manifest journal and written with its
     # lockfile commit (#6966): its seam is the deferred commit.

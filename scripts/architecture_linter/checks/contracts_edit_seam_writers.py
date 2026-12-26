@@ -39,7 +39,7 @@ _PRIMITIVES = frozenset(
     }
 )
 # The registry's own seams beside the kill point phases.
-_OWN_SEAMS = ("DEFERRED_COMMIT", "TEAM_SET_WRITE", "CONSENT_WRITE")
+_OWN_SEAMS = ("DEFERRED_COMMIT", "TEAM_SET_WRITE", "CONSENT_WRITE", "PATCH_WRITE")
 
 
 def _module_of(path: str) -> str:
