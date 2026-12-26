@@ -1906,9 +1906,14 @@ class DownloadDelegate:
             or anonymous_https_transport(dep_ref)
         ):
             return None
-        # Host-scoped lookup keyed on the port, as ``git credential fill`` asks for it.
+        # Resolve the same repository-scoped account as the clone (resolve_for_dep),
+        # keyed on the declared HTTPS port (#7386).
         return self._host.auth_resolver.resolve(
-            dep_ref.host, owner, port=dep_ref.https_port, host_type=dep_ref.host_type
+            dep_ref.host,
+            owner,
+            port=dep_ref.https_port,
+            host_type=dep_ref.host_type,
+            path=dep_ref.repo_url,
         )
 
     @staticmethod
