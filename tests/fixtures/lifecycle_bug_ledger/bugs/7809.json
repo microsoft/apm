@@ -1,0 +1,19 @@
+{
+  "issue": 7809,
+  "fixed_in": "Unreleased",
+  "summary": "When apm.yml started declaring a nested local package and prune did not promote it (it could not prove the row install would record, the declaration carried an alias or selection the row lacks, or another kept chain left nothing to remove), prune left the package recorded under its parent and said nothing: it exited 0, and the user first heard of it when the next install --frozen exited 1. Prune now prints one [!] line per such package, in the real run and with --dry-run, naming it as apm.yml declares it and the step 'apm install --no-frozen', which records it as a direct dependency.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_names_a_blocked_promotion_once_with_the_step_that_converges",
+    "tests/integration/test_prune_transitive_local_orphan_lifecycle.py::test_prune_keeps_the_chain_when_install_would_record_the_survivor_differently",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J30]"
+  ],
+  "why_missed": "#7801's cell pinned the blocked promotion by its lock rows and by the later install --frozen refusal; no cell read prune's own output for the package it left behind, and the removal decision carried the re-keys prune applies but not the declared packages it left nested, so prune had nothing to report.",
+  "negative_control": "On main c4c9fcdd the four blocked rows of test_prune_names_a_blocked_promotion_once_with_the_step_that_converges (seeds 651496803, 1124, 1228, 1279) fail on the missing line, both rows of test_prune_keeps_the_chain_when_install_would_record_the_survivor_differently fail on it, and J30 step 7 fails KEY. Bypass mutation: blocked_promotions left empty in install/orphans.py::_decide_installed_paths -> the same rows fail. The control rows (seeds 654 and 93, where the promotion stands, and seed 13, a blocked alias re-key apm.yml does not declare) assert the line is absent."
+}

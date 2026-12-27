@@ -122,7 +122,9 @@ class OrphanRemovalDecision:
     prune kept only because the graph could not prove it unreachable, with
     the reason (#4989); ``anchored_keys`` names each removed row prune keeps
     because a survivor still resolves through it under another identity;
-    ``rekeyed_keys`` names each survivor prune re-keys instead (#5435).
+    ``rekeyed_keys`` names each survivor prune re-keys instead (#5435);
+    ``blocked_promotions`` names each survivor apm.yml now declares that prune
+    leaves recorded under its parent (#7809).
     """
 
     operation: OrphanOperation
@@ -145,6 +147,7 @@ class OrphanRemovalDecision:
     unverified_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     anchored_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     rekeyed_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    blocked_promotions: tuple[str, ...] = ()
     superseded_roots: tuple[tuple[str, frozenset[str]], ...] = ()
     repairs: Mapping[str, tuple[str, str | None, bool]] = field(
         default_factory=lambda: MappingProxyType({})
@@ -578,6 +581,20 @@ def _decide_installed_paths(
         unverified_keys=MappingProxyType(dict(sorted(unverified.items()))),
         anchored_keys=MappingProxyType(dict(sorted(anchors.items()))),
         rekeyed_keys=MappingProxyType(standing),
+        blocked_promotions=tuple(
+            sorted(
+                walk.root_keys.get(key, key)
+                for key, row in lockfile.dependencies.items()
+                if row.resolved_by is not None
+                and row.source == "local"
+                and row.replacement is None
+                and walk.depths.get(key) == 1
+                and key not in removed_keys
+                and key not in standing
+            )
+            if walk and (removed_keys or anchors)
+            else ()
+        ),
         rescued_parents=MappingProxyType(
             {key: walk.reachable_via[key] for key in reparented} if walk else {}
         ),

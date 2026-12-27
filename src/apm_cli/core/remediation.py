@@ -1209,6 +1209,11 @@ PRUNE_REPLACED_PARENT = _entry(
     "package that declares it",
     then="run 'apm prune'",
 )
+PRUNE_PROMOTION_BLOCKED = _entry(
+    "prune-promotion-blocked",
+    "apm install --no-frozen",
+    "record it as a direct dependency",
+)
 PRUNE_NATIVE_GATE_UNCHECKED = _entry(
     "prune-native-gate-unchecked",
     "apm prune",

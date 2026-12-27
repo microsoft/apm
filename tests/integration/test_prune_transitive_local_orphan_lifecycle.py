@@ -1182,6 +1182,8 @@ def test_prune_keeps_the_chain_when_install_would_record_the_survivor_differentl
 
     rows = _rows(world)
     assert "Retained _local/e:" in pruned, pruned
+    assert pruned.count("Left ./vendor/f recorded under its parent") == 1, pruned
+    assert pruned.count("Run 'apm install --no-frozen'") == 1, pruned
     assert {"_local/e", f_key} <= set(rows), sorted(rows)
     assert rows[f_key] == before[f_key], rows[f_key]
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
