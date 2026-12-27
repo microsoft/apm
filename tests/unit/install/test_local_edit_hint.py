@@ -17,12 +17,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+from apm_cli.core.receipt_root import RecreatedRootError
 from apm_cli.core.scope import InstallScope
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install.drift import DriftFinding, render_drift_text
 from apm_cli.install.local_edits import (
     count_exportable_findings,
     count_local_edits,
+    explain_restored_edit,
     is_upstream_package,
     local_edit_hint,
     rendering_change_hint,
@@ -46,6 +49,33 @@ def _deploy(project: Path, rel: str, recorded: bytes, on_disk: bytes | None) -> 
     else:
         path.write_bytes(on_disk)
     return content_hash
+
+
+@pytest.mark.parametrize("owner", ["root", "bundle"])
+@pytest.mark.parametrize("conflict", [True, False])
+def test_restored_edit_checks_local_hash(tmp_path: Path, owner: str, conflict: bool) -> None:
+    """Only offer backup recovery when the lock agrees with the receipt (#7698)."""
+    rel = ".claude/skills/demo/SKILL.md"
+    recorded = _deploy(tmp_path, rel, _ORIGINAL, _EDITED)
+    lock = LockFile()
+    if owner == "bundle":
+        DeploymentLedgerCodec.record_local_bundle_files(
+            lock, [rel], {rel: recorded}, scope=InstallScope.PROJECT
+        )
+    else:
+        lock.local_deployed_files = [rel]
+        lock.local_deployed_file_hashes = {rel: recorded}
+
+    reason = RecreatedRootError("root changed", "check receipt")
+    reason.file_mismatch = (tmp_path / rel, "sha256:" + "0" * 64 if conflict else recorded)
+    refusal = ValueError("invalid receipt")
+    with pytest.raises(ValueError) as caught, explain_restored_edit(tmp_path, lock):
+        raise refusal from reason
+
+    if conflict:
+        assert caught.value is refusal
+    else:
+        assert "restore the original" in str(caught.value)
 
 
 def _lockfile(project: Path, **files: tuple[bytes, bytes | None]) -> LockFile:

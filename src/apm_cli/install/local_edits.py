@@ -272,6 +272,9 @@ def explain_restored_edit(root: Path, lockfile: LockFile | None) -> Iterator[Non
         # Personal targets may have no team lock row. A conflicting row, on
         # the other hand, could indicate an altered receipt rather than an edit.
         recorded = snapshot.hashes.get(relative)
+        if recorded is None:
+            # Root-local and bundle writes have no dependency cleanup row.
+            recorded = DeploymentLedgerCodec.deployed_file_hashes(lockfile).get(relative)
         if recorded is not None and recorded != expected:
             raise
         raise ValueError(
