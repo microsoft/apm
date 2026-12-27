@@ -18,9 +18,10 @@ import pytest
 
 from apm_cli.install.phases.cleanup import _held_scripts, unclaimed_orphan_files
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
+from apm_cli.integration.hook_command_paths import posix_shell_word
 from apm_cli.integration.hook_integrator import HookIntegrator
 from apm_cli.integration.hook_merge_keeps import kept_script_claims, name_former_twins
-from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_word, posix_shell_words
+from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_words
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
 from tests.spec_conformance._helpers import assert_spec_contains

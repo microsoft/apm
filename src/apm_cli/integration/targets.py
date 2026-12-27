@@ -39,12 +39,6 @@ from apm_cli.core.target_catalog import (
     normalize_target_name,
 )
 from apm_cli.integration import write_seam
-from apm_cli.integration.hook_command_paths import (
-    GIT_BASH_ESCAPE,
-    GIT_BASH_UNSAFE,
-    needs_posix_escape,
-    posix_shell_word,
-)
 from apm_cli.integration.target_locators import (
     _decode_cowork_locator,
     _encode_copilot_app_locator,
@@ -190,6 +184,8 @@ class UserHookHomeReference:
         the shell would split or expand are escaped, and :attr:`reference` is quoted only
         when the current home needs it, so a plain path stays byte-identical.
         """
+        from apm_cli.integration.hook_command_paths import GIT_BASH_UNSAFE, posix_shell_word  # lazy
+
         field = selector or "command"
         posix_host = _posix_host(posix_host)
         if self.git_bash_on_windows and field in self.shell_selectors and not posix_host:
@@ -207,9 +203,10 @@ class UserHookHomeReference:
 
 
 def posix_shell_words(command: str, *, posix_host: bool | None = None) -> str:
-    """*command* as a POSIX shell reads it, the inverse of :func:`posix_shell_word` (#7711):
+    """*command* as a POSIX shell reads it, the inverse of ``posix_shell_word`` (#7711):
     ``"$HOME"/a`` reads ``$HOME/a``. ValueError when no reading parses. On Windows a
     backslash is a separator too, so only the escapes that function writes are undone (#7689)."""
+    from apm_cli.integration.hook_command_paths import GIT_BASH_ESCAPE  # lazy
     from apm_cli.integration.hook_script_operands import shell_words, strip_comments  # lazy
 
     if not _posix_host(posix_host):
@@ -222,6 +219,8 @@ def posix_shell_words(command: str, *, posix_host: bool | None = None) -> str:
 
 def _home_word(reference: str) -> str:
     """*reference* as one shell word: quoted only when the current home needs it."""
+    from apm_cli.integration.hook_command_paths import needs_posix_escape  # lazy
+
     return f'"{reference}"' if needs_posix_escape(str(Path.home())) else reference
 
 

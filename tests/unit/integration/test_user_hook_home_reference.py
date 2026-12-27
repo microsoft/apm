@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration import targets as targets_mod
+from apm_cli.integration.hook_command_paths import posix_shell_word
 from apm_cli.integration.hook_integrator import HookIntegrator
 from apm_cli.integration.targets import KNOWN_TARGETS, UserHookHomeReference
 from apm_cli.models.apm_package import APMPackage, PackageInfo
@@ -151,7 +152,7 @@ class TestRewrite:
         monkeypatch.setattr(targets_mod, "_posix_shell_host", lambda: False)
         absolute = (home / ".claude/hooks/my-pkg/hooks/run.sh").resolve()
         command = "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"
-        assert _rewrite(home, command) == targets_mod.posix_shell_word(absolute.as_posix())
+        assert _rewrite(home, command) == posix_shell_word(absolute.as_posix())
         gemini = KNOWN_TARGETS["gemini"].user_hook_home_reference
         assert _rewrite(home, command, reference=gemini) == str(absolute)
 

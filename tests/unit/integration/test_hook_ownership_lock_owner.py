@@ -503,8 +503,8 @@ def test_a_script_name_only_the_new_spelling_escapes_is_proven_under_a_plain_hom
 ) -> None:
     """Under a plain home and root only the script name differs between the two spellings,
     so the earlier entry is still APM's: an install replaces it instead of adding a second."""
+    from apm_cli.integration.hook_command_paths import posix_shell_word
     from apm_cli.integration.hook_ownership import Leaf
-    from apm_cli.integration.targets import posix_shell_word
 
     _home, verdict = _leaf_verdict(tmp_path, monkeypatch, script, home_name="jdoe")
     command = written.format(script=script, escaped=posix_shell_word(script))
