@@ -10759,6 +10759,13 @@ def test_every_stale_deleter_consumes_the_skip_set(
             id="bundle-integrity-outcome-skips-verification",
         ),
         pytest.param(
+            "install-deployment-bundle-admission-owner",
+            "src/apm_cli/install/bundle_admission.py",
+            "            refusal, warning = bundle_integrity_outcome(info, require_hashes)\n",
+            "            refusal, warning = None, None\n",
+            id="locked-local-bundle-report-skips-integrity-outcome",
+        ),
+        pytest.param(
             "install-deployment-local-bundle-hook-trust",
             "src/apm_cli/install/local_bundle_hook_trust.py",
             "    retire_unadmitted_bundle_canvas(\n",
