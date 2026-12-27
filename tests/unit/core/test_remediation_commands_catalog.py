@@ -135,6 +135,11 @@ COMPONENT_ONLY: dict[str, str] = {
         "test_the_printed_remedy_for_an_unknown_profile_runs (#6666)"
     ),
     "profile-team-install": _PROFILE_PROOF,
+    "prune-promotion-blocked": (
+        "executed as printed by tests/lifecycle/journeys J30:8 (remedy inventory) and by "
+        "tests/integration/test_prune_generated_local_graphs.py::"
+        "test_prune_names_a_blocked_promotion_once_with_the_step_that_converges (#7809)"
+    ),
     "prune-replaced-parent": (
         "executed outside the command families here: "
         "tests/integration/test_prune_replaced_parent_lifecycle.py follows it to a clean prune"

@@ -57,6 +57,15 @@ recorded as a direct dependency even if its former parent stays, and the
 packages it is now the nearest parent of move under it, as `apm install`
 records them. A following `apm install` leaves `apm.lock.yaml` unchanged.
 
+Prune promotes such a package only when it can prove the row `apm install`
+would record. Otherwise the package stays recorded under its parent: for
+example when the declaration carries an alias or a selection the lock row
+lacks, when one of the package's own dependencies is reached through a
+symlinked name, or when a package prune keeps for it leaves nothing to remove.
+Prune names each package it left this way in one `[!]` line, also under
+`--dry-run`. Run `apm install --no-frozen` to record it as a direct
+dependency; until then `apm install --frozen` exits 1.
+
 Switching a whole-repository dependency such as `owner/repo` to `path:`
 dependencies on the same repository needs no prune: the next `apm install` or
 `apm update` trims the old checkout to the requested subdirectories.

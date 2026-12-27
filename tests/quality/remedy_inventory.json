@@ -1926,6 +1926,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/prune.py::_warn_retained_rows | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "prune-promotion-blocked"
+      ],
+      "step": "J30:8",
+      "outcome": "apm.lock.yaml records ./vendor/r as a direct dependency and s through ../s-link; apm install --frozen then exits 0"
+    },
+    {
       "id": "src/apm_cli/commands/prune.py::prune | apm init --yes",
       "command": "apm init --yes",
       "placeholders": [],

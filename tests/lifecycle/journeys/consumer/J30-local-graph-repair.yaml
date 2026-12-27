@@ -54,3 +54,46 @@ steps:
     files: [apm.lock.yaml, .gitattributes, .claude/skills/sa/SKILL.md]
     key_lines: ["[i] Cleaned 1 stale deployed path for ./a:"]
     forbidden_lines: ["[!] Lockfile entry"]
+  # Steps 5-6: ./vendor/p depends on q and r; both declare s, r through the symlink
+  # s-link, and the lock records s under q.
+  - n: 5
+    edit:
+      - {append: vendor/x/apm.yml, text: "name: x\nversion: 1.0.0\n"}
+      - {append: vendor/p/apm.yml, text: "name: p\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../q\n    - ../r\n"}
+      - {append: vendor/q/apm.yml, text: "name: q\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../s\n"}
+      - {append: vendor/r/apm.yml, text: "name: r\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../s-link\n"}
+      - {append: vendor/s/apm.yml, text: "name: s\nversion: 1.0.0\n"}
+      - {append: vendor/s/.apm/skills/ss/SKILL.md, text: "---\nname: ss\ndescription: S.\n---\nS.\n"}
+    run: ["python -c \"import os; os.symlink('s', os.path.join('vendor', 's-link'), target_is_directory=True)\""]
+    exit: 0
+    files: [vendor/s-link]
+  - n: 6
+    edit:
+      - {replace: apm.yml, old: "    - ./a\n", new: "    - ./a\n    - ./vendor/x\n    - ./vendor/p\n"}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, .gitattributes, apm_modules/, .claude/skills/ss/SKILL.md]
+    forbidden_lines: ["[x]"]
+  # Step 7: apm.yml drops ./vendor/x and now declares ./vendor/r itself. Prune removes
+  # x, cannot prove where install records s once r is direct, and names the install.
+  - n: 7
+    edit:
+      - {replace: apm.yml, old: "    - ./vendor/x\n", new: "    - ./vendor/r\n"}
+    run: [apm prune]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/]
+    key_lines:
+      - "[!] Left ./vendor/r recorded under its parent in apm.lock.yaml: apm.yml now declares it, but prune did not promote it. Run 'apm install --no-frozen' to record it as a direct dependency."
+  # Step 8 runs step 7's install as printed: r is direct, s follows it through the
+  # alias, and the frozen install passes.
+  - n: 8
+    hint:
+      from: 7
+      advice: apm install --no-frozen
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: ["  local_path: ./vendor/r", "  local_path: ../s-link"]}
+    run: [apm install --no-frozen, apm install --frozen]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/]
+    forbidden_lines: ["[!] Left ./vendor/r"]

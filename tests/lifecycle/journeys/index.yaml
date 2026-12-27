@@ -5347,6 +5347,61 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 5
+    cmd: add ./vendor/x and ./vendor/p (its q and r both declare s, r through the symlink s-link)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O9
+  - n: 6
+    cmd: 'declare ./vendor/x and ./vendor/p; apm install'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 7
+    cmd: 'apm.yml drops ./vendor/x and declares ./vendor/r; apm prune'
+    argv:
+    - - apm
+      - prune
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 8
+    cmd: 'apm install --no-frozen (step 7''s printed step); apm install --frozen'
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J31
   persona: consumer
   title: MCP argument variable at user scope

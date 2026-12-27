@@ -14,6 +14,7 @@ from apm_cli.core.remediation import (
     PRUNE_INCOMPLETE,
     PRUNE_NATIVE_GATE_UNCHECKED,
     PRUNE_PARTIAL,
+    PRUNE_PROMOTION_BLOCKED,
     PRUNE_REPLACED_PARENT,
 )
 
@@ -1224,6 +1225,11 @@ def _warn_retained_rows(decision, lockfile, logger) -> None:
             f"Retained {name(dep_key)}: the dependency graph could not be read completely, "
             f"so prune cannot prove no package still needs it ({reason}). Restore the "
             "unreadable package, then prune again."
+        )
+    for declared in decision.blocked_promotions:
+        logger.warning(
+            f"Left {declared} recorded under its parent in apm.lock.yaml: apm.yml now "
+            f"declares it, but prune did not promote it. {PRUNE_PROMOTION_BLOCKED.sentence()}"
         )
 
 

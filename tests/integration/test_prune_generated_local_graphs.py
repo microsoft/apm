@@ -1459,3 +1459,78 @@ def test_prune_fails_closed_where_a_promotion_draws_a_child_through_an_alias(
     p3 = _graph_rows_of(tally["lock_after"])["p3"]
     assert p3["resolved_by"] is None, p3
     assert p3["local_path"] == "./vendor/p3", p3
+
+
+_BLOCKED_PROMOTION_LINE = re.compile(
+    r"\[!\] Left (\S+) recorded under its parent in apm\.lock\.yaml: [^\[]* Run '(apm [^']+)'"
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    ("seed", "blocked"),
+    [
+        pytest.param(651496803, "p3", id="651496803-alias-drawn-child"),
+        pytest.param(1124, "p2", id="1124-alias-drawn-child"),
+        # Prune keeps p2's dropped parent p0 as well, named in its own Retained line.
+        pytest.param(1228, "p2", id="1228-recorded-parent-kept-too"),
+        # p4's child p5 has tied parents install would rank by p4's new key.
+        pytest.param(1279, "p4", id="1279-child-cannot-follow"),
+        pytest.param(654, None, id="control-654-promotion-stands"),
+        pytest.param(93, None, id="control-93-promotion-stands"),
+        # A blocked alias re-key: apm.yml does not declare p2, so its Retained line is all.
+        pytest.param(13, None, id="control-13-blocked-alias-rekey"),
+    ],
+)
+def test_prune_names_a_blocked_promotion_once_with_the_step_that_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int, blocked: str | None
+) -> None:
+    """A promotion prune blocks is named at prune time, with the step that records it (#7809).
+
+    ``apm prune`` and ``apm prune --dry-run`` both exit 0 and print exactly one
+    line naming the package apm.yml now declares and ``apm install --no-frozen``;
+    the dry run leaves the lock byte-same. ``install --frozen`` refuses the
+    pruned project until that step is run as printed, then passes. A prune that
+    blocks no promotion prints no such line.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    module = sys.modules[__name__]
+    real_run = module._run
+    runs: list[tuple[int, str]] = []
+
+    def run(project: Path, *args: str):
+        if args == ("prune",):
+            lock = (project / "apm.lock.yaml").read_bytes()
+            preview = real_run(project, "prune", "--dry-run")
+            runs.append((preview.exit_code, " ".join(preview.output.split())))
+            assert (project / "apm.lock.yaml").read_bytes() == lock, preview.output
+            clear_apm_yml_cache()
+        return real_run(project, *args)
+
+    monkeypatch.setattr(module, "_run", run)
+    tally: dict = {}
+
+    _check_seed(seed, tmp_path, tally=tally, until_prune=True)
+
+    project = tmp_path / "proj"
+    runs.append((tally["prune_exit"], tally["prune_output"]))
+    expected = [(f"./vendor/{blocked}", "apm install --no-frozen")] if blocked else []
+    assert len(runs) == 2, runs
+    for exit_code, output in runs:
+        assert exit_code == 0, output
+        assert _BLOCKED_PROMOTION_LINE.findall(output) == expected, output
+        assert output.count("--no-frozen") == len(expected), output
+        assert output.isascii(), output
+    if blocked:
+        clear_apm_yml_cache()
+        refused = real_run(project, "install", "--frozen")
+        assert refused.exit_code == 1, refused.output
+        assert f"./vendor/{blocked} is declared in apm.yml" in refused.output, refused.output
+        clear_apm_yml_cache()
+        step = real_run(project, *shlex.split(expected[0][1])[1:])
+        assert step.exit_code == 0, step.output
+        clear_apm_yml_cache()
+        frozen = real_run(project, "install", "--frozen")
+        assert frozen.exit_code == 0, frozen.output
+    monkeypatch.chdir(tmp_path)
