@@ -1,0 +1,24 @@
+{
+  "issue": 7689,
+  "pr": 8097,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, apm install -g wrote the script path of a user-scope Claude Code hook with backslashes (targets.UserHookHomeReference.anchor). Claude Code runs the command in Git Bash, which reads an unquoted backslash as an escape, so a hook whose author did not quote the path exited 127 and never ran. The same owner now writes that path with forward slashes, as one shell word (C:/Users/John\\ Doe/...); exec-form args, shell: powershell and the other targets keep their bytes. An install over the spelling earlier releases wrote replaces each entry. Uninstall reads the escapes too (hook_merge_keeps._runs_any), so a user's copy of an entry keeps a script named 'a b.sh' (req-lk-024). On POSIX hosts main deleted that script.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_hook_git_bash_lifecycle.py::test_a_user_hook_runs_its_script_in_git_bash[plain]",
+    "tests/integration/test_user_hook_git_bash_lifecycle.py::test_a_user_hook_runs_its_script_in_git_bash[space]",
+    "tests/integration/test_user_hook_git_bash_lifecycle.py::test_a_users_copy_of_a_hook_still_runs_after_uninstall",
+    "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape",
+    "tests/unit/integration/test_user_hook_home_reference_logic.py::test_a_claude_script_on_windows_is_one_git_bash_word",
+    "tests/unit/integration/test_user_hook_home_reference.py::TestUserScopeInstall::test_reinstall_on_windows_replaces_the_earlier_spelling",
+    "tests/unit/integration/test_hook_merge_keeps.py::test_an_edited_git_bash_entry_on_windows_keeps_the_script_it_runs",
+    "tests/unit/integration/test_hook_merge_keeps.py::test_a_users_copy_holds_a_script_whose_name_the_shell_escapes"
+  ],
+  "why_missed": "The cells that run a deployed user-scope hook in a shell (#7711) skip on Windows, and the Windows unit case pinned the backslash path byte for byte; no test ran it in Git Bash.",
+  "negative_control": "On Windows with main's targets.py and hook_merge_keeps.py (c4c9fcdd19), all three installed-CLI cells fail: the unquoted commands and the user's copy after uninstall exit 127 in Git Bash, while the quoted command runs. The three req-lk-024 cases fail as well: uninstall deletes the script. On Linux with main's source eight cases fail: the user's copy after uninstall, the three req-lk-024 cases and the four of test_a_users_copy_holds_a_script_whose_name_the_shell_escapes, which passes on Windows. All pass at the head."
+}
