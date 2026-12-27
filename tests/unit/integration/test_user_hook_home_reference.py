@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from apm_cli.integration import targets as targets_mod
+from apm_cli.integration.hook_command_paths import posix_shell_word
 from apm_cli.integration.hook_integrator import HookIntegrator
 from apm_cli.integration.targets import KNOWN_TARGETS, UserHookHomeReference
 from apm_cli.models.apm_package import APMPackage, PackageInfo
@@ -146,9 +148,13 @@ class TestRewrite:
         assert _rewrite(home, "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh", **kwargs) == str(absolute)
 
     def test_windows_host_stays_absolute(self, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Spelled for Git Bash where Claude Code runs it (#7689), as is for other targets."""
         monkeypatch.setattr(targets_mod, "_posix_shell_host", lambda: False)
         absolute = (home / ".claude/hooks/my-pkg/hooks/run.sh").resolve()
-        assert _rewrite(home, "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh") == str(absolute)
+        command = "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"
+        assert _rewrite(home, command) == posix_shell_word(absolute.as_posix())
+        gemini = KNOWN_TARGETS["gemini"].user_hook_home_reference
+        assert _rewrite(home, command, reference=gemini) == str(absolute)
 
     @_POSIX_HOME
     def test_custom_root_outside_home_stays_absolute(self, home: Path) -> None:
@@ -247,6 +253,51 @@ class TestUserScopeInstall:
         sidecar = json.loads((home / ".claude" / "apm-hooks.json").read_text(encoding="utf-8"))
         assert "portable-pkg" in json.dumps(sidecar)
         assert "$HOME/.claude/hooks/portable-pkg" in json.dumps(sidecar)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Git Bash runs the hook (#7689)")
+    def test_reinstall_on_windows_replaces_the_earlier_spelling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#7689: an entry an earlier release wrote gives way to the Git Bash one; one stays."""
+        home = tmp_path / "R&D"
+        home.mkdir()
+        _use_home(monkeypatch, home)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        package = _package(tmp_path, _nested({"command": "sh ./run.sh"}))
+        script = (home / ".claude/hooks/portable-pkg" / _SCRIPT).resolve()
+        profile = KNOWN_TARGETS["claude"].for_scope(user_scope=True)
+        _install("claude", package, home, profile=replace(profile, user_hook_home_reference=None))
+        assert _commands(home, "claude") == [f"sh {script}"]
+
+        _install("claude", package, home)
+
+        written = script.as_posix().replace("R&D", "R\\&D")
+        assert _commands(home, "claude") == [f"sh {written}"]
+        assert script.is_file()
+
+    @pytest.mark.skipif(os.name != "nt", reason="Git Bash runs the hook (#7689)")
+    @pytest.mark.parametrize("shell", ["powershell", "bash"])
+    @pytest.mark.parametrize("shape", [_nested, _flat], ids=["nested", "flat"])
+    def test_a_windows_path_is_spelled_for_the_shell_the_hook_names(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        shape: Callable[..., dict],
+        shell: str,
+    ) -> None:
+        """#7689: Git Bash takes forward slashes and escapes; a PowerShell hook keeps its path."""
+        home = tmp_path / "O'Brien"
+        home.mkdir()
+        _use_home(monkeypatch, home)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        document = shape({"command": "./run.sh", "shell": shell}, event="PreToolUse")
+
+        _install("claude", _package(tmp_path, document), home)
+
+        script = (home / ".claude/hooks/portable-pkg" / _SCRIPT).resolve()
+        written = script.as_posix().replace("'", "\\'")
+        assert _commands(home, "claude") == [str(script) if shell == "powershell" else written]
+        assert script.is_file()
 
     def test_two_home_round_trip_produces_no_diff(
         self, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

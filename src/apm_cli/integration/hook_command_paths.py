@@ -1,4 +1,5 @@
-"""Canonical parsing for plugin-root paths in hook commands, and the copied script layout."""
+"""Canonical parsing for plugin-root paths in hook commands, how one path is spelled as a
+shell word, and the copied script layout."""
 
 from __future__ import annotations
 
@@ -115,6 +116,47 @@ def shell_literal_path(path: str) -> str:
     if any(char in path for char in "$`") and "'" not in path:
         return f"'{path}'"
     return path
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_POSIX_UNSAFE = re.compile(r"[^A-Za-z0-9_@%+=:,./-]")
+_POSIX_IN_DOUBLE_QUOTES = re.compile(r'[$`"]|\\(?=[$`"\\]|$)')
+# Git Bash on Windows (#7689). Without it PowerShell runs the hook and reads an escape as
+# part of the path, so a character neither shell acts on inside a word takes none: one
+# outside ASCII, or one of ``]#~!^``, which a user's copy may still escape.
+_GIT_BASH_PLAIN = r"A-Za-z0-9_@%+=:,./\x80-\U0010ffff-"
+GIT_BASH_UNSAFE = re.compile(rf"[^\]#~!^{_GIT_BASH_PLAIN}]")
+GIT_BASH_ESCAPE = re.compile(rf"\\([^{_GIT_BASH_PLAIN}])")
+
+
+def spellable_path(path: str) -> str:
+    """Return *path*, refusing one no shell spelling keeps intact (a line break or control)."""
+    if _CONTROL.search(path):
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        raise ValueError(
+            f"Hook script path cannot be written as one shell word: {printable_ascii_text(path)}. "
+            "Rename it without line breaks or control characters and install again."
+        )
+    return path
+
+
+def posix_shell_word(path: str, *, quote: str = "", unsafe: re.Pattern[str] = _POSIX_UNSAFE) -> str:
+    """Spell *path* as one POSIX shell word, inside an authored *quote* if any.
+
+    Unquoted, each *unsafe* character gets a backslash, so a plain path stays
+    byte-identical and, unlike quoting, is never a literal PowerShell prints.
+    """
+    path = spellable_path(path)
+    if quote == "'":
+        return path.replace("'", "'\\''")
+    pattern = _POSIX_IN_DOUBLE_QUOTES if quote == '"' else unsafe
+    return pattern.sub(lambda match: "\\" + match.group(0), path)
+
+
+def needs_posix_escape(path: str, *, quote: str = "") -> bool:
+    """Return whether a POSIX shell would not read *path*, as written, as itself (#7711)."""
+    return bool(_CONTROL.search(path)) or posix_shell_word(path, quote=quote) != path
 
 
 def plugin_root_script_reference(relative_path: str, quote: str) -> str:

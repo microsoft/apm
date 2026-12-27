@@ -425,7 +425,10 @@ identical across machines: Claude Code shell-form `command` (not `args` exec
 form or `shell: "powershell"`), Copilot CLI `bash`, `command` and `powershell`, Gemini CLI `command`, and
 Kiro command actions. Cursor, Codex, and Windsurf keep absolute paths, as do
 Windows hosts, single-quoted references, and config roots outside the home
-directory such as `CLAUDE_CONFIG_DIR`. If a manifest in `hooks/` or `.apm/hooks/` uses
+directory such as `CLAUDE_CONFIG_DIR`. On Windows, Claude Code runs a shell-form
+`command` in Git Bash when it is installed, so its absolute path takes forward
+slashes and the escapes Git Bash needs (for example
+`C:/Users/John\ Doe/.claude/hooks/<pkg>/run.sh`). If a manifest in `hooks/` or `.apm/hooks/` uses
 `./hooks/<script>`, APM first resolves it from the hook file directory,
 then falls back to the package root to avoid deploying a doubled
 `hooks/hooks/` path. If a referenced hook script is missing at install
