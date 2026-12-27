@@ -1231,3 +1231,58 @@ def test_a_frozen_install_counts_the_server_a_legacy_lock_adopts(
     assert frozen.returncode == 0, _evidence(frozen)
     changed = before.diff(ArtifactSnapshot.capture(project))
     assert "apm.lock.yaml" not in changed.changed, (changed, _evidence(frozen))
+
+
+def test_fetching_a_target_skipped_sibling_is_not_a_deployment(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7677: fetching the Codex-only sibling must not rescue a Claude install."""
+    from tests.utils.local_git_repository import LocalGitRepositoryFactory
+    from tests.utils.local_package import LocalPackageFactory
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    packages = LocalPackageFactory(isolated.package_root)
+    sibling = packages.create("sib", targets=("codex",))
+    packages.add_skill(sibling, "sib", _skill("sib"))
+    repository = repositories.create("sib", source_tree=sibling.root)
+    repositories.commit(repository, message="Publish sib")
+    url = "https://github.com/apm-fixture-org/sib"
+    env = repositories.url_rewrite_subprocess_env_many(((repository, url),))
+    project = isolated.work_root / "consumer"
+    _world(project, "claude", selected=True, deps=("kit",))
+    manifest = project / "apm.yml"
+    text = (
+        manifest.read_text(encoding="ascii")
+        + f"    - git: {url}\n      ref: main\n      targets: [codex]\n"
+    )
+    _write(manifest, text)
+    policy = _policy_file(isolated.work_root)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def install(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(("install", *args), policy), cwd=project, env=env)
+        assert (result.stdout + result.stderr).isascii(), _evidence(result)
+        assert "enforcement=block" in result.stdout + result.stderr, _evidence(result)
+        return result
+
+    def assert_refused(*args: str) -> None:
+        before = ArtifactSnapshot.capture(project)
+        result = install(*args)
+        assert result.returncode == 1, _evidence(result)
+        assert len(_lines(result, _REFUSAL)) == 1, _evidence(result)
+        assert ArtifactSnapshot.capture(project) == before, _evidence(result)
+
+    assert_refused()
+    assert_refused()
+
+    # Seed a matching lock with a real deployment, then narrow the frozen run.
+    _write(manifest, text.replace("  - claude\n", "  - claude\n  - codex\n"))
+    codex = project / KNOWN_TARGETS["codex"].root_dir
+    codex.mkdir()
+    seeded = install()
+    assert seeded.returncode == 0, _evidence(seeded)
+    assert (project / ".agents/skills/sib/SKILL.md").is_file(), _evidence(seeded)
+    assert_refused("--frozen", "--target", "claude")

@@ -357,7 +357,7 @@ def _only_target_excluded_plugins(result: InstallResult) -> bool:
     if not agent_plugin_target_excluded_count(result.diagnostics):
         return False
     pending = result.service_pending_count
-    return not (result.installed_count or result.deploy_eligible_count or pending)
+    return not (result.deploy_eligible_count or pending)
 
 
 TARGET_EXCLUDED_REFUSAL = (
