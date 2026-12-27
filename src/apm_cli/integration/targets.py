@@ -19,7 +19,6 @@ the result is an empty list (no silent ``[copilot]`` fallback).
 from __future__ import annotations
 
 import posixpath
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath
@@ -40,6 +39,12 @@ from apm_cli.core.target_catalog import (
     normalize_target_name,
 )
 from apm_cli.integration import write_seam
+from apm_cli.integration.hook_command_paths import (
+    GIT_BASH_ESCAPE,
+    GIT_BASH_UNSAFE,
+    needs_posix_escape,
+    posix_shell_word,
+)
 from apm_cli.integration.target_locators import (
     _decode_cowork_locator,
     _encode_copilot_app_locator,
@@ -128,47 +133,6 @@ def _posix_host(named: bool | None) -> bool:
     return _posix_shell_host() if named is None else named
 
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_POSIX_UNSAFE = re.compile(r"[^A-Za-z0-9_@%+=:,./-]")
-_POSIX_IN_DOUBLE_QUOTES = re.compile(r'[$`"]|\\(?=[$`"\\]|$)')
-# Git Bash on Windows (#7689). Without it PowerShell runs the hook and reads an escape as
-# part of the path, so a character neither shell acts on inside a word takes none: one
-# outside ASCII, or one of ``]#~!^``, which a user's copy may still escape.
-_GIT_BASH_PLAIN = r"A-Za-z0-9_@%+=:,./\x80-\U0010ffff-"
-_GIT_BASH_UNSAFE = re.compile(rf"[^\]#~!^{_GIT_BASH_PLAIN}]")
-_GIT_BASH_ESCAPE = re.compile(rf"\\([^{_GIT_BASH_PLAIN}])")
-
-
-def spellable_path(path: str) -> str:
-    """Return *path*, refusing one no shell spelling keeps intact (a line break or control)."""
-    if _CONTROL.search(path):
-        from apm_cli.utils.diagnostics import printable_ascii_text
-
-        raise ValueError(
-            f"Hook script path cannot be written as one shell word: {printable_ascii_text(path)}. "
-            "Rename it without line breaks or control characters and install again."
-        )
-    return path
-
-
-def posix_shell_word(path: str, *, quote: str = "", unsafe: re.Pattern[str] = _POSIX_UNSAFE) -> str:
-    """Spell *path* as one POSIX shell word, inside an authored *quote* if any.
-
-    Unquoted, each *unsafe* character gets a backslash, so a plain path stays
-    byte-identical and, unlike quoting, is never a literal PowerShell prints.
-    """
-    path = spellable_path(path)
-    if quote == "'":
-        return path.replace("'", "'\\''")
-    pattern = _POSIX_IN_DOUBLE_QUOTES if quote == '"' else unsafe
-    return pattern.sub(lambda match: "\\" + match.group(0), path)
-
-
-def needs_posix_escape(path: str, *, quote: str = "") -> bool:
-    """Return whether a POSIX shell would not read *path*, as written, as itself (#7711)."""
-    return bool(_CONTROL.search(path)) or posix_shell_word(path, quote=quote) != path
-
-
 @dataclass(frozen=True)
 class UserHookHomeReference:
     """The per-target hook-path spelling capability for user-scope hook commands.
@@ -229,7 +193,7 @@ class UserHookHomeReference:
         field = selector or "command"
         posix_host = _posix_host(posix_host)
         if self.git_bash_on_windows and field in self.shell_selectors and not posix_host:
-            return posix_shell_word(path.as_posix(), quote=quote, unsafe=_GIT_BASH_UNSAFE)
+            return posix_shell_word(path.as_posix(), quote=quote, unsafe=GIT_BASH_UNSAFE)
         reference = self.reference_for(field, quote=quote, posix_host=posix_host)
         relative = _home_relative(path) if reference is not None else None
         if field == "powershell" or not (posix_host and field in self.shell_selectors):
@@ -249,7 +213,7 @@ def posix_shell_words(command: str, *, posix_host: bool | None = None) -> str:
     from apm_cli.integration.hook_script_operands import shell_words, strip_comments  # lazy
 
     if not _posix_host(posix_host):
-        return _GIT_BASH_ESCAPE.sub(r"\1", command.replace("'\\''", "'"))
+        return GIT_BASH_ESCAPE.sub(r"\1", command.replace("'\\''", "'"))
     try:
         return " ".join(shell_words(command))
     except ValueError:  # a shell comment may hold a lone quote: read the words before it
