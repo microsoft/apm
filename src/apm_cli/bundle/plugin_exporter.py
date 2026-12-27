@@ -1194,6 +1194,7 @@ def export_plugin_bundle(
     dry_run: bool = False,
     force: bool = False,
     logger=None,
+    read_only_lockfile: bool = False,
 ) -> PackResult:
     """Export the project as a plugin-native directory.
 
@@ -1208,6 +1209,8 @@ def export_plugin_bundle(
         archive_format: Archive format when *archive* is True -- ``"zip"`` (default) or ``"tar.gz"``.
         dry_run: If True, resolve the file list without writing to disk.
         force: On collision, last writer wins instead of first.
+        read_only_lockfile: Read the lockfile without renaming a legacy ``apm.lock``,
+            as a dry run does, while still writing the bundle.
 
     Returns:
         :class:`PackResult` describing what was produced.
@@ -1230,7 +1233,10 @@ def export_plugin_bundle(
             )
 
     lockfile = read_pack_lockfile(
-        project_root, package, dry_run=dry_run, servers_from_manifest=True
+        project_root,
+        package,
+        dry_run=dry_run or read_only_lockfile,
+        servers_from_manifest=True,
     )
     lock_warnings = unlocked_dependency_warnings(package, lockfile)
 

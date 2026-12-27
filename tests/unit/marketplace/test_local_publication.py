@@ -1,0 +1,198 @@
+"""Local plugin publication: which entry folders pack writes into and how it compares them (#2432)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.marketplace.local_publication import (
+    CHECK,
+    DRY_RUN,
+    PUBLISH,
+    LocalPublicationError,
+    plan_local_publication,
+    publish,
+)
+
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-pack-plugin-manifests")]
+
+GENERATED = b'{\n  "name": "a"\n}\n'
+
+
+def _entry(source: str, *, local: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(name=Path(source).name, source=source, is_local=local)
+
+
+def _plugin(root: Path, name: str = "a") -> Path:
+    folder = root / "plugins" / name
+    folder.mkdir(parents=True)
+    (folder / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="utf-8")
+    return folder
+
+
+def _plan(root: Path, packages, mode: str = PUBLISH, generated=None, staged=None):
+    def stage(folder: Path) -> dict[str, bytes]:
+        if staged is not None:
+            staged.append(folder.name)
+        return {"plugin.json": GENERATED} if generated is None else dict(generated)
+
+    return plan_local_publication(root, packages, mode, stage=stage)
+
+
+def _symlink(link: Path, target: Path) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available")
+
+
+def test_only_a_local_entry_folder_with_an_apm_yml_is_staged(tmp_path: Path) -> None:
+    _plugin(tmp_path)
+    (tmp_path / "plugins" / "bare").mkdir()
+    remote = tmp_path / "acme" / "remote" / "plugins" / "b"
+    remote.mkdir(parents=True)
+    (remote / "apm.yml").write_text("name: b\nversion: 1.0.0\n", encoding="utf-8")
+    staged: list[str] = []
+    packages = [
+        _entry("./plugins/a"),
+        _entry("./plugins/a/"),
+        _entry("./plugins/bare"),
+        _entry("./plugins/ghost"),
+        _entry("acme/remote/plugins/b", local=False),
+    ]
+
+    plan = _plan(tmp_path, packages, staged=staged)
+    created = publish(tmp_path, plan)
+
+    assert staged == ["a"]
+    assert plan.rows() == [{"path": "plugins/a/plugin.json", "status": "created"}]
+    assert created == ["plugins/a/plugin.json"]
+    assert (tmp_path / "plugins" / "a" / "plugin.json").read_bytes() == GENERATED
+    assert not (tmp_path / "plugins" / "bare" / "plugin.json").exists()
+    assert not (remote / "plugin.json").exists()
+
+
+def test_each_destination_reads_as_created_unchanged_or_drift_by_mode(tmp_path: Path) -> None:
+    folder = _plugin(tmp_path)
+    packages = [_entry("./plugins/a")]
+    generated = {"plugin.json": GENERATED, ".mcp.json": b"{}\n", "hooks.json": b'{"h": 1}\n'}
+    (folder / "plugin.json").write_bytes(GENERATED)
+    (folder / ".mcp.json").write_bytes(b'{"authored": true}\n')
+
+    check = _plan(tmp_path, packages, CHECK, generated)
+    dry_run = _plan(tmp_path, [packages[0]], DRY_RUN, {"hooks.json": b"{}\n"})
+
+    assert check.rows() == [
+        {"path": "plugins/a/plugin.json", "status": "unchanged"},
+        {"path": "plugins/a/.mcp.json", "status": "drift"},
+        {"path": "plugins/a/hooks.json", "status": "missing"},
+    ]
+    assert check.drifted() == ["plugins/a/.mcp.json"]
+    assert dry_run.rows() == [{"path": "plugins/a/hooks.json", "status": "would_create"}]
+    assert (folder / ".mcp.json").read_bytes() == b'{"authored": true}\n'
+    assert not (folder / "hooks.json").exists()
+
+
+@pytest.mark.windows_compat
+def test_a_crlf_copy_of_the_generated_bytes_is_unchanged(tmp_path: Path) -> None:
+    folder = _plugin(tmp_path)
+    crlf = GENERATED.replace(b"\n", b"\r\n")
+    (folder / "plugin.json").write_bytes(crlf)
+
+    plan = _plan(tmp_path, [_entry("./plugins/a")], PUBLISH)
+
+    assert plan.rows() == [{"path": "plugins/a/plugin.json", "status": "unchanged"}]
+    assert publish(tmp_path, plan) == []
+    assert (folder / "plugin.json").read_bytes() == crlf
+
+
+def test_a_differing_file_is_refused_with_every_refused_path_named(tmp_path: Path) -> None:
+    folder = _plugin(tmp_path)
+    (folder / "plugin.json").write_text("authored\n", encoding="utf-8")
+    (folder / "hooks.json").write_text("authored\n", encoding="utf-8")
+    generated = {"plugin.json": GENERATED, "hooks.json": b"{}\n", ".mcp.json": b"{}\n"}
+
+    with pytest.raises(LocalPublicationError) as refused:
+        _plan(tmp_path, [_entry("./plugins/a")], generated=generated)
+
+    message = str(refused.value)
+    assert "plugins/a/plugin.json [differs from what pack would generate]" in message
+    assert "plugins/a/hooks.json [differs from what pack would generate]" in message
+    assert "plugins/a/.mcp.json" not in message
+    assert (folder / "plugin.json").read_text(encoding="utf-8") == "authored\n"
+
+
+def test_a_destination_that_is_not_a_regular_file_is_refused(tmp_path: Path) -> None:
+    folder = _plugin(tmp_path)
+    (folder / "plugin.json").mkdir()
+
+    with pytest.raises(
+        LocalPublicationError, match=r"plugins/a/plugin\.json \[not a regular file\]"
+    ):
+        _plan(tmp_path, [_entry("./plugins/a")], CHECK)
+
+
+def test_a_linked_destination_or_entry_folder_is_refused_by_name(tmp_path: Path) -> None:
+    folder = _plugin(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_text("keep\n", encoding="utf-8")
+    _symlink(folder / "plugin.json", outside)
+    _symlink(tmp_path / "plugins" / "linked", folder)
+
+    with pytest.raises(LocalPublicationError) as refused:
+        _plan(tmp_path, [_entry("./plugins/a"), _entry("./plugins/linked")])
+
+    assert "plugins/a/plugin.json [path is a link or junction]" in str(refused.value)
+    assert "plugins/linked [path is a link or junction]" in str(refused.value)
+    assert outside.read_text(encoding="utf-8") == "keep\n"
+
+
+def test_an_exporter_failure_names_the_entry_folder(tmp_path: Path) -> None:
+    _plugin(tmp_path)
+
+    def stage(_folder: Path) -> dict[str, bytes]:
+        raise ValueError("apm.yml is not valid\nsecond line")
+
+    with pytest.raises(LocalPublicationError) as refused:
+        plan_local_publication(tmp_path, [_entry("./plugins/a")], PUBLISH, stage=stage)
+
+    assert "plugins/a [apm.yml is not valid]." in str(refused.value)
+    assert "hand-written" not in str(refused.value)
+
+
+@pytest.mark.windows_compat
+def test_publish_creates_missing_files_and_leaves_existing_ones(tmp_path: Path) -> None:
+    folder = _plugin(tmp_path)
+    (folder / "hooks.json").write_bytes(b"{}\n")
+    generated = {"plugin.json": GENERATED, "hooks.json": b"{}\n"}
+    plan = _plan(tmp_path, [_entry("./plugins/a")], generated=generated)
+
+    created = publish(tmp_path, plan)
+
+    assert created == ["plugins/a/plugin.json"]
+    assert (folder / "plugin.json").read_bytes() == GENERATED
+    assert (folder / "hooks.json").read_bytes() == b"{}\n"
+
+
+def test_publish_never_replaces_a_file_that_appeared_after_the_plan(tmp_path: Path) -> None:
+    folder = _plugin(tmp_path)
+    plan = _plan(tmp_path, [_entry("./plugins/a")])
+    (folder / "plugin.json").write_bytes(b"appeared\n")
+
+    with pytest.raises(LocalPublicationError, match=r"plugins/a/plugin\.json \[cannot be created"):
+        publish(tmp_path, plan)
+
+    assert (folder / "plugin.json").read_bytes() == b"appeared\n"
+
+
+@pytest.mark.parametrize("mode", [DRY_RUN, CHECK])
+def test_a_dry_run_or_a_check_writes_nothing(tmp_path: Path, mode: str) -> None:
+    folder = _plugin(tmp_path)
+
+    created = publish(tmp_path, _plan(tmp_path, [_entry("./plugins/a")], mode))
+
+    assert created == []
+    assert not (folder / "plugin.json").exists()

@@ -410,3 +410,23 @@ def test_a_whole_native_plugin_is_named_not_a_provenance_gap(
 
     line = "[!] dependency org/demo: the native plugin deployed whole under .agents/plugins/demo"
     assert (line in printed) is named, printed
+
+
+@pytest.mark.parametrize(
+    ("read_only", "migrated"),
+    [(False, True), (True, False)],
+    ids=["default-migrates", "read-only-keeps"],
+)
+def test_read_only_lockfile_only_suppresses_the_legacy_rename(
+    tmp_path: Path, read_only: bool, migrated: bool
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_apm_yml(project)
+    legacy = project / "apm.lock"
+    legacy.write_text('lockfile_version: "1"\ndependencies: []\n', encoding="utf-8")
+
+    export_plugin_bundle(project, tmp_path / "out", read_only_lockfile=read_only)
+
+    assert (project / "apm.lock.yaml").exists() is migrated
+    assert legacy.exists() is not migrated
