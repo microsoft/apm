@@ -1,0 +1,23 @@
+{
+  "issue": 7636,
+  "pr": 8092,
+  "fixed_in": "Unreleased",
+  "summary": "At user scope with no declared or configured target, EffectiveTargetDecision(value=None) collapsed to [] in ServiceIntegrationResult.reconciled_runtimes() even after run_mcp_install() configured an MCP-only sibling's server beside a skipped Agent Plugin, rolling back the install with TARGET_EXCLUDED_REFUSAL. A ContextVar recorder in adopted_entries.py now captures only the runtimes where MCP actually wrote or verified a server, and reconciled_runtimes() reads it only when mcp_targets is None.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_mcp_only_dependency_is_configured_at_user_scope_without_declared_targets",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_an_mcp_only_dependency_scoped_out_at_user_scope_without_targets_still_fails",
+    "tests/integration/test_agent_plugin_dry_run_target_skip_lifecycle.py::test_a_markerless_empty_inferred_team_still_refuses_without_configured_servers",
+    "tests/unit/install/test_service_verdict_outcome.py::test_unrestricted_decision_uses_configured_mcp_runtimes_only",
+    "tests/unit/install/test_service_verdict_outcome.py::test_restricted_decision_ignores_configured_mcp_runtimes",
+    "tests/unit/install/test_service_verdict_outcome.py::test_empty_decision_ignores_configured_mcp_runtimes",
+    "tests/unit/install/test_service_verdict_outcome.py::test_capture_reconciled_mcp_runtimes_nests_and_resets"
+  ],
+  "why_missed": "Existing #7559/#7635 user-scope lifecycle cells always wrote targets: [claude] or targets: [codex] into ~/.apm/apm.yml, never running apm install -g with no declared or configured target.",
+  "negative_control": "Red on origin/main (c4c9fcdd19): test_an_mcp_only_dependency_is_configured_at_user_scope_without_declared_targets failed for claude, codex (stub on PATH), and cursor (all printed '[*] Configured 1 server', then rolled back and exited 1 with 'No selected target received a package...'). Controls passed with exit 1: test_an_mcp_only_dependency_scoped_out_at_user_scope_without_targets_still_fails and test_a_markerless_empty_inferred_team_still_refuses_without_configured_servers."
+}
