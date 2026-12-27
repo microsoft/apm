@@ -556,3 +556,52 @@ def test_a_user_scope_notice_names_the_user_scope_command(
     assert (home / "apm.lock.yaml").is_file()
     (notice,) = _notices(result)
     assert "then run 'apm install -g'" in notice
+
+
+@pytest.mark.parametrize("restored", [True, False], ids=["restored-id", "split-again"])
+def test_an_update_moves_to_the_other_split_of_the_same_version(
+    tmp_path: Path, apm_binary_path: Path, restored: bool
+) -> None:
+    """The key, version and selection are equal, so only the split tells them apart."""
+    world = _split_world(tmp_path, apm_binary_path, longer_id=True)
+    longer = {"id": "acme/team/skills/alpha", "version": "1.0.0"}
+    before, after = (_SPLIT, longer) if restored else (longer, _SPLIT)
+    _write(world, "dependencies", before)
+
+    with world.serve():
+        world.install()
+        _write(world, "dependencies", after)
+        preview = world.attempt("update", "--dry-run")
+        world.run("update", "--yes")
+        again = world.attempt("update", "--dry-run")
+        assert len(_notices(again)) == (0 if restored else 1), again.stdout + again.stderr
+        assert "[~] acme/team/skills/alpha" in preview.stdout, preview.stdout + preview.stderr
+        assert "[~]" not in again.stdout, again.stdout + again.stderr
+        if restored:
+            _assert_declared_package(world, "acme/team/skills/alpha", _ALL)
+        else:
+            (row,) = load_yaml(world.project / "apm.lock.yaml")["dependencies"]
+            assert (row["repo_url"], row["virtual_path"]) == ("acme/team", "skills/alpha")
+        world.install("--frozen")
+        world.run("audit", "--ci")
+    assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"] == [after]
+
+
+@pytest.mark.parametrize("path", [None, "skills/alpha"], ids=["whole", "path"])
+def test_control_an_update_reports_an_unchanged_entry_as_unchanged(
+    tmp_path: Path, apm_binary_path: Path, path: str | None
+) -> None:
+    world = _split_world(tmp_path, apm_binary_path, longer_id=False)
+    entry = {"id": "acme/team", "version": "1.0.0"} | ({"path": path} if path else {})
+    _write(world, "dependencies", entry)
+
+    with world.serve():
+        world.install()
+        lock = (world.project / "apm.lock.yaml").read_bytes()
+        for flag in ("--dry-run", "--yes"):
+            result = world.attempt("update", flag)
+            output = result.stdout + result.stderr
+            assert result.returncode == 0, output
+            assert output.isascii(), output
+            assert "All dependencies already at their latest matching refs" in output, output
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock
