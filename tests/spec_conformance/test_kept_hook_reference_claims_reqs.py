@@ -18,7 +18,8 @@ import pytest
 
 from apm_cli.install.phases.cleanup import _held_scripts, unclaimed_orphan_files
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
-from apm_cli.integration.hook_merge_keeps import kept_script_claims
+from apm_cli.integration.hook_integrator import HookIntegrator
+from apm_cli.integration.hook_merge_keeps import kept_script_claims, name_former_twins
 from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_word, posix_shell_words
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -213,3 +214,44 @@ def test_a_double_quoted_path_reads_without_the_backslash_before_a_dollar_or_bac
     assert held.target_paths == [script]
     _clean_up_unless_claimed(home)
     assert script.read_bytes() == b"echo ran\n"
+
+
+@pytest.mark.req("req-lk-024")
+@pytest.mark.parametrize(
+    ("name", "spelled"),
+    [("a b.sh", "a\\ b.sh"), ("a#b.sh", "a\\#b.sh"), ("a!{1}.sh", "a\\!\\{1\\}.sh")],
+    ids=["space", "hash", "braces"],
+)
+def test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, spelled: str
+) -> None:
+    """#7689: a user's own copy of APM's entry stays at uninstall. A shell reads ``a\\ b.sh`` as
+    ``a b.sh``, so that script stays deployed; the package's other one is removed."""
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, str(tmp_path))
+    folder = tmp_path / ".claude/hooks/p/scripts"
+    folder.mkdir(parents=True)
+    copy = {"type": "command", "command": f"bash $HOME/.claude/hooks/p/scripts/{spelled}"}
+    (tmp_path / ".claude/settings.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [copy]}]}}), encoding="utf-8"
+    )
+    receipts = {}
+    for script in (folder / name, folder / "spare.sh"):
+        script.write_text("echo ran\n", encoding="utf-8")
+        receipts[script.resolve().as_posix()] = compute_file_hash(script)
+    removed = {script.relative_to(tmp_path).as_posix() for script in folder.iterdir()}
+    target = KNOWN_TARGETS["claude"].for_scope(user_scope=True)
+    evidence = DeploymentEvidence(
+        deploy_root=tmp_path,
+        receipts=receipts,
+        render=lambda _owner: None,
+        kept=(),
+        user_scope=True,
+    )
+
+    removed -= name_former_twins(tmp_path, [target], removed, None)
+    HookIntegrator().sync_integration(
+        None, tmp_path, managed_files=removed, targets=[target], evidence=evidence
+    )
+
+    assert [script.name for script in tmp_path.rglob("*.sh")] == [name]

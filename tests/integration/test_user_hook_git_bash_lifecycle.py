@@ -98,3 +98,28 @@ def test_a_user_hook_runs_its_script_in_git_bash(
     world.apm("uninstall", "-g", _NAME)
     assert not settings.exists() or _commands(settings) == {}
     assert not list((home / ".claude").rglob("start.sh"))
+
+
+def test_a_users_copy_of_a_hook_still_runs_after_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The script's name needs an escape (``a\\ b.sh``): uninstall reads it as the shell does
+    and keeps the script that the user's own copy of the entry runs."""
+    world = ReplayWorld.create(tmp_path / "John Doe", apm_binary_path)
+    home = Path(world.env["HOME"])
+    write(home / ".apm/apm.yml", "name: user\nversion: 1.0.0\ntargets: [claude]\n")
+    package = world.sources / "copied"
+    hook = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/a\\ b.sh"}
+    write(package / ".apm/hooks/h.json", json.dumps({"hooks": {"Stop": [{"hooks": [hook]}]}}))
+    write(package / "scripts/a b.sh", "#!/bin/sh\necho hi\n").chmod(0o755)
+    write(package / "apm.yml", "name: copied\nversion: 1.0.0\n")
+    settings = home / ".claude/settings.json"
+    world.apm("install", "-g", str(package))
+    merged = json.loads(settings.read_text(encoding="utf-8"))
+    merged["hooks"]["Stop"] *= 2
+    settings.write_text(json.dumps(merged), encoding="utf-8")
+
+    world.apm("uninstall", "-g", str(package))
+
+    done = run_bash(f" {_commands(settings)['Stop']}", env=world.env)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "hi\n", "")

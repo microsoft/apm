@@ -771,6 +771,9 @@
         "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_an_operator_glued_to_the_script_path_still_claims_the_script[unbalanced-home-anchored]",
         "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_script[escaped-absolute]",
         "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_script[quoted-absolute]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape[braces]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape[hash]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape[space]",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_cowork_spellings_as_one_file",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_spellings_as_one_file"
       ],
@@ -779,7 +782,7 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 92,
+      "test_count": 95,
       "tests": [
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_claim_spelled_through_a_linked_folder_keeps_the_file",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_lockless_leftover_with_a_control_character_is_named_escaped",
@@ -871,6 +874,9 @@
         "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_script[escaped-absolute]",
         "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_script[quoted-absolute]",
         "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_spec_names_a_referenced_file_as_claimed",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape[braces]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape[hash]",
+        "tests/spec_conformance/test_kept_hook_reference_claims_reqs.py::test_uninstall_keeps_the_script_a_users_copy_names_with_an_escape[space]",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_cowork_spellings_as_one_file",
         "tests/unit/integration/test_cleanup_spelling_windows_compat.py::test_consent_reads_case_variant_spellings_as_one_file"
       ]

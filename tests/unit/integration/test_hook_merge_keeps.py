@@ -85,8 +85,9 @@ def test_an_edited_git_bash_entry_on_windows_keeps_the_script_it_runs(
     [
         "bash .claude/hooks/p/scripts/p.sh",
         '"C:\\proj\\.claude\\hooks\\p\\scripts\\p.sh"',  # a Windows spelling (#5708 review)
+        "bash .claude/hooks/p/scripts/p.sh 'unbalanced",  # no reading parses: as written
     ],
-    ids=["posix", "windows"],
+    ids=["posix", "windows", "unbalanced-quote"],
 )
 def test_a_former_twin_holds_the_script_it_runs_in_any_spelling(
     tmp_path: Path, command: str
@@ -106,6 +107,29 @@ def test_a_former_twin_holds_the_script_it_runs_in_any_spelling(
 
     assert held == {script}
     assert len(named) == 1 and "a script of the removed package" in named[0], named
+
+
+@pytest.mark.parametrize("name", ["a b.sh", "a&b.sh", "a(1).sh", "a!{1}.sh"])
+def test_a_users_copy_holds_a_script_whose_name_the_shell_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """#7689: APM spells ``a b.sh`` as ``a\\ b.sh`` where a shell runs the hook. A user's copy
+    of that entry still runs the script, so uninstall keeps it; the package's other script goes."""
+    from apm_cli.integration.hook_merge_keeps import name_former_twins
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    target = KNOWN_TARGETS["claude"].for_scope(user_scope=True)
+    script, spare = (f".claude/hooks/p/scripts/{n}" for n in (name, "spare.sh"))
+    word = target.user_hook_home_reference.anchor(tmp_path / script, "command", quote="")
+    copy = {"hooks": [{"type": "command", "command": f"bash {word}"}]}
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/settings.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [copy]}}), encoding="utf-8"
+    )
+
+    assert "\\" in word
+    assert name_former_twins(tmp_path, [target], {script, spare}, None) == {script}
 
 
 @pytest.mark.parametrize(

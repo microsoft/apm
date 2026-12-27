@@ -16,6 +16,7 @@ path, the scripts any kept entry still runs stay claimed (R94d).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -919,8 +920,15 @@ def _hook_scripts(removed_scripts) -> set:
 
 def _runs_any(event: str, entry: dict, scripts) -> bool:
     """Whether a command of *entry* names one of *scripts*, from its root or below it."""
-    # A Windows command spells the script with backslashes (#5708 review).
-    commands = [command.replace("\\", "/") for command in _ho._entry_commands(event, entry)]
+    from apm_cli.integration.targets import posix_shell_words
+
+    commands = []
+    for command in _ho._entry_commands(event, entry):
+        # A Windows command spells the script with backslashes (#5708 review), and one a shell
+        # runs may escape a character of its name (#7689).
+        commands.append(command.replace("\\", "/"))
+        with contextlib.suppress(ValueError):  # no reading parses: only the text as written
+            commands.append(posix_shell_words(command))
     spellings = set()
     for script in scripts:
         path = str(script).replace("\\", "/")
