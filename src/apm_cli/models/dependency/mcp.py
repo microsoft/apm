@@ -198,18 +198,19 @@ def _removed_placeholder_hits(
     )
 
 
-def warn_pack_redacted(dependencies: Any, logger: Any) -> None:
+def warn_pack_redacted(dependencies: Any, logger: Any, *, failed: bool = False) -> None:
     """Warn once when bundle MCP values deploy the sentinel ``apm pack`` wrote (#7314)."""
-    if (message := pack_redacted_warning(dependencies)) is not None:
+    if (message := pack_redacted_warning(dependencies, failed=failed)) is not None:
         logger.warning(message)
 
 
-def pack_redacted_warning(dependencies: Any) -> str | None:
+def pack_redacted_warning(dependencies: Any, *, failed: bool = False) -> str | None:
     """The one install warning for bundle MCP values ``apm pack`` replaced (#7314).
 
     APM 1.0.0 packed even a pure ``${VAR}`` reference as the sentinel, and install
     deploys it as written, so the server would receive the sentinel text. Names
-    each ``server.field`` holding it; None when no value does.
+    each ``server.field`` holding it; None when no value does. A *failed* install
+    puts its writes back (#7290), so its warning says what a rerun deploys.
     """
     from apm_cli.utils.credential_rendering import PACK_REDACTED
 
@@ -224,11 +225,20 @@ def pack_redacted_warning(dependencies: Any) -> str | None:
     ]
     if not hits:
         return None
+    fix = (
+        "re-pack the bundle with APM 1.0.1 or later, which keeps ${VAR} references, "
+        "or set the real value in your MCP configuration."
+    )
+    if failed:
+        return (
+            f"Bundle MCP config holds {PACK_REDACTED}, the placeholder its packer wrote in "
+            f"place of a value: {', '.join(hits)}. When a rerun of this failed install "
+            f"succeeds, the server receives that text unless you {fix}"
+        )
     return (
         f"Bundle MCP config deploys {PACK_REDACTED}, the placeholder its packer wrote in "
-        f"place of a value, so the server receives that text: {', '.join(hits)}. Re-pack the bundle with "
-        "APM 1.0.1 or later, which keeps ${VAR} references, or set the real value in "
-        "your MCP configuration."
+        f"place of a value, so the server receives that text: {', '.join(hits)}. "
+        f"{fix[0].upper()}{fix[1:]}"
     )
 
 

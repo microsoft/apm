@@ -352,6 +352,60 @@ def _check_marketplace_source_admission(
     return tuple(findings)
 
 
+_RID_PLUGIN_READER = "marketplace-integrations-agent-plugin-package-reader"
+_PLUGIN_READER_OWNER = "src/apm_cli/models/validation.py"
+_PLUGIN_READER_CONSUMERS = (
+    "src/apm_cli/deps/reachability.py",
+    "src/apm_cli/install/local_content_verdict.py",
+    "src/apm_cli/integration/mcp_config_view.py",
+)
+
+
+def _check_agent_plugin_package_reader(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Manifest walkers read an Agent Plugin through one reader (#7511).
+
+    An Agent Plugin's ``apm.yml`` is a config-only sidecar, never its package
+    manifest: ``models/validation.agent_plugin_package`` reads the plugin through
+    its canonical IR, as install does. It is defined only there, and each module
+    that walks package manifests calls it.
+    """
+    inventory = frozenset(provider.inventory)
+    findings = list(
+        _require_subs(
+            provider,
+            inventory,
+            _RID_PLUGIN_READER,
+            _PLUGIN_READER_OWNER,
+            ("def agent_plugin_package(",),
+            "The Agent Plugin package reader must live in models/validation.py",
+        )
+    )
+    for path in _PLUGIN_READER_CONSUMERS:
+        findings.extend(
+            _require_subs(
+                provider,
+                inventory,
+                _RID_PLUGIN_READER,
+                path,
+                ("agent_plugin_package(",),
+                "A manifest walker must read an Agent Plugin through "
+                "models.validation.agent_plugin_package, never its config-only apm.yml",
+            )
+        )
+    findings.extend(
+        _forbid_scan(
+            provider,
+            inventory,
+            _RID_PLUGIN_READER,
+            _src_python(provider, exclude=(_PLUGIN_READER_OWNER,)),
+            re.compile(r"^\s*def agent_plugin_package\("),
+            "A second Agent Plugin package reader splits the one owner",
+            exempt=False,
+        )
+    )
+    return tuple(findings)
+
+
 _RID_HASH_LF = "marketplace-integrations-hash-visible-lf-writers"
 
 
@@ -409,6 +463,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(_RID_SOURCE_ADMISSION,),
         description="Marketplace source admission stays owned by marketplace/source_identity.py.",
         check=_check_marketplace_source_admission,
+    ),
+    Rule(
+        id=_RID_PLUGIN_READER,
+        group=GROUP,
+        guard_ids=(_RID_PLUGIN_READER,),
+        description="Manifest walkers read an Agent Plugin through models.validation.agent_plugin_package.",
+        check=_check_agent_plugin_package_reader,
     ),
     Rule(
         id=_RID_HASH_LF,

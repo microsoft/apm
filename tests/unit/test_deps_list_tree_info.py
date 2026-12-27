@@ -403,10 +403,16 @@ class TestDepsListCommand(_DepsCmdBase):
             with _force_rich_fallback():
                 result = self.runner.invoke(cli, ["deps", "list"])
         assert result.exit_code == 0, result.output
-        rows = [line for line in result.stdout.splitlines() if "acme/tools" in line]
+        lines = result.stdout.splitlines()
+        rows = [line for line in lines if line.startswith("acme/tools")]
         assert len(rows) == 1, result.stdout
         assert rows[0].split()[2] == "git", rows[0]
         assert "github" not in rows[0], rows[0]
+        # No deployment is recorded for the package: its row says why (#7418).
+        assert (
+            "Targets for acme/tools are unknown: apm.lock.yaml records no deployment for it."
+            in lines
+        ), result.stdout
 
     def test_list_shows_gitlab_source_from_lockfile_host(self):
         """Lockfile-only dep with ``host: gitlab.com`` maps Source to ``gitlab``."""

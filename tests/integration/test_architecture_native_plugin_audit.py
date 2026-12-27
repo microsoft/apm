@@ -45,8 +45,8 @@ def test_native_replay_owner_rules_pass() -> None:
         ),
         (
             ADMISSION,
-            "candidate, expected_hash, carried, framed=lock_dep.content_hash_framed",
-            "candidate, source, carried, framed=lock_dep.content_hash_framed",
+            "intact = verify_locked_row(candidate, lock_dep, lockfile)",
+            "intact = verify_locked_row(source, lock_dep, lockfile)",
         ),
     ],
 )

@@ -246,25 +246,38 @@ def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | 
         "Bash": "Shell",
         "Read": "Read",
         "Edit": "Write",
+        "MultiEdit": "Write",
         "Write": "Write",
         "Grep": "Grep",
         "Task": "Task",
         "WebFetch": "WebFetch",
         "WebSearch": "WebSearch",
     }
-    if any(name not in mapping for name in names):
+    unmapped = [name for name in names if name not in mapping]
+    if unmapped:
         if all(name.strip() in mapping for name in names):
             raise HookContractError(
                 "Claude matcher alternatives contain whitespace; use literal alternatives "
                 "such as 'Bash|Read' instead of 'Bash | Read'"
             )
+        tools = [
+            name
+            for name in unmapped
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and not name.startswith("mcp__")
+        ]
+        if len(tools) == len(unmapped):
+            raise HookContractError(
+                f"Cursor cannot preserve this Claude matcher: no Cursor tool for "
+                f"{', '.join(repr(name) for name in tools)}; Claude tool names Cursor can "
+                f"translate: {', '.join(mapping)}"
+            )
         raise HookContractError(
             "Cursor cannot preserve this Claude matcher; regex, Glob and server-qualified "
             "MCP translations are not supported"
         )
-    # Cursor combines file creation and editing under Write. Mapping either
-    # Claude tool alone would broaden the original restriction.
-    if set(names) & {"Edit", "Write"} and not {"Edit", "Write"} <= set(names):
+    # Cursor combines file creation and editing under Write. Mapping a Claude
+    # file tool without both Edit and Write would broaden the original restriction.
+    if set(names) & {"Edit", "MultiEdit", "Write"} and not {"Edit", "Write"} <= set(names):
         raise HookContractError("Cursor Write requires both Claude Edit and Write alternatives")
     return "|".join(dict.fromkeys(mapping[name] for name in names))
 

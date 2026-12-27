@@ -780,18 +780,20 @@ def deployed_hook_source_paths(
     target_paths: Any,
     *,
     stage_root: Path,
+    target_name: str,
     target_root: str,
     slug: str,
     project_root: Path,
 ) -> frozenset[str]:
     """Bundle-relative paths selected as hook assets and present in *target_paths*."""
+    from ..integration.hook_command_paths import hook_scripts_parent
     from ..utils.paths import portable_relpath
 
     if not selection_files or not target_paths:
         return frozenset()
     deployed = [portable_relpath(Path(path), project_root) for path in target_paths]
-    prefix = f"{Path(target_root).as_posix().rstrip('/')}/hooks/{slug}/"
-    suffix_marker = f"/hooks/{slug}/"
+    prefix = f"{hook_scripts_parent(target_name, Path(target_root).as_posix().rstrip('/'))}{slug}/"
+    suffix_marker = f"{hook_scripts_parent(target_name, '')}{slug}/"
     found: set[str] = set()
     for src in selection_files:
         rel = portable_relpath(Path(src), stage_root)
@@ -805,17 +807,20 @@ def deployed_hook_source_paths(
 def targets_needing_bundle_roots(
     targets: Any, bundle_info: Any, personal_targets: tuple[str, ...]
 ) -> list[Any]:
-    """Drop personal merge-hook targets from root creation when only hooks apply."""
+    """Drop personal Codex target from root creation when only hooks apply (#7596)."""
     if not personal_targets:
         return list(targets)
-    from ..integration.hook_integrator import _MERGE_HOOK_TARGETS
+    from .overlay_withhold import _PERSONAL_BUNDLE_MERGE_HOOK_TARGETS
 
     personal_set = set(personal_targets)
     pack_files = bundle_pack_files(bundle_info)
     known_prefixes = known_bundle_deploy_prefixes()
     kept = []
     for target in targets:
-        if target.name not in personal_set or target.name not in _MERGE_HOOK_TARGETS:
+        if (
+            target.name not in personal_set
+            or target.name not in _PERSONAL_BUNDLE_MERGE_HOOK_TARGETS
+        ):
             kept.append(target)
             continue
         allowed_prefixes = target_bundle_deploy_prefixes(target)
@@ -904,6 +909,8 @@ def bundle_deploy_result(
         "agents": 0,
         "commands": 0,
         "hooks": hook_result.hook_files,
+        "hook_paths": hook_result.integrated_paths,
+        "hook_state": hook_result.state_paths,
         "hook_config_files": hook_result.configs,
         "verified_hook_config_files": hook_result.verified_configs,
         "instructions": 0,

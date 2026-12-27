@@ -1,0 +1,18 @@
+{
+  "issue": 7752,
+  "pr": 7779,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --root DIR --frozen, refused because a local dependency's content changed, printed 'apm install --no-frozen' without --root DIR. Run as printed, that installed into the current directory and DIR stayed refused. The tip now adds --root DIR to the FROZEN_LOCAL_CONTENT_CHANGED command (local_edits.frozen_local_content_tip), quoted by the _root_word helper the frozen restore tip uses. The refusal, and the tip without --root, are unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_frozen_local_content_root_remedy_lifecycle.py::test_the_printed_accept_command_keeps_root_and_converges",
+    "tests/integration/test_frozen_local_content_root_remedy_lifecycle.py::test_without_root_the_tip_is_unchanged"
+  ],
+  "why_missed": "Only the frozen restore tip was checked for keeping --root DIR (#6382). No cell refused changed local content under --root, or ran the command that refusal prints from a directory other than DIR.",
+  "negative_control": "On main 007144dd5a, with a blocking org policy on every run, both cells of test_the_printed_accept_command_keeps_root_and_converges fail: the printed command is 'apm install --no-frozen', without --root DIR. They fail at the same assertion with the --root branch of frozen_local_content_tip disabled at the head. test_without_root_the_tip_is_unchanged passes on main and with this change."
+}

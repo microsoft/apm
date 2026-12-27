@@ -25,6 +25,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import types
 from collections import Counter
 from pathlib import Path
@@ -47,6 +48,12 @@ pytestmark = [
 _FAILURE_LINE = "architecture-linter-failure"
 ROOT = Path(__file__).resolve().parents[2]
 _FULL_RUN_TIMEOUT = 360
+# The CLI --workers 4 run repeats the in-process four-worker run's buckets plus
+# interpreter start-up. Its timeout scales with that run's measured wall, so
+# xdist peers sharing the runner's CPUs cannot time out a correct run (#7627),
+# while a hung run still fails within twice the measured work.
+_CLI_WALL_MARGIN = 2.0
+_CLI_STARTUP_SECONDS = 60
 
 
 def _write_synthetic_repo(root: Path, guard_ids: list[str]) -> None:
@@ -526,11 +533,13 @@ def parity_runs(tmp_path_factory: pytest.TempPathFactory) -> ParityRuns:
         )
 
     single = runner.run(copy_root)
-    reports = {
-        workers: parallel.run_parallel(copy_root, parallel.plan_buckets(workers))
-        for workers in (2, 3, 4)
-    }
-    cli_run = subprocess.run(
+    reports: dict[int, RunReport] = {}
+    four_worker_wall = 0.0
+    for workers in (2, 3, 4):
+        started = time.monotonic()
+        reports[workers] = parallel.run_parallel(copy_root, parallel.plan_buckets(workers))
+        four_worker_wall = time.monotonic() - started
+    cli_run = _run_within(
         [
             sys.executable,
             str(ROOT / "scripts" / "lint_architecture_boundaries.py"),
@@ -539,13 +548,37 @@ def parity_runs(tmp_path_factory: pytest.TempPathFactory) -> ParityRuns:
             "--workers",
             "4",
         ],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=_FULL_RUN_TIMEOUT,
+        _cli_budget(four_worker_wall),
     )
     return ParityRuns(injected, single, reports, cli_run)
+
+
+def _cli_budget(
+    four_worker_wall: float,
+    floor: float = _FULL_RUN_TIMEOUT,
+    startup: float = _CLI_STARTUP_SECONDS,
+) -> float:
+    """The CLI --workers 4 run's timeout: never below *floor*, else twice the
+    measured in-process four-worker wall plus interpreter start-up (#7627)."""
+    return max(floor, _CLI_WALL_MARGIN * four_worker_wall + startup)
+
+
+def _run_within(argv: list[str], budget: float) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        argv, cwd=str(ROOT), capture_output=True, text=True, check=False, timeout=budget
+    )
+
+
+def test_the_cli_budget_scales_with_the_measured_wall_and_still_stops_a_hang() -> None:
+    # A loaded runner stretches the measured wall: the budget follows it (#7627).
+    assert _cli_budget(10.0) == _FULL_RUN_TIMEOUT
+    assert _cli_budget(300.0) == 2.0 * 300.0 + _CLI_STARTUP_SECONDS
+    # Negative control: a hung run is still stopped within the budget it is given.
+    budget = _cli_budget(0.5, floor=0.0, startup=0.0)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_within([sys.executable, "-c", "import time; time.sleep(60)"], budget)
+    assert time.monotonic() - started < budget + 10
 
 
 @pytest.mark.xdist_group(name="architecture_linter_parallel_parity")

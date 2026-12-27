@@ -75,8 +75,12 @@ def enforce_agent_plugin_deployment_boundary(
     package_info: Any | None = None,
     *,
     bundle_info: Any | None = None,
+    admission: bool = True,
 ) -> None:
     """Block native Agent Plugin deployment unless the target admits it.
+
+    With *admission* off only the canonical IR is required: reading what a
+    plugin contains (``apm audit --ci``, #7511) never depends on its targets.
 
     A native Agent Plugin is admitted only when the canonical capability owner
     (:mod:`apm_cli.copilot_plugins.capability`) reports that the effective
@@ -101,6 +105,8 @@ def enforce_agent_plugin_deployment_boundary(
     package = getattr(package_info, "package", None)
     if package is None or getattr(package, "agent_plugin", None) is None:
         raise AgentPluginDeploymentBoundaryError(AGENT_PLUGIN_IR_MISSING)
+    if not admission:
+        return
     capability = current_native_registration()
     if capability is not None and capability.supported:
         return
@@ -119,6 +125,7 @@ def preflight_reintegration_survivors(
     modules_dir: Path,
     *,
     require_valid_installed: bool = False,
+    hook_sources: Iterable[str] = (),
 ) -> list[tuple[DependencyReference, PackageInfo]]:
     """Validate installed survivors before clear-then-rebuild integration.
 
@@ -131,8 +138,12 @@ def preflight_reintegration_survivors(
     "cannot be refreshed right now" state to warn about. Structural
     corruption (missing IR, wrong route) is still fatal.
     """
+    from apm_cli.core.remediation import scoped_command
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
     from apm_cli.models.apm_package import build_installed_package_info
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
+    owners: set[str] | None = None
     plan = []
     seen: set[str] = set()
     for dependency in dependencies:
@@ -148,7 +159,19 @@ def preflight_reintegration_survivors(
             continue
         package_info = build_installed_package_info(dependency, modules_dir)
         if package_info is None:
-            if require_valid_installed and install_path.exists():
+            if not install_path.exists():
+                if owners is None:
+                    owners = set(hook_sources)
+                if owners and owners.intersection(
+                    (dep_key, dependency_hook_source_marker(dependency), install_path.name)
+                ):
+                    remedy = scoped_command("apm install")
+                    raise ValueError(
+                        f"Cannot rebuild hooks for {printable_ascii_text(dependency.get_identity())}: "
+                        "its copy in apm_modules/ is missing. Nothing was changed. "
+                        f"Run '{remedy}' and try again."
+                    )
+            elif require_valid_installed:
                 raise ValueError(
                     "Cannot validate surviving package before integration rebuild: "
                     f"{dependency.get_identity()}"

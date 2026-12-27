@@ -216,6 +216,7 @@ class ProspectiveInstallPlan:
                 scope=ctx.scope,
                 logger=_SilentLogger(),
                 console=None,
+                materialize=False,
             )
         except (KeyError, RuntimeError, ValueError):
             return self

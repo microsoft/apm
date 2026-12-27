@@ -268,7 +268,9 @@ _INSTALL_FORBIDDEN_PREFIXES = (
 # added to install's import set is apm_cli.core.remediation_install_policy, the
 # install/policy part of core/remediation.py; 13 install-path modules import its
 # entries at module scope. Ratchet back to 290 if a later change makes the part lazy.
-_INSTALL_APM_MODULE_BUDGET = 291
+# +1: #7573 install/scope_guards.py, the APM_HOME refusal both install entry points wrap
+# (stdlib + click only). Ratchet back to 291 if it moves into a module install loads.
+_INSTALL_APM_MODULE_BUDGET = 292
 
 
 def test_importing_the_install_verb_stays_within_its_import_budget():
@@ -318,7 +320,7 @@ def test_lazy_packages_keep_every_re_export_of_main():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert sum(len(names) for names in packages.values()) == 119
+    assert sum(len(names) for names in packages.values()) == 131
     assert result.stdout.strip() == "BAD", result.stdout
 
 

@@ -19,6 +19,7 @@ dotfiles after the install, then appends a note to the deployed file.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -65,40 +66,11 @@ _ELAPSED = re.compile(r"\d+\.\d+s\b")
 # (target, the harness folder in HOME it deploys skills to)
 _HARNESSES = (("copilot", ".agents"), ("claude", ".claude"))
 
-_BOOKKEEPING = (
-    r"'home:(?:dotfiles/apm|\.apm)/(?:apm_modules/\.apm-install-unfinished"
-    r"|install-snapshots(?:/retained-[^/']+(?:/[^']*)?)?|deployment-receipts/[0-9a-f]{64}\.json)'"
-)
-# A refused -g --frozen under a linked ~/.apm leaves its receipt rewritten and a
-# retained snapshot behind; the deployed file itself is restored.
-_LINKED_HOME_ROLLBACK = KnownFailure(
-    tracking="#7473",
-    reason="a refused frozen install under a linked APM home folder keeps install bookkeeping",
-    # Only the receipt, the unfinished marker and the retained snapshot: any other
-    # write by the refusal fails the cell.
-    match=(
-        r"\ALaw C: refused install \(exit 1\) wrote \[(?:"
-        + _BOOKKEEPING
-        + r", )*"
-        + _BOOKKEEPING
-        + r"\]"
-    ),
-)
-# Audit's replay renders the linked skill's link text differently from install.
-_AUDIT_REPLAY = KnownFailure(
-    tracking="#7481",
-    reason="audit --ci replay reports a linked root's converged skill as modified",
-    # Exactly the drift check, on exactly the linked skill; any other failing check
-    # or drifted file fails the cell.
-    match=(
-        r"(?s)\A(?!.*\[x\]\s+\|\s+(?!drift\s)[a-z-]+\s+\|)audit --ci after convergence: .*"
-        r"\[x\]\s+\|\s+drift\s+\|\s+drift detected: 1 file\(s\): \S*skills/t-link/SKILL\.md\s"
-    ),
-)
-# The shared-folder shape of #7481: both deployed skills of the shared folder.
+# The shared-folder shape: audit's replay judges both deployed skills of a folder two
+# harnesses share as orphaned right after a converged install (a 1.0.2 fix).
 _AUDIT_REPLAY_SHARED = KnownFailure(
-    tracking="#7481",
-    reason="audit --ci replay reports a shared folder's converged skills as modified",
+    tracking="#7654",
+    reason="audit --ci replay reports a shared folder's converged skills as orphaned",
     match=(
         r"(?s)\A(?!.*\[x\]\s+\|\s+(?!drift\s)[a-z-]+\s+\|)audit --ci after convergence: .*"
         r"\[x\]\s+\|\s+drift\s+\|\s+drift detected: 2 file\(s\): "
@@ -230,22 +202,14 @@ def _cells():
     for layout in ("apm-home-link", "modules-link"):
         for target, harness in _HARNESSES:
             for case in ("move", "edit"):
-                marks = [_AUDIT_REPLAY.mark()]
-                if layout == "apm-home-link" and case == "move":
-                    marks = [_LINKED_HOME_ROLLBACK.mark()]
-                yield pytest.param(
-                    layout, target, harness, case, marks=marks, id=f"{layout}-{harness}-{case}"
-                )
+                yield pytest.param(layout, target, harness, case, id=f"{layout}-{harness}-{case}")
     for target, harness in _HARNESSES:
         for case in ("move", "edit"):
-            # The move relinks apm_modules too, so its audit leg meets #7481.
-            marks = [_AUDIT_REPLAY.mark()] if case == "move" else []
             yield pytest.param(
                 "skills-link",
                 target,
                 harness,
                 case,
-                marks=marks,
                 id=f"skills-link-{harness}-{case}",
             )
     yield pytest.param("plain", "copilot", ".agents", "edit", id="plain-.agents-edit")
@@ -259,7 +223,9 @@ def test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record(
     apm.lock.yaml", the skill and its deployment receipt rewritten off the lock. The
     plain cell is the control: main already refuses it. The skills-link cells link the
     harness's skills folder (one level below it) and pin that a refused install
-    restores through that link, writes nothing, and converges."""
+    restores through that link, writes nothing, and converges. The two
+    apm-home-link-*-move cells verify instead: the link rule (#7449) renders the moved
+    link to the same bytes, so no locked byte differs and --frozen writes nothing."""
     world = lifecycle_world
     # The default ~/.claude: the folder is found by name, not through an override.
     world.env.pop("CLAUDE_CONFIG_DIR", None)
@@ -283,6 +249,17 @@ def test_a_frozen_install_refuses_deployed_bytes_the_lock_does_not_record(
         skill.write_bytes(locked + b"\nMy own note.\n")
 
     before = _tree(world.home)
+    if layout == "apm-home-link" and case == "move":
+        for _ in range(3):  # same bytes after the move: verified, nothing written (I7, I2)
+            frozen = driver.run(world, ["install", "--frozen"], scope="user")
+            output = _text(frozen)
+            assert frozen.returncode == 0, output
+            assert _VERIFIED in output, output
+            assert _REFUSAL not in output and "Tip:" not in output, output
+            assert _tree(world.home) == before, output
+            assert output.isascii(), output  # I6
+        assert skill.read_bytes() == locked
+        return
     outputs = []
     for _ in range(3):
         # driver.run also judges Law C: a refusal leaves HOME byte-identical.
@@ -523,3 +500,50 @@ def test_a_locked_file_swapped_for_a_link_to_matching_bytes_is_refused(
     assert "skills/t-other/SKILL.md" in output, output
     assert skill.is_symlink(), output
     assert _tree(world.root) == before, output
+
+
+_UNRESOLVED = re.compile(r"^\s+- (\S.*?): unsafe or unresolved deployed path$", re.M)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file links")
+def test_a_locked_file_swapped_for_a_dangling_link_is_refused_alike(
+    lifecycle_world: World,
+) -> None:
+    """A deployed skill replaced by a link to nothing is unresolved, never skipped:
+    --frozen refuses before deploying, audit --ci fails naming the path, and its
+    content-integrity check names it unresolved, as --frozen does (I3). Red on 3d5bbac6: the verifier stat'ed through the
+    link, skipped it as missing, and --frozen went on to deploy."""
+    world = lifecycle_world
+    world.env.pop("APM_HOME", None)
+    claude = world.root / "claude-config"
+    claude.mkdir()
+    world.env["CLAUDE_CONFIG_DIR"] = str(claude)
+    _declare(world, "user", "claude")
+    _install(world, "user")
+    skill = claude / "skills" / "t-other" / "SKILL.md"
+    skill.unlink()
+    os.symlink(claude / "skills" / "t-other" / "gone.md", skill)
+    before = _tree(world.root)
+
+    refused = driver.run(world, ["install", "--frozen"], scope="user")
+    output = _text(refused)
+    assert refused.returncode == 1, output
+    assert _VERIFIED not in output, output
+    assert "Tip: nothing was deployed." in output, output
+    listed = _UNRESOLVED.findall(output)
+    assert len(listed) == 1, output
+    assert listed[0].endswith("skills/t-other/SKILL.md"), output
+    assert skill.is_symlink(), output
+    assert not skill.exists(), output
+    assert _tree(world.root) == before, output
+
+    audit = driver.run(world, ["audit", "--ci"], scope="apm-home")
+    assert audit.returncode == 1, _text(audit)
+    assert listed[0] in _text(audit), _text(audit)
+    audit = driver.run(world, ["audit", "--ci", "--no-fail-fast", "-f", "json"], scope="apm-home")
+    assert audit.returncode == 1, _text(audit)
+    checks = {check["name"]: check for check in json.loads(audit.stdout)["checks"]}
+    integrity = checks["content-integrity"]
+    assert integrity["passed"] is False, audit.stdout
+    assert f"unresolved: {listed[0]}" in integrity["details"], audit.stdout
+    assert _tree(world.root) == before, audit.stdout

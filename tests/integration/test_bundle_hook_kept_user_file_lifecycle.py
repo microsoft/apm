@@ -354,7 +354,11 @@ def test_prune_refuses_a_linked_hook_config_holding_a_bundle_entry(
     (project / ".codex").mkdir()
     bundle = _bundle(tmp_path / "hooked", ("Bash",), inline=shape == "inline")
     target = "codex" if shape == "dropped-target" else "claude"
-    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude"]}
+    manifest = {
+        "name": "consumer",
+        "version": "1.0.0",
+        "targets": ["claude", "codex"] if shape == "dropped-target" else ["claude"],
+    }
     manifest["executables"] = {"allow": {_key(bundle): {"hooks": True}}}
     (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
     runner = ApmLifecycleRunner((str(apm_binary_path),))
@@ -364,6 +368,10 @@ def test_prune_refuses_a_linked_hook_config_holding_a_bundle_entry(
 
     installed = run("install", str(bundle), "--target", target)
     assert installed.returncode == 0, _describe(installed)
+    if shape == "dropped-target":
+        # Codex was on the team when the bundle installed, then dropped (#7596).
+        manifest["targets"] = ["claude"]
+        (project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
     rel = ".codex/hooks.json" if target == "codex" else ".claude/settings.json"
     config = project / rel
     mark = "agy-inline" if shape == "inline" else "x.sh"

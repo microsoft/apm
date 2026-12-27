@@ -26,6 +26,8 @@ GUARD_CONSUMER_MANIFEST_REWRITE = "install-deployment-consumer-manifest-rewrite"
 
 _EXECUTABLES = "src/apm_cli/security/executables.py"
 _APPROVE_COMMAND = "src/apm_cli/commands/approve.py"
+# The one package selection approve and every printed approve remedy share (#7566).
+_APPROVE_SELECTION = "src/apm_cli/security/approve_remedy.py"
 _INSTALL_COMMAND = "src/apm_cli/commands/install.py"
 _INSTALL_TEMPLATE = "src/apm_cli/install/template.py"
 _LSP_INTEGRATOR = "src/apm_cli/integration/lsp_integrator.py"
@@ -74,6 +76,9 @@ _TRUST_OWNER_CALLERS = frozenset(
         # ``apm install <bundle>`` reads grants from the scope manifest, never
         # the working directory's apm.yml under -g (#3989 M2).
         (_LOCAL_BUNDLE, "effective_bundle_allow_map"),
+        # A printed approve remedy names only the keys approve accepts, read
+        # from the running command's scope manifest (#7541, #7566).
+        ("src/apm_cli/security/approve_remedy.py", "approve_blockers"),
     }
 )
 # The root-taking convenience wrapper names the manifest from a root and a
@@ -98,7 +103,9 @@ _EXEC_DECISION_CALLERS = {
 _MANIFEST_DERIVATION_TOKENS = ('"apm.yml"', "APM_YML_FILENAME")
 # approve/deny select a package by exact name: a partial name could grant or deny
 # execution for another package, so prefix matching on names is refused.
-_APPROVE_LOOSE_MATCH_TOKENS = ("package_name.startswith(",)
+_APPROVE_LOOSE_MATCH_TOKENS = ("package_name.startswith(", ".startswith(pkg)")
+# approve.py selects through find_declaration; a local name tier splits the owner.
+_APPROVE_LOCAL_SELECTION_TOKENS = ("lambda d: pkg ==",)
 # approve.py must not re-derive a locked row's trust principal (#3710).
 _APPROVE_PARALLEL_TRUST_TOKENS = (
     "approval_identity=locked.",
@@ -159,7 +166,9 @@ def check_executable_trust_context(provider: FactsProvider) -> tuple[Violation, 
                     "approval_identity=approval.identity",
                     "original_identity=approval.original_identity",
                     "return package_type_verdicts(",
+                    "found = find_declaration(declarations, pkg)",
                 ),
+                _APPROVE_SELECTION: ("def find_declaration(",),
                 _EXEC_GATE: (
                     "return dependency_approval_key(dep_ref)",
                     "denied |= denied_exec_types(ctx.exec_trust_ctx, candidate_keys, unapproved)",
@@ -236,9 +245,9 @@ def check_executable_trust_context(provider: FactsProvider) -> tuple[Violation, 
             _summary(
                 GUARD_EXECUTABLE_TRUST,
                 _APPROVE_COMMAND,
-                f"approve/deny must match package names exactly; remove {token}",
+                f"approve selects packages through find_declaration; remove {token}",
             )
-            for token in _APPROVE_LOOSE_MATCH_TOKENS
+            for token in _APPROVE_LOCAL_SELECTION_TOKENS
             if _present(facts, token)
         )
         if not _present(facts, "matches more than one installed package"):
@@ -249,7 +258,28 @@ def check_executable_trust_context(provider: FactsProvider) -> tuple[Violation, 
                     "approve/deny must refuse a name that matches more than one package",
                 )
             )
+    findings.extend(_loose_match_findings(provider))
     return tuple(findings)
+
+
+def _loose_match_findings(provider: FactsProvider) -> list[Violation]:
+    """approve/deny and every printed approve remedy match package names exactly."""
+    findings: list[Violation] = []
+    for path in (_APPROVE_COMMAND, _APPROVE_SELECTION):
+        facts, failures = _facts_for(provider, path, GUARD_EXECUTABLE_TRUST)
+        if failures:
+            findings.extend(failures)
+            continue
+        findings.extend(
+            _summary(
+                GUARD_EXECUTABLE_TRUST,
+                path,
+                f"approve/deny must match package names exactly; remove {token}",
+            )
+            for token in _APPROVE_LOOSE_MATCH_TOKENS
+            if _present(facts, token)
+        )
+    return findings
 
 
 def _bundle_trust_scope_findings(provider: FactsProvider) -> list[Violation]:

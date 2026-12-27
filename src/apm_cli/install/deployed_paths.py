@@ -35,6 +35,7 @@ def destination_tree_lines(phrase: str, paths: list[str], verbose: bool) -> list
     return [f"  |-- {phrase} -> {suffix}"]
 
 
+HOOK_LABEL = "hook(s)"
 _HOOK_SIDECAR = "apm-hooks.json"
 
 
@@ -90,15 +91,40 @@ def log_hook_state(log_line: Any, paths: list[str], verbose: bool) -> None:
             log_line(line)
 
 
-def log_bundle_deployed(logger: Any, summary: str, deployed: list[str], targets: Any) -> None:
-    """Report a local bundle install and name the folders it deployed into (#4192)."""
-    logger.success(summary)
-    if not deployed:
+def log_integration(
+    log_line: Any, label: str, files: int, paths: list[str], verbose: bool, adopted: int = 0
+) -> None:
+    """Print the same integration line for packages and local bundles."""
+    # Adoption changes nothing and is silent unless verbose (#4382/#4360).
+    if not verbose:
+        adopted = 0
+    if not files and not adopted:
         return
+    noun = label.removesuffix("s") if (files or adopted) == 1 else label
+    if files:
+        phrase = f"{files} {noun} integrated"
+        if adopted:
+            phrase += f" ({adopted} adopted)"
+    else:
+        phrase = f"{adopted} {noun} adopted"
+    for line in destination_tree_lines(phrase, paths, verbose):
+        log_line(line)
+
+
+def log_bundle_deployed(
+    logger: Any, summary: str, deployed: list[str], targets: Any, result: dict
+) -> None:
+    """Report a local bundle's deployed folders and hook changes (#4192, #7726)."""
+    logger.success(summary)
     verbose = bool(getattr(logger, "verbose", False))
-    phrase = f"{len(deployed)} file(s) deployed"
-    for line in destination_tree_lines(phrase, destination_folders(deployed, targets), verbose):
-        logger.tree_item(line)
+    if deployed:
+        phrase = f"{len(deployed)} file(s) deployed"
+        for line in destination_tree_lines(phrase, destination_folders(deployed, targets), verbose):
+            logger.tree_item(line)
+    log_integration(
+        logger.tree_item, HOOK_LABEL, result.get("hooks", 0), result.get("hook_paths", []), verbose
+    )
+    log_hook_state(logger.tree_item, result.get("hook_state", []), verbose)
 
 
 def destination_folders(records: list[str], targets: Any) -> list[str]:

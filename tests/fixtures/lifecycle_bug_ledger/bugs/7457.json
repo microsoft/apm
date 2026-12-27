@@ -1,0 +1,18 @@
+{
+  "issue": 7457,
+  "pr": 7466,
+  "fixed_in": "Unreleased",
+  "summary": "In a Claude-only project apm install writes .github/copilot/settings.json only to turn a native plugin off for GitHub Copilot, yet the success line said the plugin was declared there. The line now names that file as turned off; a project where both harnesses load the plugin prints the same line as before.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_says_start_a_new_session_once",
+    "tests/integration/test_native_route_notice_lifecycle.py::test_reload_hint_matches_native_declarations"
+  ],
+  "why_missed": "The single-harness cell pinned main's claude-only summary byte for byte as a no-change control, and the O6 oracle only checked that every written settings file was named, not that each was named with what the write did (enable vs turn off).",
+  "negative_control": "On 9df9c8ba test_reload_hint_says_start_a_new_session_once[claude] fails: the summary reads 'declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot)'; the [claude, copilot] and [copilot] legs stay green."
+}

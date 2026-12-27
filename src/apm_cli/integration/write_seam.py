@@ -61,6 +61,21 @@ class UnseamedPreviewWriteError(BaseException):
     """
 
 
+_QUIET: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hook-leaf-kept-quiet", default=False
+)  # a dry run names none
+
+
+@contextmanager
+def leaf_names_quiet() -> Iterator[None]:
+    """A read-only command names no kept -g plain-name entry: the real run does."""
+    token = _QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(token)
+
+
 @contextmanager
 def previewing() -> Iterator[None]:
     """Run integrators to preview what install would change, writing nothing (#5541).
@@ -359,12 +374,29 @@ def _is_real_dir(path: Path) -> bool:
 
 
 def write_text_lf(path: Path, data: str) -> None:
-    """:func:`apm_cli.utils.atomic_io.write_text_lf` through the seam."""
+    """:func:`apm_cli.utils.atomic_io.write_text_lf` through the seam.
+
+    A frozen user-scope install keeps a file an earlier link spelling wrote
+    (``retired_renders.keeps_link_spelling``, #7410): agents (Codex ``.toml`` ones too)
+    and commands as well as skills, through the one owner.
+    """
     if _previewing:
         return
-    record_before_write(path, expected=_text_hash(data, lf=True), size=_text_size(data, lf=True))
+    expected = _text_hash(data, lf=True)  # also the content hash the lock records (LF text)
+    if _kept_as_earlier_spelling(Path(path), data, expected):
+        return
+    record_before_write(path, expected=expected, size=_text_size(data, lf=True))
     atomic_io.write_text_lf(path, data)
     record_after_write(path)
+
+
+def _kept_as_earlier_spelling(path: Path, data: str, data_hash: str) -> bool:
+    from apm_cli.install.retired_renders import LINK_SPELLING_SUFFIXES, keeps_link_spelling
+
+    if path.suffix not in LINK_SPELLING_SUFFIXES:
+        return False
+
+    return keeps_link_spelling(path, data, data_hash)
 
 
 def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:

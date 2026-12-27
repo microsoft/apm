@@ -195,6 +195,18 @@ class ProvenanceKeySet:
 
 
 @dataclass(frozen=True)
+class CompanionReader:
+    """A documented reader that is not a registry target but reads its target's folders.
+
+    The skill read-overlap note names it like a harness; the native scan never
+    reads its rows (they describe what it sees, not what the target reads).
+    """
+
+    name: str
+    sources: tuple[ReaderSource, ...]
+
+
+@dataclass(frozen=True)
 class ReaderRecord:
     """Everything APM knows a harness documents reading, plus what it cannot see."""
 
@@ -205,6 +217,7 @@ class ReaderRecord:
     never_scan: tuple[str, ...] = ()
     is_harness: bool = True
     doc_checked: str = DOC_CHECKED
+    companions: tuple[CompanionReader, ...] = ()
 
 
 # -- shorthand -----------------------------------------------------------------
@@ -440,6 +453,7 @@ _GH_SERVER = (
     "https://docs.github.com/en/copilot/how-tos/administer-copilot/use-managed-settings/get-started"
 )
 _VSC_PROMPTS = "https://code.visualstudio.com/docs/copilot/customization/prompt-files"
+_VSC_SKILLS = "https://code.visualstudio.com/docs/agents/reference/agent-skills-reference"
 _CPH = "${COPILOT_HOME:-~/.copilot}"
 _GH_PROJECT_MCP = ".github/mcp.json"  # architecture-authority-exempt: read-only reader record
 _GH_USER_MCP = f"{_CPH}/mcp-config.json"  # architecture-authority-exempt: read-only reader record
@@ -553,6 +567,18 @@ _COPILOT = ReaderRecord(
     ),
     # R-only (APM's canvas integrator); ruled: never scanned for non-APM items.
     never_scan=(".github/extensions", "~/.copilot/extensions"),
+    # VS Code's Local sessions (#7225), "Skill locations": deprecated by VS Code,
+    # to be removed in February 2027; drop this entry when that harness goes.
+    companions=(
+        CompanionReader(
+            "VS Code (Local sessions)",
+            sources=(
+                ReaderSource(_U, "skills", "~/.copilot/skills", "skill-dirs", _VSC_SKILLS),
+                ReaderSource(_U, "skills", "~/.claude/skills", "skill-dirs", _VSC_SKILLS),
+                ReaderSource(_U, "skills", "~/.agents/skills", "skill-dirs", _VSC_SKILLS),
+            ),
+        ),
+    ),
 )
 
 # copilot-app / copilot-cowork --------------------------------------------------
@@ -1473,6 +1499,15 @@ _ALL: tuple[ReaderRecord, ...] = (
 
 READERS: Mapping[str, ReaderRecord] = MappingProxyType({record.target: record for record in _ALL})
 """Reader records keyed like ``KNOWN_TARGETS``."""
+
+
+def reader_sources(target: str) -> tuple[tuple[str, tuple[ReaderSource, ...]], ...]:
+    """*target*'s own sources under its name, then each companion's under the companion's."""
+    record = READERS.get(target)
+    if record is None:
+        return ((target, ()),)
+    return ((target, record.sources), *((c.name, c.sources) for c in record.companions))
+
 
 PROVENANCE_KEYSETS: tuple[ProvenanceKeySet, ...] = (
     ProvenanceKeySet(

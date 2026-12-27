@@ -618,8 +618,8 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         if not writers or not writers <= personal:
             continue
         if not conflict.untrusted:
-            for name in writers:
-                dropped.setdefault(name, []).append(conflict.path)
+            for name in writers:  # the path, and the skill folder it moves aside with (#7712)
+                dropped.setdefault(name, []).append((conflict.path, conflict.directory))
         elif _team_owner(conflict.path, owners) is not None:
             # INT (c), #5955: a personal file that would replace a team-owned one at
             # the same path is refused; the team's bytes are never changed.
@@ -629,8 +629,89 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
         return False
     ctx.targets = [t for t in ctx.targets if t.name not in {*dropped, *collided}]
     ctx.personal_targets = tuple(t for t in ctx.personal_targets if t not in {*dropped, *collided})
-    name_conflict_withholds(ctx.logger, dropped, collided)
+    name_conflict_withholds(
+        ctx.logger, dropped, collided, legacy=bool(getattr(ctx, "legacy_skill_paths", False))
+    )
     return True
+
+
+def _deploy_roots(name: str, *, legacy_skill_paths: bool = False) -> tuple[str, ...]:
+    """The project folders harness *name* deploys into: its root and each primitive's,
+    in the effective skill layout (``--legacy-skill-paths`` moves skills home)."""
+    from apm_cli.install.overlay_cross_read import _primitive_folder
+    from apm_cli.integration.skill_layout import resolve_skill_layout
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    target = KNOWN_TARGETS.get(name)
+    if target is None:
+        return ()
+    (target,) = resolve_skill_layout([target], legacy_skill_paths=legacy_skill_paths)
+    roots = {target.root_dir.rstrip("/")} if target.root_dir else set()
+    roots.update(_primitive_folder(target, prim) for prim in target.primitives)
+    return tuple(sorted(root for root in roots if root and root != "."))
+
+
+def _checked_roots(name: str, legacy_skill_paths: bool) -> tuple[str, ...]:
+    """The folders the install validates or writes for harness *name* (#7700).
+
+    Target roots are validated in the default skill layout before
+    ``--legacy-skill-paths`` moves skills home, so a legacy run checks both layouts.
+    """
+    roots = set(_deploy_roots(name))
+    if legacy_skill_paths:
+        roots.update(_deploy_roots(name, legacy_skill_paths=True))
+    return tuple(sorted(roots))
+
+
+def withhold_symlinked_personal(ctx) -> tuple[str, ...]:
+    """Withhold a detected personal harness whose deploy root is a symlink (#7633):
+    deployment refuses to write through a link, and a personal harness never
+    fails the team install, so it is skipped under one [!] naming the link and
+    the remedy. A root the team also deploys into stays the team's refusal; a
+    ``--target`` harness is judged with the team, and with no team beside it
+    the refusal stands, as with policy."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    split = getattr(ctx, "target_split", None)
+    team = tuple(getattr(split, "team", ()) or ())
+    if not personal or not team or ctx.personal_source == SOURCE_FLAG:
+        return ()
+    from apm_cli.utils.path_security import first_symlink_component
+
+    legacy = bool(getattr(ctx, "legacy_skill_paths", False))
+    team_roots = {root for name in team for root in _checked_roots(name, legacy)}
+    withheld: dict[str, str] = {}
+    for name in personal:
+        for root in _checked_roots(name, legacy):
+            try:
+                linked = first_symlink_component(ctx.project_root, ctx.project_root / root)
+            except (OSError, ValueError):
+                linked = None  # uninspectable: the deploy's own refusal names it
+            if linked is None:
+                continue
+            linked_rel = linked.relative_to(ctx.project_root).as_posix()
+            # Exempt only a link the team itself deploys through: the link is a
+            # verified team path or an ancestor of one. A personal root merely
+            # sharing a team root's prefix is not the team's refusal.
+            if any(
+                team_root == linked_rel or team_root.startswith(linked_rel + "/")
+                for team_root in team_roots
+            ):
+                continue
+            withheld[name] = linked_rel
+            break
+    if not withheld:
+        return ()
+    ctx.personal_targets = tuple(name for name in personal if name not in withheld)
+    ctx.personal_source = ctx.personal_source if ctx.personal_targets else ""
+    ctx.targets = [t for t in getattr(ctx, "targets", []) if t.name not in withheld]
+    if ctx.logger:
+        for name, linked in withheld.items():
+            ctx.logger.warning(
+                f"Not deploying personal harness {name}: {linked} is a symlink, so APM "
+                f"cannot write through it. Replace it with a regular directory, or run "
+                f"`apm targets remove {name} --local`."
+            )
+    return tuple(withheld)
 
 
 def keep_edited_promoted(ctx, conflicts) -> list:
@@ -762,8 +843,12 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             # Own .apm/ outputs reconcile every run (`local`): a removed source is retired.
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
-        # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())})
+        # Local .apm/ outputs of this run are routed next (route_personal_local). A member
+        # this run kept on disk unwritten (its folder kept for an edit) is still shipped (#7911).
+        kept = getattr(ctx, "kept_deployed_values", None) or ()
+        retired = retire_personal(
+            root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())}, kept=kept
+        )
         name_kept_personal(ctx, retired)
         from apm_cli.core.receipt_orphans import release_team_replaced
 

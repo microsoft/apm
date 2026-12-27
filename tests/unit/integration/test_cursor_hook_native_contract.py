@@ -138,6 +138,19 @@ def test_cursor_install_emits_native_events_and_flat_handlers(tmp_path: Path) ->
     assert json.loads(result.display_payloads[0]["rendered_json"])["hooks"] == shown
 
 
+def test_cursor_writes_claude_multiedit_guard_as_write(tmp_path: Path) -> None:
+    """Edit, MultiEdit and Write together cover every file change, as Cursor Write does."""
+    command = "echo guard"
+    package = _package(tmp_path, {"PreToolUse": [_nested(command, matcher="Edit|MultiEdit|Write")]})
+    project = tmp_path / "project"
+    (project / ".cursor").mkdir(parents=True)
+
+    HookIntegrator().integrate_hooks_for_target(KNOWN_TARGETS["cursor"], package, project)
+
+    hooks = json.loads((project / ".cursor/hooks.json").read_text())["hooks"]
+    assert [entry["matcher"] for entry in hooks["preToolUse"]] == ["Write"]
+
+
 def test_cursor_refusal_precedes_all_hook_bundle_writes(tmp_path: Path) -> None:
     package = _package(tmp_path, {"preToolUse": [{"command": "echo ok"}]})
     hooks = package.install_path / ".apm/hooks"
@@ -239,6 +252,22 @@ def test_documented_cursor_import_event_mappings(tmp_path: Path, source: str, na
         ("PreToolUse", _nested("echo check", matcher="^Bash$"), "cannot preserve"),
         ("PreToolUse", _nested("echo check", matcher="Write"), "both Claude Edit and Write"),
         ("PreToolUse", _nested("echo check", matcher="Edit"), "both Claude Edit and Write"),
+        ("PreToolUse", _nested("echo check", matcher="MultiEdit"), "both Claude Edit and Write"),
+        (
+            "PreToolUse",
+            _nested("echo check", matcher="Edit|MultiEdit"),
+            "both Claude Edit and Write",
+        ),
+        (
+            "PreToolUse",
+            _nested("echo check", matcher="NotebookEdit|Bash"),
+            "no Cursor tool for 'NotebookEdit'; Claude tool names Cursor can translate: Bash, Read",
+        ),
+        (
+            "PreToolUse",
+            _nested("echo check", matcher="mcp__x__y"),
+            "server-qualified MCP translations are not supported",
+        ),
         ("SessionStart", _nested("echo check", matcher="startup"), "no verified Cursor equivalent"),
         ("preToolUse", {"bash": "echo check"}, "platform-specific"),
         (

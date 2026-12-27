@@ -646,6 +646,13 @@ def ledger_hashes(apm_dir: Path, *prior: bytes | None) -> dict[str, str | None]:
     return ledger
 
 
+def journal_vouched(rel: Any, kind: Any) -> bool:
+    """A deploy-root unit no ledger claims that replay restores on journal-only integrity."""
+    from apm_cli.install.local_bundle_pending import is_kept_sources_file
+
+    return isinstance(rel, str) and is_kept_sources_file(rel, kind)
+
+
 def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[Path]:
     """The deploy journals for *root* a killed install left, whatever their marks.
 
@@ -680,6 +687,29 @@ def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[P
     return left
 
 
+def restore_headline(issues: list[tuple[Path, str]]) -> str:
+    """The headline over the paths a rollback left: their cause and one step (#7473).
+
+    A path kept because a link on its way changed is not locked by a program, so it gets
+    the kept-journal step rather than "close programs" advice.
+    """
+    from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+
+    retained = [path for path, why in issues if why == RETAINED_COPIES_REASON]
+    left = [why for path, why in issues if path not in retained]
+    if retained and left and all(why.startswith("kept: ") for why in left):
+        from apm_cli.install.transaction_journal import kept_journal_remedy
+
+        return (
+            "Some deployed files were kept as they are: a symbolic link on their path stops "
+            f"APM restoring them. {kept_journal_remedy(retained[0])}"
+        )
+    return (
+        "Some deployed files could not be restored. Close programs using them, "
+        "then copy them back from the retained pre-install copies before retrying."
+    )
+
+
 def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
     """Name each path a rollback could not restore and where its copies are kept."""
     if logger is None:
@@ -687,10 +717,7 @@ def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
     if not issues:
         logger.progress("Deployed files restored to their previous state.")
         return
-    logger.warning(
-        "Some deployed files could not be restored. Close programs using them, "
-        "then copy them back from the retained pre-install copies before retrying."
-    )
+    logger.warning(restore_headline(issues))
     for path, reason in issues:
         logger.warning(f"Deploy restore path {path}: {reason}")
 

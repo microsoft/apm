@@ -617,3 +617,68 @@ def test_eviction_never_follows_a_linked_shard(tmp_path: Path) -> None:
 
     assert store.enforce_size_cap(limit=0) == 0
     assert (outside / key).read_bytes() == _TEXT
+
+
+_EXEC_RECORD_FILES = {"a/run.sh": ["a" * 64, "b" * 64], "a/SKILL.md": ["c" * 64, "d" * 64]}
+
+
+@pytest.mark.parametrize(
+    ("modes", "trusted"),
+    [
+        ({"a/run.sh": 0o755}, True),
+        ({"a/run.sh": 0o4755}, False),  # a setuid bit
+        ({"a/run.sh": 0o777}, False),  # wider than the umask allows
+        ({"a/run.sh": 0o775}, False),  # another umask's executable mode
+        ({"a/run.sh": 0o644}, False),  # a plain mode is never a recorded mode
+        ({"a/run.sh": True}, False),  # not an int
+        ({"a/gone.sh": 0o755}, False),  # names no file of the record
+        ({}, False),  # a v2 record names at least one mode
+    ],
+)
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_v2_record_trusts_only_this_processs_executable_mode(modes: dict, trusted: bool) -> None:
+    """#7352 SECURITY: a deploy record names a file's mode only as exactly the mode an
+    executable copy gets here (0o755 under umask 0022); any other value voids the record."""
+    from apm_cli.cache.deploy_store import _valid_record, process_umask
+
+    previous = os.umask(0o022)
+    try:
+        process_umask.cache_clear()
+        record = {"v": 2, "files": _EXEC_RECORD_FILES, "ascii_only": True, "modes": modes}
+        assert (_valid_record(record) is not None) is trusted
+        # v1 carries no mode; one that claims modes is not a record either.
+        assert _valid_record({**record, "v": 1}) is None
+    finally:
+        os.umask(previous)
+        process_umask.cache_clear()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_replay_never_writes_an_executable_file_and_matches_modes_exactly() -> None:
+    """#7352: a missing executable file is never written by a replay, and a present
+    file must keep the mode its record names (plain when it names none)."""
+    from apm_cli.cache.deploy_store import process_umask, replay_mode_matches, replay_writes
+
+    previous = os.umask(0o022)
+    try:
+        process_umask.cache_clear()
+        record = {"v": 2, "files": _EXEC_RECORD_FILES, "modes": {"a/run.sh": 0o755}}
+        assert not replay_writes(record, "a/run.sh")
+        assert replay_writes(record, "a/SKILL.md")
+        assert replay_mode_matches(record, "a/run.sh", 0o755)
+        assert not replay_mode_matches(record, "a/run.sh", 0o644)
+        assert replay_mode_matches(record, "a/SKILL.md", 0o644)
+        assert not replay_mode_matches(record, "a/SKILL.md", 0o755)
+    finally:
+        os.umask(previous)
+        process_umask.cache_clear()
+
+
+def test_without_posix_file_modes_a_replay_judges_bytes_only() -> None:
+    """#7352: where files have no POSIX modes (Windows), no mode declines a replay."""
+    from apm_cli.cache.deploy_store import replay_mode_matches
+
+    record = {"v": 2, "files": _EXEC_RECORD_FILES, "modes": {"a/run.sh": 0o755}}
+    for rel, mode in (("a/run.sh", 0o666), ("a/SKILL.md", 0o444), ("a/SKILL.md", 0o777)):
+        assert replay_mode_matches(record, rel, mode, posix=False)
+        assert not replay_mode_matches(record, rel, mode, posix=True)

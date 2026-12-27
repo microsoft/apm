@@ -18,6 +18,7 @@ from tests.utils.artifact_snapshot import (
     assert_paths_present,
     assert_unchanged,
 )
+from tests.utils.audit_ci_schema import expected_not_run
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -349,6 +350,7 @@ def test_real_pack_output_matches_installed_artifacts_and_identity(
         "passed": len(receipt.audit_report["checks"]),
         "failed": 0,
         "warned": 0,
+        "not_run": expected_not_run(receipt.consumer_lock),
     }
 
 

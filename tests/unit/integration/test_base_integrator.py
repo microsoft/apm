@@ -764,6 +764,19 @@ class TestResolveLinks:
         assert result == "Hello [link](resolved.md)"
         assert count == 1  # 1 original link resolved away
 
+    def test_fragment_sibling_does_not_hide_a_rewrite(self):
+        """#7707 review: counting complete destinations, not path parts."""
+        bi = BaseIntegrator()
+        mock_resolver = MagicMock()
+        mock_resolver.resolve_links_for_installation.return_value = (
+            "[a](resolved/guide.context.md) [b](guide.context.md#intro)"
+        )
+        bi.link_resolver = mock_resolver
+        content = "[a](guide.context.md) [b](guide.context.md#intro)"
+        result, count = bi.resolve_links(content, Path("src.md"), Path("tgt.md"))
+        assert "resolved/guide.context.md" in result
+        assert count == 1
+
 
 # ---------------------------------------------------------------------------
 # should_integrate

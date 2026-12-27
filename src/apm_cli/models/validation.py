@@ -336,6 +336,34 @@ def _apm_yml_declares_dependencies(apm_yml_path: Path) -> bool:
     )
 
 
+def agent_plugin_package(package_dir: Path) -> APMPackage | None:
+    """The package an Agent Plugin folder declares, read through its canonical IR.
+
+    The one reader for every consumer that walks package manifests (#7511): an
+    Agent Plugin's ``apm.yml`` is a config-only sidecar (``includes: []``, no name
+    or version), never a package manifest of its own. ``None`` when *package_dir*
+    is not an Agent Plugin; ``ValueError`` when it is one that cannot be read.
+
+    cost: one stat for folders without a root ``plugin.json``; else one native
+    plugin load, shared by detection and validation.
+    """
+    root = Path(package_dir)
+    if not (root / "plugin.json").is_file():
+        return None
+    native = detect_agent_plugin(root)
+    if native is None:
+        return None
+    detected = detect_package_type(root, agent_plugin_detection=native)
+    if detected[0] is not PackageType.AGENT_PLUGIN:
+        return None
+    validation = validate_apm_package(
+        root, read_only=True, agent_plugin_detection=native, detected=detected
+    )
+    if validation.package is None:
+        raise ValueError("; ".join(validation.errors) or f"invalid Agent Plugin: {package_dir}")
+    return validation.package
+
+
 def validate_apm_package(
     package_path: Path,
     *,

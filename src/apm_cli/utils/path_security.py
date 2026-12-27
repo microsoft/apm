@@ -382,6 +382,7 @@ def owned_link_target(link: Path) -> Path | None:
     As :func:`followed_user_link` judges it without an active command: the
     user owns the link, every hop and the target, and it reaches no APM or
     package tree. Used to replay a journaled write through the same link.
+    Ask :func:`is_user_link` first: a junction is a link too (#7680).
     """
     text = os.path.abspath(link)
     if not user_owned_link(Path(text)) or _reaches_apm_or_package_source(text):
@@ -855,6 +856,8 @@ def _home_spellings() -> tuple[str, str]:
     from apm_cli.core.invocation_memo import invocation_memo
 
     home = os.path.abspath(Path.home()).rstrip(os.sep)
+    if not home:
+        return "", ""
     memo = invocation_memo("path-security-home-spellings")
     if memo is not None and home in memo:
         return home, memo[home]
@@ -862,6 +865,41 @@ def _home_spellings() -> tuple[str, str]:
     if memo is not None:
         memo[home] = real
     return home, real
+
+
+def physical_identity(path: Path) -> object:
+    """``(st_dev, st_ino)`` of *path*, links followed: one folder however it is spelled.
+
+    Its POSIX spelling when it cannot be read or the filesystem reports no
+    inode numbers. The one identity a claim's root is judged by (#7480, #7488).
+    """
+    try:
+        found = os.stat(path)
+    except OSError:
+        return Path(path).as_posix()
+    return (found.st_dev, found.st_ino) if found.st_ino else Path(path).as_posix()
+
+
+def logical_home_path(path: Path, *, allow_home: bool = False) -> Path | None:
+    """*path* rebased from resolved ``HOME`` to configured ``HOME``, or ``None``.
+
+    When ``HOME`` traverses a symlink, paths derived from a resolved root
+    (such as ``ledger.root`` or ``deploy_root``) miss ``USER_LINK_ROOTS``,
+    which keeps the configured ``HOME`` spelling. Callers invoke this only
+    after the normal check would reject, so the common case pays nothing.
+    An empty configured ``HOME`` (``HOME=/``) is never rebased.
+    """
+    if not user_link_policy_active():
+        return None
+    home, real_home = _home_spellings()
+    if not home or not real_home or home == real_home:
+        return None
+    text = os.path.abspath(path)
+    if allow_home and text == real_home:
+        return Path(home)
+    if text.startswith(real_home + os.sep):
+        return Path(home + text[len(real_home) :])
+    return None
 
 
 def _judged_region(text: str, roots: tuple[str, ...]) -> bool:
@@ -1697,11 +1735,22 @@ def is_link_stat(info: os.stat_result) -> bool:
 
 
 def _existing_link(path: Path) -> bool:
-    """:func:`_is_link`, with a missing path counting as no link."""
+    """:func:`_is_link`, with a missing path counting as no link, also one below a
+    regular file (``<file>/hooks``), as ``Path.is_symlink()`` judged it (#7680)."""
     try:
         return _is_link(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
+
+
+def is_user_link(path: Path) -> bool:
+    """Whether *path* is a link a ``-g`` link gate judges with :func:`owned_link_target`.
+
+    A Windows junction counts like a symlink (#7680): ``Path.is_symlink()`` is false for
+    one, so a ``CLAUDE_CONFIG_DIR`` junction into a package skipped the refusal. A missing
+    path, or one below a regular file, is no link.
+    """
+    return _existing_link(path)
 
 
 def linked_component_rel(base_dir: Path, rel: Path) -> str:

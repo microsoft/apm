@@ -110,7 +110,7 @@
     {
       "id": "url-path-containment-decoding",
       "decision": "Symlink-component containment, filesystem-aware (case-insensitive) path containment and strict percent-encoded URL-path decoding",
-      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310); the -g delete link preflight (utils/link_preflight.py, re-exported by path_security) judges links with path_security's verdicts (#7279)",
+      "owner": "utils/path_security.py (has_symlink_component, filesystem_containment, decode_url_path_segments; above every user-link root a component is judged from one lstat of its name, memoized per command and dropped by forget_named, which the write seam and release_held call, so only the closed list of link creators may create links, #5838 D0a); the uninstall in-use hook cwd check (install/local_bundle_hook_cwd.py, consumed by install/local_bundle_hook_trust.py) decides containment through ensure_path_within (#5310); the -g delete link preflight (utils/link_preflight.py, re-exported by path_security) judges links with path_security's verdicts (#7279); a path under a resolved HOME is rebased to the configured HOME only by logical_home_path, which receipt lookup and deploy-path validation call (#7488)",
       "selectors": [
         "src/apm_cli/utils/link_preflight.py",
         "src/apm_cli/utils/path_security.py",
@@ -120,7 +120,8 @@
       "guards": [
         "transport-platform-url-path-security",
         "install-deployment-link-creation-sites",
-        "install-deployment-user-link-roots-from-catalog"
+        "install-deployment-user-link-roots-from-catalog",
+        "transport-platform-logical-home-rebase"
       ]
     },
     {

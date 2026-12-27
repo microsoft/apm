@@ -295,6 +295,119 @@ class TestNoninteractiveEnv:
         assert "GIT_CONFIG_KEY_0" not in env
         assert "GIT_CONFIG_VALUE_0" not in env
 
+    def test_default_preserves_git_config_url_rewrite(self):
+        base = self._base()
+        base.update(
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "url.https://github.com/.insteadOf",
+                "GIT_CONFIG_VALUE_0": "git@github.com:",
+            }
+        )
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+        assert env["GIT_CONFIG_COUNT"] == "1"
+        assert env["GIT_CONFIG_KEY_0"] == "url.https://github.com/.insteadOf"
+        assert env["GIT_CONFIG_VALUE_0"] == "git@github.com:"
+
+    def test_default_strips_helpers_and_auth_while_reindexing_rewrites(self):
+        base = self._base()
+        base.update(
+            {
+                "APM_GIT_HELPER_FENCE_INTENT": "1",
+                "GIT_CONFIG_COUNT": "3",
+                "GIT_CONFIG_KEY_0": "credential.helper",
+                "GIT_CONFIG_VALUE_0": "store",
+                "GIT_CONFIG_KEY_1": "http.extraheader",
+                "GIT_CONFIG_VALUE_1": "Authorization: Bearer secret",
+                "GIT_CONFIG_KEY_2": "url.https://github.com/.insteadOf",
+                "GIT_CONFIG_VALUE_2": "git@github.com:",
+                "GIT_CONFIG_KEY_9": "foo",
+                "GIT_CONFIG_VALUE_9": "bar",
+            }
+        )
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+        assert env["GIT_CONFIG_COUNT"] == "1"
+        assert env["GIT_CONFIG_KEY_0"] == "url.https://github.com/.insteadOf"
+        assert env["GIT_CONFIG_VALUE_0"] == "git@github.com:"
+        for absent in (
+            "GIT_CONFIG_KEY_1",
+            "GIT_CONFIG_VALUE_1",
+            "GIT_CONFIG_KEY_2",
+            "GIT_CONFIG_VALUE_2",
+            "GIT_CONFIG_KEY_9",
+            "GIT_CONFIG_VALUE_9",
+            "APM_GIT_HELPER_FENCE_INTENT",
+        ):
+            assert absent not in env
+
+    def test_default_url_rewrite_is_effective_in_real_git(self, tmp_path):
+        base = {
+            **os.environ,
+            **self._base(),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "url.https://github.com/.insteadOf",
+            "GIT_CONFIG_VALUE_0": "git@github.com:",
+        }
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+        configured = subprocess.run(
+            ["git", "config", "--get", "url.https://github.com/.insteadOf"],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert configured.returncode == 0, configured.stderr
+        assert configured.stdout.strip() == "git@github.com:"
+
+    def test_default_keeps_parameters_url_rewrite_and_strips_its_auth(self):
+        base = self._base()
+        base["GIT_CONFIG_PARAMETERS"] = (
+            "'url.https://github.com/.insteadOf'='git@github.com:' "
+            "'http.extraheader'='Authorization: Bearer inherited-secret' "
+            "'credential.helper'='store'"
+        )
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+        assert env["GIT_CONFIG_PARAMETERS"] == (
+            "'url.https://github.com/.insteadOf'='git@github.com:'"
+        )
+
+    def test_default_drops_parameters_carrying_only_auth(self):
+        base = self._base()
+        base["GIT_CONFIG_PARAMETERS"] = (
+            "'http.extraheader'='Authorization: Bearer inherited-secret' "
+            "'credential.helper'='store'"
+        )
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+        assert "GIT_CONFIG_PARAMETERS" not in env
+
+    def test_default_parameters_url_rewrite_is_effective_in_real_git(self, tmp_path):
+        base = {
+            **os.environ,
+            **self._base(),
+            "GIT_CONFIG_PARAMETERS": (
+                "'url.https://github.com/.insteadOf'='git@github.com:' "
+                "'http.extraheader'='Authorization: Bearer inherited-secret'"
+            ),
+        }
+        env = GitAuthEnvBuilder.noninteractive_env(base)
+
+        def git_config(key: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", "config", "--get-all", key],
+                env=env,
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        rewrite = git_config("url.https://github.com/.insteadOf")
+        header = git_config("http.extraheader")
+        assert rewrite.returncode == 0, rewrite.stderr
+        assert rewrite.stdout.strip() == "git@github.com:"
+        assert "inherited-secret" not in header.stdout
+
 
 # ---------------------------------------------------------------------------
 # subprocess_env_dict

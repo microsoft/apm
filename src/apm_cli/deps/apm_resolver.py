@@ -1552,6 +1552,7 @@ class APMDependencyResolver:
                 if self._apm_modules_dir is not None
                 else None
             ),
+            lockfile=self._existing_lockfile,
         )
 
     def _try_load_dependency_package(

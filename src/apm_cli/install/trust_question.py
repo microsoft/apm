@@ -139,7 +139,9 @@ def ask_trust_before_deploying(
 
         from apm_cli.security.trust import native_declaration
 
-        pending = [native_declaration(d, Path(package_info.install_path)) for d in pending]
+        # Asked only with the gate on: the prompt names every hook the plugin carries.
+        root = Path(package_info.install_path)
+        pending = [native_declaration(d, root, skill_hooks=True) for d in pending]
 
     from apm_cli.security.executables import load_user_executables, prompt_executable_approval
 

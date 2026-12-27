@@ -1,0 +1,19 @@
+{
+  "agent-skills": "Shared skill deployment only; no dedicated skills lifecycle.",
+  "antigravity": "Shared deployment and hook cases do not exercise the full target lifecycle.",
+  "claude": "Shared routing and ownership cases only.",
+  "codex": "The agent description scenarios cover one primitive only.",
+  "copilot": "Shared routing and ownership cases only.",
+  "copilot-app": "Only prompts are deployed; no dedicated prompt lifecycle.",
+  "copilot-cowork": "Shared skill deployment only.",
+  "cursor": "Hook matcher and rule description scenarios cover individual features.",
+  "gemini": "Hook matcher scenarios cover only the hook path.",
+  "grok-bot": "Shared skill deployment only.",
+  "grok-build": "Shared .grok root coverage does not exercise the build target lifecycle.",
+  "grok-cloud": "Shared .grok root coverage does not exercise the cloud target lifecycle.",
+  "hermes": "Shared file restoration and reinstall cases only.",
+  "kiro": "The prompt submit scenario covers hooks only.",
+  "openclaw": "Shared deployment cases only.",
+  "opencode": "Shared file restoration and reinstall cases only.",
+  "windsurf": "Shared instruction and skill cases only."
+}

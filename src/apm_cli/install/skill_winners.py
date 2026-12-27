@@ -761,15 +761,22 @@ def skills_roots() -> frozenset[str]:
 
 
 def member_write_allowed(
-    integrator, entry: str, owner: str, skill_name: str, folder: str = ""
+    integrator, entry: str, owner: str, skill_name: str, folder: str = "", copy=None
 ) -> bool:
     """Whether *owner* may write the skill member *entry* (one lock value).
 
     A replay writes only what the lock records for *owner*. At equal depth each
     member has one writer, the first tied provider (ruling A rank) that ships it
     (:func:`member_writers`), so the first declared keeps SKILL.md and every file
-    it ships while the others' unique members still deploy (#3288, #6300).
+    it ships while the others' unique members still deploy (#3288, #6300). A frozen
+    user-scope install keeps a member an earlier link spelling wrote (#7410); *copy*
+    is the ``(source, destination)`` folder pair.
     """
+    if copy is not None and entry.endswith(".md") and entry.startswith(f"{folder}/"):
+        from apm_cli.integration.skill_adoption import keeps_earlier_link_spelling
+
+        if keeps_earlier_link_spelling(integrator, *copy, entry[len(folder) + 1 :]):
+            return False
     replay = getattr(integrator, "_replay_owners", None)
     if replay is not None and entry in replay:
         # A replay (frozen, audit) restores what the lock records: its per-file owner
@@ -812,6 +819,14 @@ def keeps_skipped_member(integrator, path) -> bool:
     # The same locator codec as the withheld entries (cowork://skills/... for external
     # roots): one O(1) set lookup per member, never a scan of the withheld set (#6693).
     return integrator._skill_path_entry(Path(path), session.root) not in withheld
+
+
+def kept_folder(integrator, source: Path, destination: Path, ignore, owned) -> None:
+    """A folder kept as the user's keeps each member its package still owns (#7697)."""
+    from apm_cli.integration.skill_adoption import keep_shipped_members
+
+    integrator._skill_can_complete = False
+    keep_shipped_members(integrator, source, destination, ignore, owned)
 
 
 def note_member_owners(integrator, entries, owner: str) -> None:

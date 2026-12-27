@@ -1481,6 +1481,49 @@ def test_dropped_target_merge_hook_state_reconciled_fail_safe(tmp_path):
     )
 
 
+@pytest.mark.req("req-lk-021")
+@pytest.mark.parametrize("target_name", ["antigravity", "claude", "codex", "cursor", "gemini"])
+@pytest.mark.parametrize("record", ["malformed", "missing"])
+def test_install_merge_leaves_state_it_cannot_attribute(
+    tmp_path: Path, target_name: str, record: str
+) -> None:
+    """A malformed ownership record is left unmodified and named, and an entry without the
+    consumer's own attribution is preserved, for every merge-hook target (#7843)."""
+    import json
+    from types import SimpleNamespace
+
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS, HookIntegrator
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    target = KNOWN_TARGETS[target_name]
+    package = tmp_path / "apm_modules" / "acme" / "demo"
+    (package / "hooks").mkdir(parents=True)
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]}
+    (package / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="utf-8"
+    )
+    info = SimpleNamespace(install_path=package, package=SimpleNamespace(name="demo"))
+    root = tmp_path / target.root_dir
+    root.mkdir()
+    config = root / _MERGE_HOOK_TARGETS[target_name].config_filename
+    ownership = root / "apm-hooks.json"
+    HookIntegrator().integrate_hooks_for_target(target, info, tmp_path)
+    before = config.read_bytes()
+    assert b"echo hi" in before
+    assert ownership.is_file()
+
+    if record == "missing":
+        ownership.unlink()
+        HookIntegrator().integrate_hooks_for_target(target, info, tmp_path)
+        assert not ownership.exists()  # the entry is preserved, never claimed
+    else:
+        ownership.write_text("{not json", encoding="utf-8")
+        with pytest.raises(ValueError, match=rf"{target.root_dir}/apm-hooks\.json"):
+            HookIntegrator().integrate_hooks_for_target(target, info, tmp_path)
+        assert ownership.read_text(encoding="utf-8") == "{not json"
+    assert config.read_bytes() == before
+
+
 @pytest.mark.req("req-lk-006")
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 def test_frozen_install_preserves_conflicted_lockfile_bytes(

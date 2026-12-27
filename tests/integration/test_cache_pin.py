@@ -186,9 +186,17 @@ def test_sync_markers_warns_on_remote_unpinned_dep(
 
     captured = capsys.readouterr()
     combined = captured.out + captured.err
-    assert "owner/repo" in combined
-    assert "no resolved_commit" in combined
-    assert "apm install" in combined
+    assert combined.isascii()
+    warning_lines = [line for line in combined.splitlines() if line.strip()]
+    assert warning_lines, "expected a warning line"
+    assert warning_lines[0].startswith("[!] ")
+    from apm_cli.core.remediation import REMOTE_DEPENDENCY_UNPINNED
+
+    expected = (
+        f"[!] cache-pin: remote dep 'owner/repo' has no resolved_commit; "
+        f"drift cannot verify its cache freshness. {REMOTE_DEPENDENCY_UNPINNED.sentence()}"
+    )
+    assert expected in " ".join(combined.split())
 
 
 def test_find_unpinned_remote_deps_excludes_local_and_pinned(tmp_path: Path) -> None:

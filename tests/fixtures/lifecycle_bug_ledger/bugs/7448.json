@@ -1,0 +1,26 @@
+{
+  "issue": 7448,
+  "pr": 7479,
+  "fixed_in": "Unreleased",
+  "summary": "Under a strict SSH preference (--ssh without protocol fallback), an SSH key failure on GitHub or GitLab printed HTTPS credential advice first (GitHub: 'No token available ... gh auth login'; GitLab: 'configure SSH keys or a git credential helper'), and the GitLab command-line form said 'not accessible or doesn't exist' without naming SSH. The download, validation and --update preflight owners now print only core/remediation.SSH_KEY_REMEDY ('ssh-add <key-file>') on its own line on every host, as #7430 did for Azure DevOps Services. A strict SSH failure that is not a key failure (host key, refused) names its cause with the host ('SSH connection for <host> failed: ...', the host-key step names ssh-keyscan <host>), and a repository not found over SSH keeps the not-found path, on GitHub, GitLab and Azure DevOps Server (QL ruling on #7479). Review round 2 (Copilot threads on e223e7a5): a known_hosts line number such as 404 is never read as a not-found status, a GitLab repository not found over SSH prints no credential-helper advice, a refused or timed-out SSH connection rejects only that package as main does, and 'publickey' matches anywhere in the offered method list. Review round 3 (Copilot threads on c06e7bfa): the SSH-only not-found reading applies to strict plans only, so a fallback plan keeps main's message for the same reply, and the GitLab shorthand resolver keeps probing past a refused SSH candidate (a path-specific insteadOf may route a later one elsewhere) and names the first connection cause only when none resolves.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_strict_ssh_key_failure_on_github_and_gitlab_names_only_the_ssh_remedy",
+    "tests/unit/deps/test_bare_cache_clone_failure.py::test_strict_ssh_key_failure_prints_only_the_ssh_remedy",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_strict_ssh_failure_of_any_cause_on_other_hosts_names_it_and_converges",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_ado_server_strict_ssh_key_failure_names_only_the_ssh_remedy",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_strict_ssh_host_key_failure_names_the_host_key_whatever_the_known_hosts_line",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_strict_ssh_connection_failure_rejects_only_that_package",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_strict_ssh_repository_not_found_on_other_hosts_keeps_the_not_found_path",
+    "tests/lifecycle/security/test_github_ssh_private_package.py::test_private_github_package_under_ssh_names_only_the_ssh_remedy",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_strict_ssh_shorthand_resolves_past_a_refused_candidate",
+    "tests/integration/test_ado_ssh_transport_lifecycle.py::test_fallback_plan_method_list_refusal_keeps_mains_message"
+  ],
+  "why_missed": "The SSH remedy cells covered Azure DevOps Services only (#7430); GitHub and GitLab strict SSH key failures were pinned as byte-equal-to-main controls, so their HTTPS credential advice was recorded as expected output instead of being refused.",
+  "negative_control": "Re-measured with this head's tests (75053000). Against main 536bf900 src (APM_BINARY_PATH child 1.0.1 (536bf900ce), apm_cli under a worktree whose src .py hash equals git archive 536bf900 src) and against a pip-installed apm-cli 1.0.0 child, all 36 integration cells fail (36 failed, 0 passed on each): GitHub prints 'No token available ... gh auth login' before the SSH remedy, GitLab prints credential-helper advice and the command-line form says 'not accessible or doesn't exist', and the other-host host-key and refused cells do not name the cause with the host. The in-process unit cell fails on 536bf900 src for github and gitlab (2 failed, 1 passed: ado). On this head all 36 integration cells and 3 unit cells pass and converge over SSH once the key is accepted. First measured on main 6f0a7b47 src. Round 2 cells (40: 30 known_hosts-line rows, 4 connection rows, 4 not-found rows, 2 egress rows): main 791e1161 child 36 failed / 4 passed, head e223e7a5 src 12 failed / 28 passed (the 6 known_hosts:404 rows, the 2 not-found download rows, the 4 connection rows), this head 40 passed. Round 3 cells (3 integration + 1 unit): head c06e7bfa src 3 failed / 1 passed (the fallback not-found row, the refused-then-reachable shorthand row, the all-refused unit cell; the method-list control passes), main 007144dd child 3 passed on the integration cells, this head 4 passed."
+}

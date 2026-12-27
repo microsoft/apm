@@ -163,7 +163,9 @@ class VersionEntry:
     published_at: str
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> VersionEntry:
+    def from_dict(cls, payload: Any) -> VersionEntry:
+        if not isinstance(payload, Mapping):
+            raise RegistryError(f"malformed version entry (not an object): {payload!r}")
         version = payload.get("version")
         digest = payload.get("digest")
         if not isinstance(version, str) or not version:

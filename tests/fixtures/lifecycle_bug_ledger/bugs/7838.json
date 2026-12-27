@@ -1,0 +1,27 @@
+{
+  "issue": 7838,
+  "pr": 7885,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, when a withdrawn approval retired a hook config or script the user had edited, and the tool's folder (COPILOT_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME) was outside the home folder, apm install -g renamed the file to <file>.disabled in place instead of saving it under ~/.apm/disabled-hooks/. It replaced a file of that name without a word, so a second withdrawal lost the first saved copy. Such a file is recorded as an absolute path, and move_aside in install/local_bundle_hook_configs.py joined it, drive included, to the save folder: on Windows the drive replaces the folder. It now drops the drive and checks with path_security.ensure_path_within that the saved path stays in the folder made for that move. The default folders save edited files as before.",
+  "failure_modes": [
+    "ownership",
+    "portability"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_each_withdrawal_saves_the_edited_files_of_tool_folders_outside_home[same-drive]",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_each_withdrawal_saves_the_edited_files_of_tool_folders_outside_home[another-drive]",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root[copilot-home-revoke-edited]",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root[copilot-home-revoke-unhashed]",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root[copilot-home-deny-edited]",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root[copilot-home-deny-unhashed]",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_a_user_scope_config_edit_survives_retirement_under_any_copilot_root[copilot-home-drop-unhashed]",
+    "tests/integration/test_local_bundle_hook_config_edits_lifecycle.py::test_an_unhashed_script_outside_the_deploy_root_is_moved_aside_on_revocation[copilot-home]",
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_move_aside_keeps_an_absolute_row_below_its_own_folder",
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_move_aside_refuses_a_row_that_leaves_its_folder"
+  ],
+  "why_missed": "The copilot-home cells ran only on the Linux and macOS jobs, where an absolute path has no drive. No cell withdrew an approval twice, or kept a file of the user's own next to the edited one.",
+  "negative_control": "On main 5921a30db4 on Windows, the six copilot-home cells above and both cells of the new test fail, and the other four copilot-home cells ([revoke-unedited], [deny-unedited], [drop-unedited], [drop-edited]) pass as controls; both unit tests fail. Mutation: keep the drive -> test_move_aside_keeps_an_absolute_row_below_its_own_folder red; skip the containment check -> test_move_aside_refuses_a_row_that_leaves_its_folder red."
+}

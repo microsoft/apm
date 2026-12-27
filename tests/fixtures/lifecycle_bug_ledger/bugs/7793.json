@@ -1,0 +1,18 @@
+{
+  "issue": 7793,
+  "pr": 7922,
+  "fixed_in": "Unreleased",
+  "summary": "At user scope, when the user edited a deployed Copilot hook file and the package changed it too, apm install -g exited 1 but still rewrote apm.lock.yaml, and wrote the package's changed skill with its receipt. The commit gate's overwrite plan (install/commit_gate.py, install/gated_primitives.py) planned hook files for Kiro only, so the refusal came from the Copilot writer after the first write. The gate now plans Copilot hook files too (integration/copilot_hook_paths.py plan_copilot_hooks), at user scope; a project install keeps the edited file and records what else it wrote (R115).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_refused_hook_file_writes_nothing_lifecycle.py::test_an_edited_copilot_hook_file_refuses_before_any_write",
+    "tests/integration/test_refused_hook_file_writes_nothing_lifecycle.py::test_a_copilot_hook_change_without_an_edit_still_installs"
+  ],
+  "why_missed": "The Copilot cell added for #7743 compared the hook files and left apm.lock.yaml out, and its package had no other primitive that could be written.",
+  "negative_control": "On main e843f17f the hook-only and hook-and-skill cells fail: the refused run rewrites apm.lock.yaml, and the changed skill. Mutation: empty _USER_SCOPE_HOOK_TARGETS; the same cells go red again."
+}

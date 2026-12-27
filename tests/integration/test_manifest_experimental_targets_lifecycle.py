@@ -130,6 +130,10 @@ def test_compile_reads_the_declaration_through_the_same_gate(
 ) -> None:
     """A non-install reader accepts the enabled target and refuses the disabled one alike."""
     world = _World(tmp_path, apm_binary_path, "openclaw", "project")
+    # Compile content, so the accepted dry run compiles as `apm compile` would (#7428).
+    rule = world.project / ".apm" / "instructions" / "x.instructions.md"
+    rule.parent.mkdir(parents=True)
+    rule.write_text('---\napplyTo: "**"\n---\nRule.\n', encoding="utf-8")
 
     refused = world.apm("compile", "--dry-run")
     assert refused.returncode == 2, _evidence(refused)

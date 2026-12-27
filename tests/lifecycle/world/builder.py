@@ -225,6 +225,12 @@ def build_template(base: Path) -> World:
     shared = base.parent / f"shared-{base.name}"
     shared.mkdir()
     isolated = IsolatedApmEnvironment.create(base, base_env=dict(os.environ))
+
+    # Keep lifecycle world permissions independent of the process umask.
+    if os.name == "posix":
+        for directory in (base, isolated.home, isolated.config_root):
+            directory.chmod(0o755)
+
     authored = author_packages(isolated.package_root)
     repositories = _publish(shared, isolated.subprocess_env(), authored)
     services = WorldServices(repositories).start(shared / "services")

@@ -543,10 +543,16 @@ def test_user_scope_still_names_the_users_entry_in_a_shared_config(
     mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
     doc["hooks"].setdefault("PreToolUse", []).append(mine)
     shared.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    if record == "missing":
-        shared.sidecar.unlink()
-    else:
+    if record == "corrupt":
+        # #7843: refused by name with the shared config untouched, until the printed step.
         shared.sidecar.write_text("{not json", encoding="utf-8")
+        before = shared.config.read_bytes()
+        refused = shared.world.apm("install", "-g", cwd=shared.home, expect=None)
+        refusal = " ".join((refused.stdout + refused.stderr).split())
+        assert refused.returncode != 0, refusal
+        assert "Fix or remove" in refusal and shared.sidecar.name in refusal, refusal
+        assert shared.config.read_bytes() == before
+    shared.sidecar.unlink()
 
     result = shared.apm("install", "-g")
 

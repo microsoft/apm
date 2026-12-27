@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import contextvars
 import hashlib
 import json
 import logging
@@ -60,6 +59,8 @@ from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     remote_https_port,
 )
 from .discovery_support import (
+    _SELECTED_CHAIN,
+    SELECTED_ORIGIN,
     PolicyFetchResult,
     _cache_key,
     _CacheEntry,
@@ -73,6 +74,10 @@ from .discovery_support import (
     _strip_source_prefix,
     _unsupported_schema,
     merged_outcome,
+    policy_flag_scope,
+    raw_policy_fetch_error,
+    reset_selected_chain,
+    selected_chain_tokens,
     with_admin_layer,
 )
 from .explicit_source import (
@@ -269,6 +274,7 @@ def discover_policy_with_chain(
     additive_sources: tuple[str, ...] = (),
     no_cache: bool = False,
     cache_only: bool = False,
+    policy_flag: str = "--policy",
 ) -> PolicyFetchResult:
     """Discover policy with full inheritance chain resolution.
 
@@ -326,14 +332,15 @@ def discover_policy_with_chain(
         if pin is not None:
             expected_hash = pin.normalized
 
-    fetch_result, selected_failed = _discover_base(
-        project_root,
-        expected_hash,
-        policy_override,
-        no_cache=no_cache,
-        cache_only=cache_only,
-        tolerate_errors=bool(additive_sources),
-    )
+    with policy_flag_scope(policy_flag):
+        fetch_result, selected_failed = _discover_base(
+            project_root,
+            expected_hash,
+            policy_override,
+            no_cache=no_cache,
+            cache_only=cache_only,
+            tolerate_errors=bool(additive_sources),
+        )
     if selected_failed:
         # An unusable APM_POLICY_SOURCE blocks; nothing composes over it.
         return fetch_result
@@ -351,13 +358,14 @@ def discover_policy_with_chain(
     selected = not policy_override and _selected_project_source(project_root) is not None
     token = _SELECTED_CHAIN.set(selected)
     try:
-        return compose_explicit_policy(
-            fetch_result,
-            lambda src: _discover_one_with_chain(
-                project_root, None, src, no_cache=no_cache, cache_only=cache_only
-            ),
-            additive_sources=additive_sources,
-        )
+        with policy_flag_scope("--policy-add" if additive_sources else policy_flag):
+            return compose_explicit_policy(
+                fetch_result,
+                lambda src: _discover_one_with_chain(
+                    project_root, None, src, no_cache=no_cache, cache_only=cache_only
+                ),
+                additive_sources=additive_sources,
+            )
     finally:
         _SELECTED_CHAIN.reset(token)
 
@@ -383,9 +391,7 @@ def _discover_base(
 
         from .selected_source import selection_origin
 
-        # APM_POLICY_SOURCE (or, at user scope, the policy-source key) replaces
-        # Git-remote discovery (#5547, #3703): the pin covers its leaf, and an
-        # unusable source blocks with no fallback.
+        # APM_POLICY_SOURCE (or the user policy-source key) replaces discovery (#5547, #3703).
         with selection_origin(user_scope=not policy_discovery_uses_git_remote(project_root)):
             result = _discover_selected_source(
                 project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
@@ -402,13 +408,6 @@ def _discover_base(
             raise
         result = discovery_failure_result(exc)
     return result, False
-
-
-# True while the chain of the APM_POLICY_SOURCE selection resolves: its parents
-# may not use Git-remote discovery. A replacing --policy keeps its own rules.
-_SELECTED_CHAIN: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "apm_selected_policy_chain", default=False
-)
 
 
 def _selected_project_source(project_root: Path) -> str | None:
@@ -439,7 +438,7 @@ def _discover_selected_source(
         unsupported_selected_source,
     )
 
-    token = _SELECTED_CHAIN.set(True)
+    tokens = selected_chain_tokens()
     try:
         reason = unsupported_selected_source(ref)
         if reason is not None:
@@ -457,7 +456,7 @@ def _discover_selected_source(
         failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
         return selected_source_failure(failed, ref)
     finally:
-        _SELECTED_CHAIN.reset(token)
+        reset_selected_chain(tokens)
     if result.outcome == "hash_mismatch" or not is_usable(result):
         return selected_source_failure(result, ref)
     # Named at every verbosity, like an explicit --policy source.
@@ -1254,7 +1253,9 @@ def _fetch_from_url(
                 f"Refusing HTTP redirect ({resp.status_code}) from {safe_url} to {location}"
             )
         elif resp.status_code != 200:
-            fetch_error = f"HTTP {resp.status_code} fetching {safe_url}"
+            fetch_error = raw_policy_fetch_error(
+                resp.status_code, url, safe_url, SELECTED_ORIGIN.get()
+            )
         else:
             content = resp.text
     except requests.exceptions.Timeout:

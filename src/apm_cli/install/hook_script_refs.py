@@ -383,12 +383,12 @@ def hook_commands(document: Any) -> list[str]:
     try:
         commands = [declared.command for declared in parse_hook_source(document).commands]
     except HookContractError:
-        commands = list(_every_command_field(document))
+        commands = list(every_hook_command_field(document))
     # Raw text: the matcher reads backslash escapes (#5106).
     return commands
 
 
-def _every_command_field(node: Any) -> Iterator[str]:
+def every_hook_command_field(node: Any) -> Iterator[str]:
     """Every hook command field anywhere in a document the grammar cannot read."""
     from apm_cli.hook_contract import HOOK_COMMAND_KEYS
 
@@ -397,7 +397,7 @@ def _every_command_field(node: Any) -> Iterator[str]:
             if key in HOOK_COMMAND_KEYS and isinstance(value, str):
                 yield value
             else:
-                yield from _every_command_field(value)
+                yield from every_hook_command_field(value)
     elif isinstance(node, list):
         for item in node:
-            yield from _every_command_field(item)
+            yield from every_hook_command_field(item)

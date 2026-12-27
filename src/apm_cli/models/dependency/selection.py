@@ -65,6 +65,7 @@ class ManifestSelectionIndex:
         self._by_identity: dict[str, list[tuple[int, object]]] = {}
         self._unparsed: dict[str, list[tuple[int, object]]] = {}
         self._local_by_key: dict[str, list[tuple[int, object]]] = {}
+        self._declared_local_aliases: set[str] = set()
         for index, entry in enumerate(manifest_dependencies):
             try:
                 dependency = parse_dependency_entry(entry)
@@ -76,7 +77,9 @@ class ManifestSelectionIndex:
             if dependency.is_local:
                 key = dependency.get_unique_key()
                 self._local_by_key.setdefault(key, []).append((index, entry))
+                self._declared_local_aliases.add(dependency.repo_url)
         self._locked_local: dict[str, set[str]] = {}
+        self._lockfile = lockfile
         locked_dependencies = getattr(lockfile, "dependencies", None)
         if isinstance(locked_dependencies, dict):
             for dependency in locked_dependencies.values():
@@ -88,6 +91,19 @@ class ManifestSelectionIndex:
                     continue
                 repo_url = getattr(dependency, "repo_url", None)
                 self._locked_local.setdefault(repo_url, set()).add(key)
+
+    def knows_local(self, package: str) -> bool:
+        """Whether a lock row (any source, by key or repo_url) or a declared local entry
+        (by key or alias) answers to *package*."""
+        if package in self._local_by_key or package in self._declared_local_aliases:
+            return True
+        locked = getattr(self._lockfile, "dependencies", None)
+        if not isinstance(locked, dict):
+            return False
+        # Read only on this miss path: one pass over the lock rows, any source.
+        return package in locked or any(
+            getattr(dependency, "repo_url", None) == package for dependency in locked.values()
+        )
 
     def select(self, package: str) -> DependencySelection:
         """Select exactly one manifest entry for *package* (see the module function)."""
@@ -111,6 +127,20 @@ class ManifestSelectionIndex:
         for index, entry in aliased:
             matched.setdefault(index, entry)
         return _selection_from_matches(list(matched.values()))
+
+
+def local_key_known(
+    package: str, manifest_dependencies: list[object], lockfile: object | None
+) -> bool:
+    """Whether a ``_local/`` *package* names anything: a manifest selection, a lock row
+    or a declared local entry.
+
+    Unknown to all, an uninstall has nothing to map or repair (#7534).
+    """
+    index = ManifestSelectionIndex(manifest_dependencies, lockfile)
+    if index.select(package).status is not DependencySelectionStatus.NOT_FOUND:
+        return True
+    return index.knows_local(package)
 
 
 def select_marketplace_declaration(

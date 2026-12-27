@@ -3,8 +3,9 @@
 Install writes a skill to every folder its selected targets deploy to, and some
 harnesses read more than one of those folders (Cursor and OpenCode also read
 ``~/.claude/skills``). The folders a harness reads come from the cited reader
-records (``lens.readers.records``), never a second table; the folders compared
-are the ones this run actually deployed each skill to.
+records (``lens.readers.records``), never a second table, and a record's
+companion readers are named like harnesses (#7225); the folders compared are
+the ones this run actually deployed each skill to.
 """
 
 from __future__ import annotations
@@ -75,14 +76,12 @@ def _may_double(entries: Iterable[str], root: Path) -> bool:
     return False
 
 
-def _user_skill_reads(harness: str, scan_context: object) -> dict[str, str]:
-    """The user-scope skill folders *harness* documents reading: path -> ``~/`` display."""
-    from apm_cli.lens.readers.records import READERS
+def _user_skill_reads(sources: Iterable[Any], scan_context: object) -> dict[str, str]:
+    """The user-scope skill folders *sources* document reading: path -> ``~/`` display."""
     from apm_cli.lens.readers.sources import resolve
 
-    record = READERS.get(harness)
     reads: dict[str, str] = {}
-    for source in record.sources if record is not None else ():
+    for source in sources:
         if source.scope != "user" or source.kind != "skills":
             continue
         for root in resolve(source, scan_context) or ():
@@ -100,6 +99,7 @@ def skill_read_overlap(
     platform: str,
 ) -> str | None:
     """One line naming each harness that reads a deployed skill from two folders, or None."""
+    from apm_cli.lens.readers.records import reader_sources
     from apm_cli.lens.readers.sources import ScanContext
 
     entries = tuple(entries)
@@ -114,7 +114,11 @@ def skill_read_overlap(
         platform=platform,
         harnesses=selected,
     )
-    reads_by_harness = {harness: _user_skill_reads(harness, scan_context) for harness in selected}
+    reads_by_harness = {
+        name: _user_skill_reads(sources, scan_context)
+        for harness in selected
+        for name, sources in reader_sources(harness)
+    }
     by_skill, representative = _skill_folders(
         entries, root, (path for reads in reads_by_harness.values() for path in reads)
     )

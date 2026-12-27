@@ -37,6 +37,7 @@ _POLICY = (
     "dependencies:\n  deny:\n    - contoso/forbidden\n"
 )
 _WARNING = "Bundle MCP config deploys ***REDACTED***"
+_FAILED_WARNING = "Bundle MCP config holds ***REDACTED***"
 _REMEDY = "Re-pack the bundle with APM 1.0.1 or later"
 
 
@@ -241,8 +242,9 @@ def test_the_sentinel_warning_names_a_written_server_when_a_later_write_fails(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#7356: the bundle's servers are written to Claude, then the Cursor write fails
-    (its config path is a folder). The install fails, and the servers it did write
-    with the sentinel are still named, in exactly one warning."""
+    (its config path is a folder). The install fails and puts Claude's config back
+    (#7290). The servers it wrote with the sentinel are still named, in exactly one
+    warning that says what the rerun deploys, not that anything stays written."""
     world = _World(tmp_path, apm_binary_path)
     manifest = {"name": "consumer", "version": "1.0.0", "targets": ["claude", "cursor"]}
     (world.consumer / "apm.yml").write_text(yaml.safe_dump(manifest), "utf-8")
@@ -255,12 +257,18 @@ def test_the_sentinel_warning_names_a_written_server_when_a_later_write_fails(
 
     assert result.returncode != 0, _evidence(result)
     assert (result.stdout + result.stderr).isascii(), _evidence(result)
-    written = json.loads((world.consumer / ".mcp.json").read_text(encoding="utf-8"))
-    assert written["mcpServers"]["srv-red"]["headers"] == _RED_HEADER, _evidence(result)
+    assert not (world.consumer / ".mcp.json").exists(), _evidence(result)
     output = _words(result)
-    assert output.count(_WARNING) == 1, _evidence(result)
-    named = output.split(_WARNING, 1)[1].split(" Re-pack", 1)[0]
-    assert named.endswith("that text: srv-red.headers.X-Api-Key."), output
+    assert "Deployed files restored to their previous state." in output, output
+    # Nothing stays written, so the warning names the placeholder, not a deploy (#7290).
+    assert _WARNING not in output, output
+    assert output.count(_FAILED_WARNING) == 1, _evidence(result)
+    assert (
+        _FAILED_WARNING + ", the placeholder its packer wrote in place of a value: "
+        "srv-red.headers.X-Api-Key. When a rerun of this failed install succeeds, the "
+        "server receives that text unless you re-pack the bundle with APM 1.0.1 or later, "
+        "which keeps ${VAR} references, or set the real value in your MCP configuration."
+    ) in output, output
     # The printed remedy: fix the failed runtime's config and rerun the same install.
     assert "rerun the original install command" in output, output
     (world.consumer / ".cursor" / "mcp.json").rmdir()
@@ -268,5 +276,7 @@ def test_the_sentinel_warning_names_a_written_server_when_a_later_write_fails(
     assert rerun.returncode == 0, _evidence(rerun)
     cursor = json.loads((world.consumer / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
     assert cursor["mcpServers"]["srv-red"]["headers"] == _RED_HEADER, _evidence(rerun)
+    claude = json.loads((world.consumer / ".mcp.json").read_text(encoding="utf-8"))
+    assert claude["mcpServers"]["srv-red"]["headers"] == _RED_HEADER, _evidence(rerun)
     # The rerun writes srv-red to Cursor, so it names it once more.
     assert _words(rerun).count(_WARNING) == 1, _evidence(rerun)

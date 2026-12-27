@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlparse
 
 import pytest
 
@@ -75,7 +76,18 @@ def _make_dep(
     dep.is_virtual = is_virtual
     dep.virtual_path = virtual_path
     dep.source = "github"
+    # Unset, so the plain declared and locked branches run, not the alias ones.
+    dep.alias = None
+    dep.replacement = None
+    dep.host_type = None
+    dep.get_canonical_dependency_string.return_value = key
     return dep
+
+
+def _install(modules: Path, rel: str) -> None:
+    package = modules / rel
+    package.mkdir(parents=True)
+    (package / APM_YML_FILENAME).write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
 
 
 def _make_pkg_dict(
@@ -115,6 +127,7 @@ class TestResolveScopeDepsADO:
         apm_dir = tmp_path
         modules = apm_dir / APM_MODULES_DIR
         modules.mkdir()
+        _install(modules, "org/project/repo/sub")
 
         dep = _make_dep(
             key="org/project/repo/sub",
@@ -145,15 +158,18 @@ class TestResolveScopeDepsADO:
             mock_lf_instance.dependencies = {}
             mock_lf.read.return_value = mock_lf_instance
 
-            installed, _orphaned = _resolve_scope_deps(apm_dir, logger)
-        # No crash; declared_sources was populated
-        assert installed is not None
+            installed, orphaned = _resolve_scope_deps(apm_dir, logger)
+        assert orphaned == []
+        assert [(p["name"], p["source"]) for p in installed] == [
+            ("org/project/repo/sub", "azure-devops")
+        ]
 
     def test_ado_virtual_file_in_declared_sources(self, tmp_path: Path) -> None:
         """ADO virtual file/collection packages (not subdirectory)."""
         apm_dir = tmp_path
         modules = apm_dir / APM_MODULES_DIR
         modules.mkdir()
+        _install(modules, "org/project/pkg")
 
         dep = _make_dep(
             key="org/project/pkg",
@@ -184,14 +200,18 @@ class TestResolveScopeDepsADO:
             mock_lf_instance.dependencies = {}
             mock_lf.read.return_value = mock_lf_instance
 
-            installed, _orphaned = _resolve_scope_deps(apm_dir, logger)
-        assert installed is not None
+            installed, orphaned = _resolve_scope_deps(apm_dir, logger)
+        assert orphaned == []
+        assert [(p["name"], p["source"]) for p in installed] == [
+            ("org/project/pkg", "azure-devops")
+        ]
 
     def test_gh_virtual_file_in_declared_sources(self, tmp_path: Path) -> None:
         """GitHub virtual file packages go through GH branch."""
         apm_dir = tmp_path
         modules = apm_dir / APM_MODULES_DIR
         modules.mkdir()
+        _install(modules, "owner/pkg")
 
         dep = _make_dep(
             key="owner/pkg",
@@ -222,8 +242,9 @@ class TestResolveScopeDepsADO:
             mock_lf_instance.dependencies = {}
             mock_lf.read.return_value = mock_lf_instance
 
-            installed, _orphaned = _resolve_scope_deps(apm_dir, logger)
-        assert installed is not None
+            installed, orphaned = _resolve_scope_deps(apm_dir, logger)
+        assert orphaned == []
+        assert [(p["name"], p["source"]) for p in installed] == [("owner/pkg", "github")]
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +257,8 @@ class TestResolveScopeDepsInsecure:
         apm_dir = tmp_path
         modules = apm_dir / APM_MODULES_DIR
         modules.mkdir()
+        _install(modules, "owner/insecure-pkg")
+        (apm_dir / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
 
         lock_dep = _make_dep(key="owner/insecure-pkg", is_insecure=True)
 
@@ -255,11 +278,14 @@ class TestResolveScopeDepsInsecure:
             (apm_dir / APM_YML_FILENAME).write_text("name: test\n", encoding="utf-8")
             mock_apm.from_apm_yml.return_value = mock_pkg
             mock_lf_instance = MagicMock()
-            mock_lf_instance.dependencies = {"owner/insecure-pkg": lock_dep}
+            mock_lf_instance.get_package_dependencies.return_value = [lock_dep]
             mock_lf.read.return_value = mock_lf_instance
 
-            installed, _orphaned = _resolve_scope_deps(apm_dir, logger)
-        assert installed is not None
+            installed, orphaned = _resolve_scope_deps(apm_dir, logger)
+        assert orphaned == []
+        assert [(p["name"], p["is_insecure"], p["insecure_via"]) for p in installed] == [
+            ("owner/insecure-pkg", True, "direct")
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +311,9 @@ class TestShowScopeDeps:
         assert "[!] 1 orphaned package(s) found" in out
         assert "[!]   - owner/orphan" in out
 
-    def test_insecure_only_fallback_text(self, tmp_path: Path) -> None:
+    def test_insecure_only_fallback_text(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """insecure_only=True with no rich renders fallback text."""
         apm_dir = tmp_path
         logger = _make_logger()
@@ -301,7 +329,16 @@ class TestShowScopeDeps:
             _show_scope_deps(
                 "Project", apm_dir, logger, console=None, has_rich=False, insecure_only=True
             )
-        # Should not crash; just need coverage of the branch
+        out = capsys.readouterr().out
+        assert "Insecure APM Dependencies (Project):" in out
+        assert "Origin" in out
+        assert "owner/unsafe" in out
+        # Table truncates origin column to 16 chars; parse row to satisfy CodeQL URL rules
+        row = next(line for line in out.splitlines() if "owner/unsafe" in line)
+        cell = next(tok for tok in row.split() if "://" in tok)
+        parsed = urlparse(cell)
+        assert parsed.scheme == "http"
+        assert parsed.hostname == "bad.examp"
 
     def test_none_installed_returns_early(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

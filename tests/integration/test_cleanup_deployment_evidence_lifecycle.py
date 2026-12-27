@@ -378,7 +378,9 @@ def test_deploying_machine_uninstall_uses_receipts(tmp_path: Path, apm_binary_pa
         assert not (world.project / relative).exists(), relative
 
 
-@pytest.mark.parametrize("provenance", ["receipt", "receipt-less", "edited"])
+@pytest.mark.parametrize(
+    "provenance", ["receipt", "receipt-less", "receipt-less-unrenderable", "edited"]
+)
 def test_cowork_row_removed_only_with_valid_provenance(
     tmp_path: Path, apm_binary_path: Path, provenance: str
 ) -> None:
@@ -426,22 +428,31 @@ def test_cowork_row_removed_only_with_valid_provenance(
     assert dependency.deployed_file_hashes["cowork://skills/demo/SKILL.md"] == (
         compute_file_hash(skill)
     )
-    if provenance == "receipt-less":
+    if provenance.startswith("receipt-less"):
         world.evict_machine_state()
+    if provenance == "receipt-less-unrenderable":
+        # No source, no cache and no installed copy: nothing can render the
+        # locked version, so nothing proves the row.
+        world.make_source_unreachable()
+        installed = isolated.home / ".apm" / "apm_modules" / "test" / "cowork-kit"
+        assert installed.is_dir(), installed
+        robust_rmtree(installed)
     if provenance == "edited":
         skill.write_bytes(b"---\nname: demo\ndescription: Demo\n---\nMine now.\n")
     before = skill.read_bytes()
 
-    output = world.apm(
-        cwd, "uninstall", "-g", "test/cowork-kit", expect=0 if provenance == "receipt" else 1
-    )
+    proven = provenance in ("receipt", "receipt-less")
+    output = world.apm(cwd, "uninstall", "-g", "test/cowork-kit", expect=0 if proven else 1)
 
-    if provenance == "receipt":
+    if proven:
+        # Without a receipt, the replay of the recorded copilot-cowork target
+        # renders the locked bytes: the same evidence project scope accepts
+        # (#7709).
         assert not skill.exists()
+        assert _NO_EVIDENCE not in output, output
         return
-    # The drift replay renders no experimental external target, so a cowork
-    # row without a matching receipt has no evidence: uninstall refuses and
-    # changes nothing, naming the file.
+    # An edited file, or a row no receipt or render can prove: uninstall
+    # refuses and changes nothing, naming the file.
     assert skill.read_bytes() == before
     expected = "edited since APM deployed it" if provenance == "edited" else _NO_EVIDENCE
     assert "cowork://skills/demo/SKILL.md" in output and expected in output, output

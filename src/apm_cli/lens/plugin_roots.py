@@ -96,11 +96,10 @@ def _owned_harnesses(lockfile: Any) -> dict[str, tuple[str, ...]]:
     """
     from ..claude_plugins.registrar import native_ownership
 
-    owned = {}
-    for key, own in native_ownership(lockfile).items():
-        allowed = own.harnesses if own.declared is None else own.harnesses & own.declared
-        owned[key] = tuple(name for name in _HARNESSES if name in allowed)
-    return owned
+    return {
+        key: tuple(name for name in _HARNESSES if name in own.enabled)
+        for key, own in native_ownership(lockfile).items()
+    }
 
 
 def _lock_rows(scope: str, cwd: str | None) -> list[_Row]:

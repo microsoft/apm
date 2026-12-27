@@ -1,7 +1,8 @@
 # E06 Private registry (experimental registries); nightly (#4110). Schema: test_journeys.py.
 # The registry is a Registry HTTP API v1 server served by twins_enterprise.py
 # at https://ghes.lifecycle.test/registry/corp-main; it publishes every world
-# repository at version 1.0.0. Workstation-only setup (reference/registries.md):
+# repository at version 1.0.0, and one more package under a three-part id
+# (REGISTRY_LONGER_IDS). Workstation-only setup (reference/registries.md):
 # URL, token and default live in $APM_HOME/config.json, apm.yml has no
 # registries: block. The token is a placeholder.
 schema: 1
@@ -54,4 +55,36 @@ steps:
         outcome:
           has: {$APM_HOME/config.json: ['"registries": true']}
     rerun: [apm install --frozen]
+  # Step 6: an entry with a path:, as APM 1.0.1 rewrote a three-part id, while the
+  # registry also serves the longer id as another package (#7758).
+  - n: 6
+    edit:
+      - replace: apm.yml
+        old: "- lifecycle/p-skill#1.0.0\n"
+        new: "- lifecycle/p-skill#1.0.0\n    - id: lifecycle/e-ado-skill\n      path: skills/e-ado-skill\n      version: 1.0.0\n"
+    run: [apm experimental enable registries, apm install]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/, .agents/skills/e-ado-skill/SKILL.md]
+    key_lines:
+      - "also serves the package 'lifecycle/e-ado-skill/skills/e-ado-skill'"
+      - "set 'id: lifecycle/e-ado-skill/skills/e-ado-skill' and remove 'path:' in apm.yml, then run 'apm install'"
+    forbidden_lines: [e06-registry-token-555, Traceback]
+  # Step 7 follows step 6's advice as printed: the other package is installed.
+  - n: 7
+    edit:
+      - replace: apm.yml
+        old: "    - id: lifecycle/e-ado-skill\n      path: skills/e-ado-skill\n"
+        new: "    - id: lifecycle/e-ado-skill/skills/e-ado-skill\n"
+    hint:
+      from: 6
+      advice: apm install
+      outcome:
+        has:
+          .agents/skills/e-gitlab-skill/SKILL.md: [Use e-gitlab-skill.]
+          apm.lock.yaml: ["repo_url: lifecycle/e-ado-skill/skills/e-ado-skill"]
+        absent: [.agents/skills/e-ado-skill/SKILL.md]
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/, .agents/skills/e-ado-skill/SKILL.md, .agents/skills/e-gitlab-skill/SKILL.md]
+    forbidden_lines: ["also serves the package", e06-registry-token-555, Traceback]
 known_cells:

@@ -965,7 +965,7 @@ def test_a_users_entry_running_nothing_of_k_in_its_former_slot_is_kept_and_named
     text = _text(result)
     assert result.returncode == 0, text
     assert "Cannot remove" not in text, text
-    assert text.count("it runs nothing") == 1, text
+    assert text.count("APM has no record of writing this entry") == 1, text
     assert "mine.sh" in text, text
     after = json.loads(cell.config.read_text(encoding="utf-8"))
     assert after["hooks"]["PreToolUse"].count(mine) == 1, after

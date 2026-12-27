@@ -1,0 +1,32 @@
+{
+  "issue": 7545,
+  "pr": 7594,
+  "fixed_in": "Unreleased",
+  "summary": "With CODEX_HOME outside HOME, apm install -g deployed a package's hook scripts under <CODEX_HOME>/hooks/<pkg>/scripts and recorded those absolute paths, but apm uninstall -g stopped with 'apm.lock.yaml records paths APM does not manage' and a no-op remedy, so the package could not be uninstalled. Uninstall's managed-path gate (integration/base_integrator._managed_absolute_target_root) contained absolute rows only under a primitive subfolder, and Codex's hooks mapping has none. The gate now also contains the hook scripts folder install uses for a relocated hook root (hook_bundle.hook_containment_root plus hook_command_paths.hook_scripts_parent), and nothing wider. The same PR carries #7543's separate-root leg: the audit replay names user-scope hook commands by the live script path (DeploymentFrame / rel) and an external root's merged hook config key is normalized, so after a clean install -g with each user root outside HOME, --frozen and audit --ci agree and pass.",
+  "failure_modes": [
+    "cleanup"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_uninstall_removes_what_install_deployed_under_a_user_root[claude-outside]",
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_uninstall_removes_what_install_deployed_under_a_user_root[codex-outside]",
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_uninstall_removes_what_install_deployed_under_a_user_root[copilot-outside]",
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_uninstall_removes_what_install_deployed_under_a_user_root[hermes-outside]",
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_uninstall_removes_what_install_deployed_under_a_user_root[opencode-outside]",
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_uninstall_removes_what_install_deployed_under_a_user_root[pi-outside]",
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_uninstall_removes_what_install_deployed_under_a_user_root[codex-inside]",
+    "tests/lifecycle/scenarios/test_external_user_roots_uninstall.py::test_a_lock_row_apm_never_deploys_under_a_user_root_is_still_refused",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[claude]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[codex]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[copilot]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[hermes]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[opencode]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_a_user_root_outside_home_audits_clean[pi]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_claude_and_copilot_roots_outside_home_agree[separate]",
+    "tests/lifecycle/scenarios/test_external_user_roots_audit.py::test_claude_and_copilot_roots_outside_home_agree[inside]"
+  ],
+  "why_missed": "The relocated user-root cells (#7229, #7267) ran install and audit, and uninstall only for targets whose hooks have a subfolder (Copilot, Claude); no cell uninstalled a package deployed under a relocated root whose hooks mapping has no subfolder (Codex).",
+  "negative_control": "On main 3b47f627 [codex-outside] fails: uninstall -g exits 1 with 'records paths APM does not manage: <CODEX_HOME>/hooks/p-hooked/scripts/p.sh'; every other cell passes on main and on the fix, and test_a_lock_row_apm_never_deploys_under_a_user_root_is_still_refused proves a row beside the scripts folder is still refused on the fix."
+}

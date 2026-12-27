@@ -22,7 +22,8 @@ import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from apm_cli.utils.path_security import is_anchored_path
 
@@ -275,6 +276,43 @@ def _segments(command: str) -> list[str]:
         raise AmbiguousCommand("unbalanced quote")
     segments.append("".join(current))
     return segments
+
+
+def shell_words(command: str) -> list[str]:
+    """*command*'s POSIX shell words, each unquoted operator its own word.
+
+    ``shlex.split`` glues an operator to the path beside it (``true&&"$HOME"/a``
+    reads ``true&&$HOME/a``), so a kept entry would not claim the script it runs.
+    A quoted or escaped operator stays inside its word; a ``#`` is literal, as in
+    ``shlex.split``. ValueError when no reading parses (the caller keeps every script).
+    """
+    lexer = shlex.shlex(_double_quote_escapes(command), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _double_quote_escapes(command: str) -> str:
+    """*command* with ``\\$``, ``\\``` and backslash-newline decoded inside double quotes.
+
+    POSIX drops those backslashes there; ``shlex`` drops only the ones before ``"`` and
+    ``\\``, so ``"/John \\$Doe/a.sh"``, as APM writes it, would keep a backslash.
+    """
+    kept: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char, pair = command[index], command[index : index + 2]
+        if char == "\\" and quote != "'":
+            decoded = quote == '"' and pair in ("\\$", "\\`", "\\\n")
+            kept.append(("" if pair == "\\\n" else pair[1]) if decoded else pair)
+            index += 2
+            continue
+        if char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        kept.append(char)
+        index += 1
+    return "".join(kept)
 
 
 def strip_comments(command: str) -> str:
@@ -530,3 +568,29 @@ def outside_script_path(command: str, outside: OutsideCheck) -> str | None:
         if script is not None:
             return script
     return None
+
+
+@dataclass(frozen=True)
+class EarlierHomeSpelling:
+    """*home*'s hook path spelling as an APM before #7711 wrote it: no shell-word escapes,
+    home unquoted. A render of the package source through it respells only the paths
+    APM rewrites; an author's literal keeps its bytes, even under APM's own path.
+    With *prefix*, every path APM wrote under home is spelled ``<prefix>/<relative>``,
+    or bare relative when *prefix* is empty (the forms 0.12.0, 0.13.0 and 0.24.1 wrote).
+    """
+
+    home: Any
+    prefix: str | None = None
+
+    def for_handler(self, handler: Any) -> EarlierHomeSpelling | None:
+        return self if self.prefix is not None or self.home.for_handler(handler) else None
+
+    def anchor(self, path: Path, selector: str | None, *, quote: str) -> str:
+        try:
+            relative = path.relative_to(Path.home().resolve()).as_posix()
+        except ValueError:
+            return str(path)
+        if self.prefix is not None:
+            return f"{self.prefix}/{relative}" if self.prefix else relative
+        reference = self.home.reference_for(selector or "command", quote=quote)
+        return str(path) if reference is None else f"{reference}/{relative}"

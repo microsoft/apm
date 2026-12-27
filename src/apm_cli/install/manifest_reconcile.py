@@ -24,6 +24,7 @@ Both import :func:`union_preserving` so the behaviour stays identical.
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from functools import partial
@@ -97,8 +98,9 @@ def merge_hook_config_projection_specs(
         root = str(getattr(target, "root_dir", "") or "").rstrip("/")
         if config is None or not root:
             continue
-        specs[f"{root}/{config.config_filename}"] = (
-            f"{root}/{_hi._APM_HOOKS_SIDECAR}",
+        # A root of "." (an external root compared in place, #7543) adds no prefix.
+        specs[posixpath.normpath(f"{root}/{config.config_filename}")] = (
+            posixpath.normpath(f"{root}/{_hi._APM_HOOKS_SIDECAR}"),
             config.event_container_key,
         )
     return specs

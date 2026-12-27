@@ -37,7 +37,7 @@ def _audit_exiting(code: int | None) -> click.Group:
     return root
 
 
-def _info(message: str, symbol: str) -> None:
+def _info(message: str, symbol: str, *, soft_wrap: bool) -> None:
     click.echo(f"[{symbol}] {message}")
 
 

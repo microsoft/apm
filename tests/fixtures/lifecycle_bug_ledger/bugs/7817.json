@@ -1,0 +1,18 @@
+{
+  "issue": 7817,
+  "pr": 7871,
+  "fixed_in": "Unreleased",
+  "summary": "When apm_modules is a symlink, apm deps clean names its target and prints a command that removes only the link instead of reporting an rmtree error.",
+  "failure_modes": [
+    "cleanup",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_deps_clean_prints_a_remedy_that_removes_only_the_link"
+  ],
+  "why_missed": "The clean tests used real directories and did not verify recovery from a symlink refusal.",
+  "negative_control": "On be83fd6c14 both symlink cases fail because stderr does not name the link and where it points; the real-directory control passes."
+}

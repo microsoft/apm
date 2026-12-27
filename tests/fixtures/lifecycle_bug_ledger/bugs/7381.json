@@ -1,0 +1,24 @@
+{
+  "issue": 7381,
+  "pr": 7678,
+  "fixed_in": "Unreleased",
+  "summary": "With the deployed_files row of a deployed skill folder, or of one of its files, removed from apm.lock.yaml (the hash key and the deployed files kept), install --frozen and apm audit --ci disagreed: the full frozen pipeline refused, the fast no-op path passed on a missing folder row, and audit --ci passed both. The rows the lock's hashes imply now come from one owner, DeploymentLedgerCodec.implied_deployed_rows (each hashed file, and the folder of each SKILL.md a dependency hashes under a target's skills root, so a prompt, agent, rule or hook asset named SKILL.md implies none; a project's own or local-bundle skill implies no folder row, as on v1.0.0), checked by unrecorded_claims; the fast path declines on any hit and audit --ci fails a lockfile-records-deployments check on a row a dependency hashes, listed only when it fails, with the same remedy, apm install --no-frozen; rows of the project's own .apm content and of a local bundle share local_deployed_files and are not judged by audit (#7684). A recorded folder row X/ counts as X. A skill folder holding an entry the lock does not record (filecmp default ignores aside) is left to install, which keeps it as the user's and writes no row.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "why_missed": "#7388's cells dropped a file row and compared the two frozen paths only; no cell dropped a folder row, and none ran audit --ci on the same lock, so the fast path's file-only check and audit's missing completeness check both went unobserved.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_frozen_and_audit_agree_on_one_lockfile",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_prompt_named_skill_is_not_a_skill_folder_for_audit",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_skill_folder_holding_a_file_of_your_own_passes_every_leg",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_local_bundle_file_row_dropped_passes_every_leg",
+    "tests/lifecycle/scenarios/test_frozen_target_widening.py::test_a_complete_lock_passes_every_leg_and_stays_byte_equal",
+    "tests/unit/policy/test_lock_completeness_check.py::test_a_lock_missing_a_row_fails_with_the_frozen_remedy",
+    "tests/unit/policy/test_lock_completeness_check.py::test_a_missing_folder_row_is_not_reported_when_the_folder_holds_your_own_file",
+    "tests/unit/policy/test_lock_completeness_check.py::test_only_a_row_a_dependency_hashes_is_judged"
+  ],
+  "negative_control": "on main 66fd5903 src, on candidate 1a03d463 src and on the v1.0.0 binary (APM_LIFECYCLE_DRIVER=binary), test_frozen_and_audit_agree_on_one_lockfile[folder-row] and [file-row] fail at `assert len(set(verdicts.values())) == 1` (frozen and audit disagree: noop/full/audit refused F/T/F); the complete-lock control passes on all three."
+}

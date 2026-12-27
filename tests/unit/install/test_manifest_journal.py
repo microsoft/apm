@@ -1712,6 +1712,23 @@ def test_a_relinked_apm_yml_keeps_a_byte_identical_copy_of_its_prior_content(
     assert len(named) == 1 and str(copies[0]) in named[0], named
 
 
+def test_a_narrow_terminal_keeps_the_relinked_records_path_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#7519: the record to delete copies as one piece."""
+    from apm_cli.core.command_logger import CommandLogger
+
+    workspace, _, journal = _relinked_after_staging(tmp_path, monkeypatch)
+    monkeypatch.setenv("TTY_COMPATIBLE", "1")
+    monkeypatch.setenv("COLUMNS", "40")
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        replay_abandoned_manifest(workspace, CommandLogger("install"), workspace / "apm.yml")
+
+    err = capsys.readouterr().err
+    assert f"delete {journal.path}, then" in err, err
+
+
 def test_a_relinked_apm_yml_with_no_prior_content_keeps_no_recovery_copy(
     tmp_path: Path,
 ) -> None:

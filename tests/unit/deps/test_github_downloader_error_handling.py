@@ -147,11 +147,16 @@ class TestCloseRepo:
         repo.close.side_effect = RuntimeError("already closed")
         # Both exceptions must be suppressed — function must not raise.
         _close_repo(repo)
+        # A failed clear_cache must not skip close: both handles are released.
+        repo.git.clear_cache.assert_called_once()
+        repo.close.assert_called_once()
 
     def test_exception_in_close_is_suppressed(self) -> None:
         repo = MagicMock()
         repo.close.side_effect = RuntimeError("already closed")
         _close_repo(repo)  # must not raise
+        repo.git.clear_cache.assert_called_once()
+        repo.close.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

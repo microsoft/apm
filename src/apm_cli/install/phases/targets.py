@@ -649,6 +649,9 @@ def run(ctx: InstallContext) -> None:
     from apm_cli.install.overlay_policy import withhold_before_roots
 
     withhold_before_roots(ctx)  # #5955 clause 8: before any personal root is checked or made
+    from apm_cli.install.harness_overlay import withhold_symlinked_personal
+
+    withhold_symlinked_personal(ctx)  # #7633: a symlinked personal root never fails the team
     if ctx.scope is not InstallScope.USER and (
         personal or personal_state_present(ctx.project_root)
     ):

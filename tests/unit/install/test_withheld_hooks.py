@@ -199,3 +199,113 @@ def test_an_unreadable_hook_source_directory_fails_closed(tmp_path: Path) -> Non
     assert [(path, key) for path, key, _ in found] == [("", "acme/h-hook")]
     assert "cannot be read" in found[0][2]
     assert (project / ".github" / "hooks" / "h-hook-session.json").is_file()
+
+
+_KIRO_SOURCES = {
+    "Script Hooks.json": {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {"type": "command", "command": "./scripts/guard.sh"},
+                        {"type": "command", "command": "echo two", "name": "Second"},
+                    ],
+                }
+            ],
+            "SessionStart": [{"hooks": [{"type": "command", "command": "./scripts/guard.sh"}]}],
+        }
+    },
+    "inline.json": {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "hooks": [
+                        {"type": "prompt", "prompt": ""},
+                        {"type": "command", "command": "echo inline"},
+                    ]
+                }
+            ],
+            "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}],
+        }
+    },
+}
+# The names the Kiro writer gives these sources (an action-less handler takes no index).
+_KIRO_NAMES = [
+    "hook-pkg-inline-pretooluse-1.json",
+    "hook-pkg-inline-stop-1.json",
+    "hook-pkg-script-hooks-pretooluse-1.json",
+    "hook-pkg-script-hooks-pretooluse-2.json",
+    "hook-pkg-script-hooks-sessionstart-1.json",
+]
+
+
+def _kiro_package(root: Path, sources: dict) -> SimpleNamespace:
+    package = root / "Hook Pkg"
+    (package / "hooks" / "scripts").mkdir(parents=True)
+    (package / "hooks" / "scripts" / "guard.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    for name, document in sources.items():
+        (package / "hooks" / name).write_text(json.dumps(document), encoding="utf-8")
+    return SimpleNamespace(install_path=package, package=SimpleNamespace(name="Hook Pkg"))
+
+
+def test_the_kiro_reader_names_exactly_the_files_the_kiro_writer_writes(tmp_path: Path) -> None:
+    from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.kiro_hook_integrator import (
+        integrate_kiro_hooks,
+        kiro_hook_destinations,
+    )
+
+    package = _kiro_package(tmp_path / "modules", _KIRO_SOURCES)
+    project = tmp_path / "project"
+    (project / ".kiro").mkdir(parents=True)
+    kiro = KNOWN_TARGETS["kiro"]
+
+    result = integrate_kiro_hooks(HookIntegrator(), package, project, target=kiro)
+    read = kiro_hook_destinations(HookIntegrator(), package, project, kiro)
+
+    written = sorted(p.name for p in result.target_paths if p.parent.name == "hooks")
+    assert written == _KIRO_NAMES
+    assert sorted(p.name for p in read) == _KIRO_NAMES
+    assert sorted(p.name for p in (project / ".kiro" / "hooks").glob("*.json")) == _KIRO_NAMES
+
+
+def test_unrecorded_files_at_the_kiro_hook_paths_are_found(tmp_path: Path) -> None:
+    package = _kiro_package(tmp_path / "modules", _KIRO_SOURCES)
+    project = tmp_path / "project"
+    hooks = project / ".kiro" / "hooks"
+    hooks.mkdir(parents=True)
+    present = _KIRO_NAMES[:3]
+    for name in present:
+        (hooks / name).write_text("{}", encoding="utf-8")
+    (hooks / "my-own-hook.json").write_text("{}", encoding="utf-8")
+    kiro = KNOWN_TARGETS["kiro"]
+
+    found = withheld_hook_files(package, project, [kiro], recorded=set())
+    recorded = withheld_hook_files(package, project, [kiro], recorded={found[0]})
+    no_hooks = withheld_hook_files(
+        _kiro_package(tmp_path / "bare", {}), project, [kiro], recorded=set()
+    )
+
+    assert found == [f".kiro/hooks/{name}" for name in present]
+    assert recorded == found[1:]
+    assert no_hooks == []
+    assert sorted(p.name for p in hooks.iterdir()) == sorted([*present, "my-own-hook.json"])
+    assert (hooks / "my-own-hook.json").read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_an_unreadable_kiro_hook_source_directory_fails_closed(tmp_path: Path) -> None:
+    package = _kiro_package(tmp_path / "modules", _KIRO_SOURCES)
+    project = tmp_path / "project"
+    (project / ".kiro" / "hooks").mkdir(parents=True)
+    (project / ".kiro" / "hooks" / _KIRO_NAMES[0]).write_text("{}", encoding="utf-8")
+    hooks_source = package.install_path / "hooks"
+    hooks_source.chmod(0)
+    try:
+        with pytest.raises(HookPathsUnknown):
+            withheld_hook_files(package, project, [KNOWN_TARGETS["kiro"]], recorded=set())
+    finally:
+        hooks_source.chmod(0o755)
+
+    assert (project / ".kiro" / "hooks" / _KIRO_NAMES[0]).read_text(encoding="utf-8") == "{}"

@@ -144,7 +144,7 @@ apm install commit-commands@claude-code-plugins
   [+] github.com/anthropics/claude-plugins-official/plugins/commit-commands #main @1a2c79d4
 ...
 [!] APM did not list marketplace 'apm-p-<id>' for Claude Code: Claude Code does not trust <PROJECT> yet. Open the folder in Claude and accept the trust prompt, then run 'apm install' to list the project's marketplace for Claude Code.
-1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them.
+1 native plugin(s) deployed to .agents/plugins/ and declared in .claude/settings.json (Claude Code) and turned off in .github/copilot/settings.json (GitHub Copilot). Start a new session, or run /reload-plugins in Claude, to load them.
 ...
   [!] [anthropics/claude-plugins-official/plugins/commit-commands] installed as a native plugin. Native plugins are reported not to load in git worktrees, in non-interactive claude -p runs (including claude-code-action) and in Copilot CLI 1.0.106.
 [*] Installed 1 APM dependency in 2.3s.

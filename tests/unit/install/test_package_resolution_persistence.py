@@ -237,6 +237,7 @@ _OBJECT = {
 }
 _INLINE = {"git": "owner/repo#v1", "skills": ["alpha"]}
 _SUBDIR = {"git": "gitlab.com/group/repo", "path": "subdir", "skills": ["alpha"], "alias": "kit"}
+_ID = {"id": "acme/pkg", "version": "1.0.0", "skills": ["alpha"], "targets": ["copilot"]}
 
 
 @pytest.mark.parametrize(
@@ -254,6 +255,14 @@ _SUBDIR = {"git": "gitlab.com/group/repo", "path": "subdir", "skills": ["alpha"]
             id="probed-subdir",
         ),
         pytest.param(_OBJECT, "owner/repo#v2", False, "owner/repo#v2", id="skill-reset"),
+        pytest.param(
+            _ID,
+            {"id": "acme/pkg", "version": "2.0.0"},
+            True,
+            {**_ID, "version": "2.0.0"},
+            id="id-new-version",
+        ),
+        pytest.param(_ID, {"id": "acme/pkg", "version": "1.0.0"}, True, _ID, id="id-same-version"),
     ],
 )
 def test_a_ref_only_request_keeps_the_other_fields_of_an_object_entry(

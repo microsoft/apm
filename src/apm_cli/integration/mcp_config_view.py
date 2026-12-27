@@ -46,6 +46,7 @@ from apm_cli.security.trust_fingerprint import evidence_fingerprint
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.native_plugins.scopes import NativeRoutes
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 
@@ -134,7 +135,7 @@ class CurrentMcpConfigView:
         include_dependency_mcp: bool = True,
         allow_pending: bool | None = None,
         active_package_keys: frozenset[str] | None = None,
-        claude_native_keys: frozenset[str] = frozenset(),
+        claude_native_keys: NativeRoutes | None = None,
     ) -> CurrentMcpConfigView:
         """Derive the view install, ``--frozen`` and audit compare with the lockfile.
 
@@ -179,7 +180,7 @@ class CurrentMcpConfigView:
         verify_admitted: bool = False,
         allow_pending: bool | None = None,
         active_package_keys: frozenset[str] | None = None,
-        claude_native_keys: frozenset[str] = frozenset(),
+        claude_native_keys: NativeRoutes | None = None,
     ) -> CurrentMcpConfigView:
         """Derive MCP truth for the resolver's complete active graph, when supplied.
 
@@ -1114,7 +1115,7 @@ def _collect_locked_dependencies(
     verify_admitted: bool = False,
     allow_pending: bool | None = None,
     active_package_keys: frozenset[str] | None = None,
-    claude_native_keys: frozenset[str] = frozenset(),
+    claude_native_keys: NativeRoutes | None = None,
 ) -> _CollectedDependencies:
     """Collect MCP declarations from only package manifests named by the lockfile.
 
@@ -1274,12 +1275,20 @@ def _collect_locked_dependencies(
             if not isinstance(manifest, dict):
                 raise ValueError("package manifest must be a mapping")
             # Collecting declarations only reads: never create user config.
-            package = APMPackage.from_mapping(
-                manifest,
-                package_path=manifest_path.parent,
-                source_path=manifest_path.parent,
-                manifest_path=manifest_path,
-                create_config=False,
+            from apm_cli.models.validation import agent_plugin_package
+
+            package = (
+                agent_plugin_package(manifest_path.parent)
+                if dependency.package_type == PackageType.AGENT_PLUGIN.value
+                else None
+            ) or (
+                APMPackage.from_mapping(
+                    manifest,
+                    package_path=manifest_path.parent,
+                    source_path=manifest_path.parent,
+                    manifest_path=manifest_path,
+                    create_config=False,
+                )
             )
             authored_declarations = _authored_mcp_declarations(manifest)
             if (legacy := dependency.legacy_identity_view()) is not None:

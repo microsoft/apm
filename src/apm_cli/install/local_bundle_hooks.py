@@ -39,6 +39,9 @@ class BundleHookResult:
     # Scripts actually written this run, never adopted identical files (#4223).
     written: list[str] = field(default_factory=list)
     hook_files: int = 0
+    # Display only. Configs and sidecars never become deployed script claims.
+    integrated_paths: list[str] = field(default_factory=list)
+    state_paths: list[str] = field(default_factory=list)
     skipped: int = 0
     # Hook configs and ownership sidecars the run writes beside the scripts; a
     # dry run lists them (#4956).
@@ -47,6 +50,20 @@ class BundleHookResult:
     verified_configs: list[str] = field(default_factory=list)
     # Bundle-relative hook source files actually deployed/adopted per target (#7596).
     source_files: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    def record_hooks(self, target: Any, outcome: Any, sidecar: str | None) -> None:
+        """Report fresh integrations and sidecar-only changes like a package install."""
+        from .deployed_paths import hook_state_paths, hooks_config_path, written_paths
+
+        self.hook_files += outcome.files_integrated
+        if outcome.files_integrated:
+            config = hooks_config_path(target) or f"{target.root_dir}/hooks/"
+            self.integrated_paths.extend(written_paths("hooks", config, outcome))
+        else:
+            self.state_paths.extend(hook_state_paths("hooks", target, outcome))
+        if sidecar:
+            paths = self.integrated_paths if outcome.files_integrated else self.state_paths
+            paths.append(sidecar)
 
 
 @dataclass(frozen=True)
@@ -89,36 +106,33 @@ def integrate_local_bundle_hooks(
 
     result = BundleHookResult()
     hook_paths = sorted(rel for rel in pack_files if is_plugin_hook_path(rel))
+    from .overlay_withhold import active_personal_bundle_targets, filter_personal_merge_hook_targets
+
     # A reinstall whose hooks will not register retires the earlier version's.
     retire = not dry_run and bundle_slug_validation_error(slug) is None
+    personal = tuple(run.personal_targets) or active_personal_bundle_targets()
+    warn_withheld = (
+        (lambda msg: _warn(msg, slug, diagnostics, logger))
+        if hook_paths and (diagnostics is not None or logger is not None)
+        else None
+    )
+    allowed_targets = (
+        filter_personal_merge_hook_targets(targets, personal, warn=warn_withheld)
+        if personal
+        else list(targets)
+    )
     if not hook_paths:
-        if retire:
+        if retire and allowed_targets:
             _retire_bundle_hooks(
                 project_root,
-                targets,
+                allowed_targets,
                 slug,
                 scope=scope,
                 diagnostics=diagnostics,
                 logger=logger,
-                revoked=_withdrawn(project_root, targets, slug, scope, allow_executables),
+                revoked=_withdrawn(project_root, allowed_targets, slug, scope, allow_executables),
             )
         return result
-    from .overlay_withhold import active_personal_bundle_targets, filter_personal_merge_hook_targets
-
-    personal = tuple(run.personal_targets) or active_personal_bundle_targets()
-    allowed_targets = (
-        filter_personal_merge_hook_targets(
-            targets,
-            personal,
-            warn=(
-                (lambda msg: _warn(msg, slug, diagnostics, logger))
-                if diagnostics is not None or logger is not None
-                else None
-            ),
-        )
-        if personal
-        else list(targets)
-    )
     hook_targets = [target for target in allowed_targets if target.supports("hooks")]
     if not hook_targets:
         return result
@@ -145,7 +159,12 @@ def integrate_local_bundle_hooks(
         if hooks_approved is None:
             from .local_bundle_handler import bundle_denied_hint
 
-            reason = bundle_denied_hint(str(approval_key), "hooks", user_scope=user_scope)
+            reason = bundle_denied_hint(
+                str(approval_key),
+                "hooks",
+                user_scope=user_scope,
+                allow_executables=allow_executables,
+            )
         else:
             reason = (
                 "hooks are executable and not approved for this exact bundle content. "
@@ -239,7 +258,7 @@ def integrate_local_bundle_hooks(
         else:
             retire_merged_bundle_entries(project_root, allowed_targets, slug, current, keep=keep)
         registered = 0
-        for target, outcome in (
+        for target, outcome, sidecar in (
             ()
             if refused_all
             else _integrate_hook_targets(
@@ -256,12 +275,13 @@ def integrate_local_bundle_hooks(
                 scope=scope,
             )
         ):
-            result.hook_files += outcome.files_integrated
+            result.record_hooks(target, outcome, sidecar)
             registered += outcome.hooks_registered
             result.source_files[target.name] = deployed_hook_source_paths(
                 selection.bundle_files.get(target.name, frozenset()),
                 outcome.target_paths,
                 stage_root=package_info.install_path,
+                target_name=target.name,
                 target_root=str(target.root_dir),
                 slug=slug,
                 project_root=project_root,
@@ -375,10 +395,10 @@ def _integrate_hook_targets(
         outcome = integrator.integrate_hooks_for_target(
             target, package_info, root, user_scope=user_scope, **options
         )
-        _record_per_file_approval(
+        sidecar = _record_per_file_approval(
             target, root, slug, approval_key, outcome.target_paths, user_scope
         )
-        yield target, outcome
+        yield target, outcome, sidecar
 
 
 def _preview_hook_claims(
@@ -478,7 +498,7 @@ def _preview_hook_claims(
             )
         from .local_bundle_paths import deployed_hook_source_paths
 
-        for target, preview in outcomes:
+        for target, preview, _ in outcomes:
             kept_paths: list[Path] = []
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
@@ -519,6 +539,7 @@ def _preview_hook_claims(
                 selection.bundle_files.get(target.name, frozenset()),
                 kept_paths,
                 stage_root=package_info.install_path,
+                target_name=target.name,
                 target_root=str(target.root_dir),
                 slug=slug,
                 project_root=scratch,
@@ -907,13 +928,13 @@ def _record_per_file_approval(
     approval_key: str | None,
     target_paths: Any,
     user_scope: bool,
-) -> None:
-    """Record the approval key for a per-file hook target's bundle hook files (#4027)."""
+) -> str | None:
+    """Record the per-file target's approval (#4027) and name a changed sidecar."""
     from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from ..integration.hook_ownership import write_per_file_bundle_record
 
     if target.name in _MERGE_HOOK_TARGETS:
-        return
+        return None
     hooks_dir = project_root / target.root_dir / "hooks"
     hook_files = [
         _record_path(Path(path), project_root, user_scope=user_scope)
@@ -921,9 +942,11 @@ def _record_per_file_approval(
         if Path(path).suffix == ".json" and Path(path).parent == hooks_dir
     ]
     sidecar = project_root / target.root_dir / _APM_HOOKS_SIDECAR
-    write_per_file_bundle_record(
+    if write_per_file_bundle_record(
         sidecar, slug, approval_key, hook_files, project_root=project_root, user_scope=user_scope
-    )
+    ):
+        return f"{target.root_dir}/{_APM_HOOKS_SIDECAR}"
+    return None
 
 
 def _record_path(dest: Path, project_root: Path, *, user_scope: bool) -> str:

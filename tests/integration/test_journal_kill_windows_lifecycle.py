@@ -1564,6 +1564,15 @@ def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
     assert retry in " ".join(output.split()), output
     assert _state(world) == half, "compile changed the half-applied project"
     assert not any(clean.iterdir()), "compile wrote into its root"
+    # The record's retry names the killed install's scope, never the reader's --root
+    # (#7721): run as printed from the project, it settles the record there.
+    printed = re.search(r"Run '(apm [^']*)'", " ".join(output.split()))
+    assert printed is not None, output
+    result = world.apm(*shlex.split(printed.group(1))[1:])
+    assert result.returncode == 0, evidence(result)
+    assert not _records(world), evidence(result)
+    assert (world.project / "apm.lock.yaml").is_file(), evidence(result)
+    assert not any(clean.iterdir()), "the printed retry deployed into the reader's root"
 
 
 @pytest.mark.parametrize(

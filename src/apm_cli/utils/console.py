@@ -276,6 +276,16 @@ def write_aborted() -> None:
     sys.stderr.flush()
 
 
+# A heuristic: tools other than apm count only where a hint puts a command, so prose
+# about git still wraps. A hint that prints a new tool needs its name in this list.
+_COMMAND = re.compile(
+    r"(?<!\.)\bapm |(?:^ +|: +|['\"`(])"
+    r"(?:az|chmod|claude|codex|export|gh|git|mv|npm|npx|pip|printf|python3?|rm|ssh-add|sudo|uv|"
+    r"Remove-Item) ",
+    re.MULTILINE,
+)
+
+
 def _rich_echo(
     message: str,
     color: str = "white",
@@ -295,14 +305,15 @@ def _rich_echo(
     if style is not None:
         color = style
 
+    # A hard-wrapped URL or command no longer opens or runs when copied (#3994, #7519).
+    # Checked before the symbol is added: an indent marks a command only at the line start.
+    soft_wrap = soft_wrap or "://" in message or bool(_COMMAND.search(message))
     if symbol and symbol in STATUS_SYMBOLS:
         symbol_char = STATUS_SYMBOLS[symbol]
         message = f"{symbol_char} {message}"
     message = _mask_resolved(message)
 
     err = err or color == "red" or symbol == "error"
-    # A hard-wrapped URL is split into lines that no longer open (#3994).
-    soft_wrap = soft_wrap or "://" in message
     console = _get_stderr_console() if err else _get_console()
     if console:
         # Piped or captured output is never hard-wrapped: a wrapped command or
@@ -356,13 +367,25 @@ def _rich_success(message: str, symbol: str = None):  # noqa: RUF013
 EMITTED: list[str] = []
 
 
-def _rich_error(message: str, symbol: str = None, *, err: bool = True):  # noqa: RUF013
+def _rich_error(
+    message: str,
+    symbol: str = None,  # noqa: RUF013
+    *,
+    err: bool = True,
+    soft_wrap: bool = False,
+):
     """Display an error message in red on stderr."""
     EMITTED.append(message)
-    _rich_echo(message, color="red", symbol=symbol, err=err)
+    _rich_echo(message, color="red", symbol=symbol, err=err, soft_wrap=soft_wrap)
 
 
-def _rich_warning(message: str, symbol: str = None, *, err: bool = False):  # noqa: RUF013
+def _rich_warning(
+    message: str,
+    symbol: str = None,  # noqa: RUF013
+    *,
+    err: bool = False,
+    soft_wrap: bool = False,
+):
     """Display warning message with yellow color (``err=True`` writes to stderr).
 
     Continuation lines carry remediation commands; they are never hard-wrapped,
@@ -370,7 +393,7 @@ def _rich_warning(message: str, symbol: str = None, *, err: bool = False):  # no
     """
     EMITTED.append(message)
     head, sep, rest = message.partition("\n")
-    _rich_echo(head, color="yellow", symbol=symbol, err=err)
+    _rich_echo(head, color="yellow", symbol=symbol, err=err, soft_wrap=soft_wrap)
     if sep:
         _rich_echo(rest, color="yellow", soft_wrap=True, err=err)
 

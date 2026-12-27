@@ -24,7 +24,9 @@ form is.
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
 import sys
 from collections.abc import Iterable
 from typing import Any
@@ -1415,3 +1417,238 @@ __all__ = [
     "render_config_value",
     "render_credential_value",
 ]
+
+
+# Printed in place of a package argument a command never repeats (#7874), and of a
+# bundle path ASCII output cannot show (#7593): the reader types their own.
+UNPRINTED_PACKAGE = "<your-package>"
+UNPRINTED_BUNDLE_PATH = "<your-bundle-path>"
+
+
+def placeholder_refusal(packages: Any) -> str | None:
+    """Why ``apm install`` refuses *packages* before any work: one is a placeholder a
+    printed step holds in place of what the reader must type (#7874), else ``None``."""
+    held = [p for p in packages or () if p in (UNPRINTED_PACKAGE, UNPRINTED_BUNDLE_PATH)]
+    if not held:
+        return None
+    return (
+        f"{held[0]} is a placeholder, not a package: nothing was installed. Run the "
+        f"command again with the package you gave in place of {held[0]}."
+    )
+
+
+# An scp-style ``user@host:path`` (no scheme): its user is judged like URL userinfo.
+_SCP_USER_RE = re.compile(r"^([^@/:\s]+)@[^@/:\s]+:")
+# A scheme-less ``user:password@host`` whose password holds a "/" or whitespace, which
+# the scheme-less parse stops at; a "//" after the colon is a scheme (5054533178).
+_SCHEMELESS_PASSWORD_RE = re.compile(r"^[^@/:\s]+:(?!//).+@[^@/:\s]+(?:[:/]|$)")
+# A credential keyword with any value in a package word: SECRET_RE's keywords, without the
+# four-character floor its free-text rule needs, also a value that starts with "/"
+# (5054670890, 5054972228).
+_PACKAGE_KEYWORD_RE = re.compile(
+    r"(?:token|password|secret|authorization|api[_-]?key)\s*[:=]\s*\S", re.IGNORECASE
+)
+
+
+# A token shape inside a package word: SECRET_RE's shapes with nothing required before
+# them, so one after "_", a letter or a digit counts too (5050152586, 5053946155). After
+# a letter or digit a gh?_ token needs its exact 36-character body: a name such as
+# laughs_and_tears_v2 stays as typed. Package words only; free-text rules keep theirs.
+_PACKAGE_TOKEN_RE = re.compile(
+    r"(?:github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])gh[psour]_[A-Za-z0-9_]{20,}|"
+    r"gh[psour]_[A-Za-z0-9]{36}|"
+    + gitlab_token_pattern()
+    + r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,})"
+)
+
+
+# A path's "@ref" version tag, never a host: v1, 1.2, v1.2.3-rc.1 (an IPv4 has four parts).
+_VERSION_TAG_RE = re.compile(r"v?\d+(?:\.\d+){0,2}(?:[-+][\w.-]*)?", re.IGNORECASE)
+
+
+# A path's "@ref" branch name, never a host, even with a path after it.
+_BRANCH_WORD_RE = re.compile(
+    r"main|master|trunk|develop|dev|release|feature|hotfix|bugfix|fix", re.IGNORECASE
+)
+
+
+def _reads_as_dotless_host(rest: str) -> bool:
+    """True when *rest* (the text after a URL's last "@") starts with a dotless host: a
+    word that is no version tag or branch name, followed by "/<owner>/<repo>". A long user
+    before such a host is held as before a dotted one (QL on #8024)."""
+    word, _, path = re.split(r"[?#]", rest, maxsplit=1)[0].partition("/")
+    owner, _, repo = path.partition("/")
+    return (
+        bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", word))
+        and bool(owner and repo.split("/", 1)[0])
+        and not _VERSION_TAG_RE.fullmatch(word)
+        and not _BRANCH_WORD_RE.fullmatch(word)
+    )
+
+
+def _cut_userinfo(url: str) -> bool:
+    """A userinfo the URL parser cuts short at a "/", "?" or "#": the cut part reads as one
+    by SECRET_RE's URL rules (a "user:secret", a long or token-shaped user), so a
+    "host/path@ref" holds none (5055803632). A long user without a password counts only
+    before a host, never before a path's "@ref" (5056298921)."""
+    if _hidden_userinfo(url) is None:
+        return False
+    cut = re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0]
+    authority = f"://{cut}@"
+    if redact_secrets(authority) == authority:
+        return False
+    rest = url.rpartition("@")[2]
+    after = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if ":" in cut or _reads_as_dotless_host(rest):
+        return True
+    return _reads_as_host(after) and not _VERSION_TAG_RE.fullmatch(after)
+
+
+def _parse_missed_credential(form: str) -> bool:
+    """A credential the URL and scheme-less parses miss in *form*: a credential keyword with
+    any value, a userinfo the parser cuts short at a "/", "?" or "#" (also after a space),
+    or a scheme-less password holding a "/" or whitespace (never a drive path)."""
+    return bool(
+        _PACKAGE_KEYWORD_RE.search(form)
+        or _cut_userinfo(re.sub(r"\s", "%20", form))
+        or (_SCHEMELESS_PASSWORD_RE.match(form) and not _LOCAL_PATH_RE.match(form))
+    )
+
+
+def _https_spelling(form: str) -> str:
+    return f"https:{form}" if form.startswith("//") else form
+
+
+def holds_credential(word: str) -> bool:
+    """Whether *word* carries a credential; the one rule for every package argument APM
+    records or prints (#7874, #7891).
+
+    By structure, whatever its characters: a password the URL parser finds (or a
+    scheme-less ``user:password@``), any query value, a ``key=value`` fragment, and an
+    encoding too deep to read. By shape: a long or token-shaped user (:data:`SECRET_RE`'s
+    URL rules, scp-style ``user@host:path`` too, so ``git@host:o/r`` stays as typed), a
+    token shape anywhere in the word, and a ``key=value`` with a credential keyword.
+    Each form is judged in every bounded decoded spelling.
+    """
+    if is_hostile_encoding(word):
+        return True
+    # Whitespace around a spelling, typed or decoded, never hides a credential
+    # (5054670872, 5054972262); a scheme-relative "//..." is judged as its "https://"
+    # spelling, by every rule (5055420078).
+    for form in (_https_spelling(spelling.strip()) for spelling in _decodings(word)):
+        if _parse_missed_credential(form):
+            return True
+        users = [schemeless_userinfo(form)]  # a later "://" never hides it
+        users += [m.group(1) for m in [_SCP_USER_RE.match(form)] if m]
+        if any(user.partition(":")[2] for user in users):
+            return True  # a scheme-less password part (5050152674)
+        for text in (form, *(f"://{user}@" for user in users if user)):
+            if redact_secrets(text) != text or _PACKAGE_TOKEN_RE.search(text):
+                return True
+        try:
+            parts = urlsplit(form)
+            password = parts.password  # the parser's own answer (5050152674)
+        except ValueError:
+            return True
+        if password or parts.query or "=" in parts.fragment:
+            return True
+    return False
+
+
+def recorded_package(word: str) -> str:
+    """*word* as the install record keeps it: never with a credential (#7874)."""
+    return UNPRINTED_PACKAGE if holds_credential(word) else word
+
+
+def operand_placeholder(option: str) -> str:
+    """Printed in place of *option*'s value the command cannot repeat: the reader types it."""
+    return f"<your {option} value>"
+
+
+_OPERAND_PLACEHOLDER_RE = re.compile(r"<your (--[a-z][a-z-]*) value>")
+
+
+def unrecorded_package_step(printed: str) -> str:
+    """What a *printed* command needs when it shows a package as :data:`UNPRINTED_PACKAGE`
+    (a credential it never repeats, or a word a Windows shell would expand), or an option
+    value as :func:`operand_placeholder`."""
+    steps = [
+        f" Type the {option} value you gave in place of {operand_placeholder(option)}."
+        for option in dict.fromkeys(_OPERAND_PLACEHOLDER_RE.findall(printed))
+    ]
+    if UNPRINTED_PACKAGE in printed:
+        steps.insert(0, f" Type the package you gave in place of {UNPRINTED_PACKAGE}.")
+    return "".join(steps)
+
+
+def printable_package(word: str) -> str:
+    """*word* as a printed command repeats it: :data:`UNPRINTED_PACKAGE` for one holding a
+    credential or one ASCII output cannot show, which the reader types themselves."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if holds_credential(word) or printable_ascii_text(word) != word:
+        return UNPRINTED_PACKAGE
+    return word
+
+
+_WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
+
+
+# Expanded even inside double quotes: PowerShell's backtick, "$name", "${", "$(" and cmd's
+# "%name%" (#7887). The two shells share no escape for these: the one owner of the rule.
+_EXPANDED_IN_QUOTES = re.compile(r"`|\$[A-Za-z0-9_:{($?^]|%[^%]+%")
+
+
+def expands_in_windows_quotes(word: str) -> bool:
+    """Whether cmd or PowerShell would change *word* even inside double quotes (#7887)."""
+    return _EXPANDED_IN_QUOTES.search(word) is not None
+
+
+def _windows_word(word: str, placeholder: str = "<path>") -> str:
+    """Double-quote a word cmd or PowerShell would split or interpret; keep backslashes. A
+    word no quoting keeps literal in both shells prints as *placeholder* (#7887's rule)."""
+    if expands_in_windows_quotes(word):
+        return f'"{placeholder}"'
+    if word and not _WINDOWS_SPECIAL.intersection(word):
+        return word
+    return '"' + word.replace('"', '""') + '"'
+
+
+def shell_words(
+    words: list[str | tuple[str, str]],
+    *,
+    windows: bool | None = None,
+    placeholder: str = "<path>",
+) -> str:
+    """*words* as one command line for this platform's shell (*windows* overrides it). On
+    Windows a word a shell would expand inside quotes prints as *placeholder*: a package
+    retry passes :data:`UNPRINTED_PACKAGE` and adds :func:`unrecorded_package_step`. An
+    ``(option, value)`` pair prints as two words; its value's placeholder is
+    :func:`operand_placeholder`, never the package one (5053946208)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    pairs: list[tuple[str, str]] = []  # each word with what it prints as when unprintable
+    for word in words:
+        if isinstance(word, tuple):
+            pairs += [(word[0], placeholder), (word[1], operand_placeholder(word[0]))]
+        else:
+            pairs.append((word, placeholder))
+    # Words can come from data on disk: never echo control or ANSI bytes to the terminal.
+    safe = [(printable_ascii_text(w), shown) for w, shown in pairs]
+    if os.name == "nt" if windows is None else windows:
+        return " ".join(_windows_word(w, shown) for w, shown in safe)
+    return " ".join(shlex.quote(w) for w, _ in safe)
+
+
+# The recorded options that take a value: they print as (option, value) pairs.
+_VALUED_OPTIONS = frozenset({"--root", "--skill", "--target"})
+
+
+def option_pairs(options: list[str]) -> list[str | tuple[str, str]]:
+    """A flat recorded option list with each valued option paired with its value."""
+    words: list[str | tuple[str, str]] = []
+    rest = list(options)
+    while rest:
+        word = rest.pop(0)
+        words.append((word, rest.pop(0)) if word in _VALUED_OPTIONS and rest else word)
+    return words

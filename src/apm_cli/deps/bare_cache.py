@@ -929,13 +929,22 @@ def _git_failure_text(error: Exception) -> str:
     return " ".join(part.strip() for part in parts if part and part.strip())
 
 
-def _is_ssh_key_auth_failure(error_text: str, last_attempt_scheme: str | None) -> bool:
+def ssh_clone_reports_not_found(error: Exception) -> bool:
+    """Whether a failed SSH clone's *error* is the server saying the repository is missing."""
+    from ..utils.github_host import is_ssh_repository_not_found
+
+    return is_ssh_repository_not_found(_git_failure_text(error))
+
+
+def _is_ssh_key_auth_failure(
+    error_text: str, last_attempt_scheme: str | None, *, strict: bool = False
+) -> bool:
     """Return True for passphrase or public-key errors from an SSH attempt."""
     from ..utils.github_host import is_ssh_key_failure_signal
 
     if (last_attempt_scheme or "").lower() != "ssh":
         return False
-    return is_ssh_key_failure_signal(error_text)
+    return is_ssh_key_failure_signal(error_text, strict=strict)
 
 
 def _ssh_key_auth_diagnostic(
@@ -944,10 +953,15 @@ def _ssh_key_auth_diagnostic(
     *,
     own_line: bool = False,
 ) -> str:
-    """Build an SSH key diagnostic, or an empty string when unrelated."""
+    """Build an SSH key diagnostic, or an empty string when unrelated.
+
+    *own_line*: the plan was SSH only (strict); the remedy leads its own line.
+    """
     if last_error is None:
         return ""
-    if not _is_ssh_key_auth_failure(_git_failure_text(last_error), last_attempt_scheme):
+    if not _is_ssh_key_auth_failure(
+        _git_failure_text(last_error), last_attempt_scheme, strict=own_line
+    ):
         return ""
     from ..core.remediation import SSH_KEY_REMEDY
 
@@ -1015,8 +1029,20 @@ def build_clone_failure_message(
             where = f"{where}:{dep_ref.port}"
         return not_git_endpoint_message(str(dep_ref or repo_url_base), where, repo_url_base)
     if repository_not_found:
+        where = dep_host or default_host_fn()
+        if plan.strict and (last_attempt_scheme or "").lower() == "ssh":
+            # Only the SSH key was offered: no HTTPS credential source applies (#7448).
+            display = auth_resolver.classify_host(
+                where,
+                port=dep_ref.port if dep_ref else None,
+                host_type=dep_ref.host_type if dep_ref else None,
+            ).display_name
+            return (
+                f"Repository {repo_url_base} not found on {display} over SSH. Check the "
+                "name, and for a private repository that your SSH key can read it."
+            )
         return auth_resolver.build_not_found_message(
-            dep_host or default_host_fn(),
+            where,
             repo_url_base,
             dependency_repository_owner(dep_ref) if dep_ref else None,
             port=dep_ref.port if dep_ref else None,
@@ -1032,21 +1058,33 @@ def build_clone_failure_message(
             error_msg += plan.fallback_hint + " "
     else:
         error_msg = f"Failed to clone repository {repo_url_base} using all available methods. "
-    from ..utils.github_host import ssh_connection_failure
-    from .transport_selection import is_ado_services
-
-    # An Azure DevOps Services strict SSH plan sends no HTTPS request (#7307 B5):
-    # a key failure gets the key remedy, any other SSH failure names its cause.
-    ado_strict_ssh = bool(
-        plan.strict
-        and is_ado_services(dep_ref)
-        and (last_attempt_scheme or "").lower() == "ssh"
-        and last_error is not None
+    from ..utils.github_host import (
+        is_ssh_repository_not_found,
+        ssh_connection_failure,
+        ssh_failure_names_cause,
     )
-    ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=ado_strict_ssh)
-    if ado_strict_ssh and not ssh_remedy:
+    from .host_backends import ssh_attempt_port
+
+    # A strict SSH plan sends no HTTPS request (#7307 B5, #7448): a key failure gets
+    # the key remedy, any other SSH failure names its cause.
+    strict_ssh = bool(
+        plan.strict and (last_attempt_scheme or "").lower() == "ssh" and last_error is not None
+    )
+    ssh_remedy = _ssh_key_auth_diagnostic(last_error, last_attempt_scheme, own_line=strict_ssh)
+    if (
+        strict_ssh
+        and not ssh_remedy
+        and ssh_failure_names_cause(
+            dep_host or default_host_fn(), dep_ref.host_type if dep_ref is not None else None
+        )
+        and not is_ssh_repository_not_found(_git_failure_text(last_error))
+    ):
         headline = ssh_connection_failure(
-            dep_host or "dev.azure.com", _git_failure_text(last_error)
+            dep_host or default_host_fn(),
+            _git_failure_text(last_error),
+            ssh_attempt_port(
+                dep_ref, next((a for a in reversed(plan.attempts) if a.scheme == "ssh"), None)
+            ),
         )
         ssh_remedy = f"\n    {headline}; no HTTPS request was made."
     effective_scheme = last_attempt_scheme
@@ -1075,10 +1113,11 @@ def build_clone_failure_message(
             attempts=last_error.attempts,
         )
         return error_msg
-    elif ado_strict_ssh:
+    elif strict_ssh and ssh_remedy:
         # HTTPS credential steps (az login, a PAT, a credential helper) cannot fix
-        # the key failure of a plan that sends no HTTPS request.
-        pass
+        # an SSH failure the remedy or cause headline names, on a plan that sends no
+        # HTTPS request. Other strict failures keep the host's message (G5).
+        error_msg = error_msg.rstrip(" ")
     elif is_ado and not has_ado_token:
         host = dep_host or "dev.azure.com"
         error_msg += auth_resolver.build_error_context(

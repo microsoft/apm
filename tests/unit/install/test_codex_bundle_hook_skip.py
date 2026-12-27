@@ -105,11 +105,24 @@ def test_deployed_hook_source_paths_requires_actual_target_path(tmp_path: Path) 
         frozenset({start, kept, dropped}),
         deployed,
         stage_root=stage,
+        target_name="codex",
         target_root=".codex",
         slug="demo",
         project_root=project,
     )
     assert found == frozenset({"scripts/start.sh"})
+
+    copilot_deployed = [project / ".github" / "hooks" / "scripts" / "demo" / "scripts" / "start.sh"]
+    copilot_found = deployed_hook_source_paths(
+        frozenset({start, kept, dropped}),
+        copilot_deployed,
+        stage_root=stage,
+        target_name="copilot",
+        target_root=".github",
+        slug="demo",
+        project_root=project,
+    )
+    assert copilot_found == frozenset({"scripts/start.sh"})
 
 
 def test_flush_bundle_skips_suppresses_only_deployed_target_sources(tmp_path: Path) -> None:
@@ -136,11 +149,12 @@ def test_flush_bundle_skips_suppresses_only_deployed_target_sources(tmp_path: Pa
 def test_filter_personal_merge_hook_targets_warns_sorted() -> None:
     warnings: list[str] = []
     targets = [KNOWN_TARGETS["cursor"], KNOWN_TARGETS["codex"], KNOWN_TARGETS["claude"]]
-    allowed = filter_personal_merge_hook_targets(targets, ("cursor", "codex"), warn=warnings.append)
-    assert [t.name for t in allowed] == ["claude"]
-    assert len(warnings) == 2
+    allowed = filter_personal_merge_hook_targets(
+        targets, ("cursor", "codex", "claude"), warn=warnings.append
+    )
+    assert [t.name for t in allowed] == ["cursor", "claude"]
+    assert len(warnings) == 1
     assert warnings[0].startswith("Not writing your codex hooks: .codex/hooks.json")
-    assert warnings[1].startswith("Not writing your cursor hooks: .cursor/hooks.json")
 
 
 def test_targets_needing_bundle_roots_omits_hooks_only_personal_target() -> None:
@@ -149,7 +163,7 @@ def test_targets_needing_bundle_roots_omits_hooks_only_personal_target() -> None
     bundle_info = SimpleNamespace(
         lockfile={"pack": {"bundle_files": {"hooks/hooks.json": "a", "scripts/start.sh": "b"}}}
     )
-    kept = targets_needing_bundle_roots([codex, claude], bundle_info, ("codex",))
+    kept = targets_needing_bundle_roots([codex, claude], bundle_info, ("codex", "claude"))
     assert [t.name for t in kept] == ["claude"]
 
     # Non-hook deployable file for codex keeps .codex/ root eligible
@@ -197,3 +211,39 @@ def test_integrate_local_bundle_hooks_withholds_personal_before_approval(tmp_pat
         "Not writing your codex hooks: .codex/hooks.json is a shared settings file" in w
         for w in warnings
     )
+
+
+def test_integrate_local_bundle_hooks_hookless_reinstall_preserves_personal_codex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.core.scope import InstallScope
+
+    retired_targets: list[list[str]] = []
+
+    def fake_retire(_root, targets, _slug, **_kwargs):
+        retired_targets.append([t.name for t in targets])
+        return False
+
+    monkeypatch.setattr("apm_cli.install.local_bundle_hooks._retire_bundle_hooks", fake_retire)
+    warnings: list[str] = []
+    logger = SimpleNamespace(warning=warnings.append, verbose_detail=lambda _m: None)
+    bundle_info = SimpleNamespace(
+        source_dir=tmp_path,
+        lockfile={"pack": {"bundle_files": {"skills/a/SKILL.md": "abc"}}},
+    )
+    result = integrate_local_bundle_hooks(
+        bundle_info,
+        {"skills/a/SKILL.md": "abc"},
+        tmp_path,
+        targets=[KNOWN_TARGETS["codex"]],
+        slug="demo",
+        allow_executables={},
+        approval_key="demo#1.0.0@sha256:0",
+        run=HookRun(personal_targets=("codex",)),
+        scope=InstallScope.PROJECT,
+        diagnostics=None,
+        logger=logger,
+    )
+    assert isinstance(result, BundleHookResult)
+    assert retired_targets == []
+    assert warnings == []

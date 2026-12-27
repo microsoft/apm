@@ -138,7 +138,7 @@ LIFECYCLE_SMOKE_WALLS = ".github/ci-durations/lifecycle-smoke-walls.json"
 LIFECYCLE_SMOKE_MAX_UNMEASURED = 0.10
 LIFECYCLE_SMOKE_CHECK = "Lifecycle Smoke (Linux)"
 LIFECYCLE_SMOKE_RUN_STEP = "Run required lifecycle smoke subset"
-LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 20
+LIFECYCLE_SMOKE_TIMEOUT_MINUTES = 30
 # A shard must expect to finish within this fraction of its cap (#4943): its pole plus
 # the rest of its serial seconds over the MEASURED effective parallelism, plus the
 # measured job overhead (scripts.ci_sharding.lifecycle_calibration).
@@ -1362,7 +1362,7 @@ def _assert_lifecycle_smoke_timeout(job: WorkflowNode) -> None:
     timeout = job.get("timeout-minutes")
     assert isinstance(timeout, int)
     assert timeout == LIFECYCLE_SMOKE_TIMEOUT_MINUTES, (
-        "lifecycle-smoke needs its measured 20-minute whole-job budget, "
+        "lifecycle-smoke needs its measured 30-minute whole-job budget, "
         "without an inadequate deadline or an unbounded increase"
     )
 
@@ -1715,7 +1715,7 @@ def provisional_lifecycle_job(
     return workflow_job(provisional_ci, request.param)
 
 
-@pytest.mark.parametrize("timeout", [None, 0, 8, 15, 30])
+@pytest.mark.parametrize("timeout", [None, 0, 8, 15, 20, 45])
 def test_lifecycle_smoke_timeout_drift_fails(
     provisional_lifecycle_job: WorkflowNode, timeout: int | None
 ) -> None:
@@ -2800,6 +2800,7 @@ MERGE_TIME_TRIGGERS = frozenset(
 )
 MERGE_TIME_PLAN_JOB = "integration-plan"
 MERGE_TIME_NETWORK_JOB = "integration-network"
+MERGE_TIME_CODEX_JOB = "codex-native-plugin"
 MERGE_TIME_FAN_IN_JOB = "integration-tests"
 MERGE_TIME_PLAN_STEP = "Plan shards"
 MERGE_TIME_NETWORK_STEP = "Run network-dependent integration tests"
@@ -2999,13 +3000,15 @@ def _assert_merge_time_integration_authority(
 
     fan_in = workflow_job(integration, MERGE_TIME_FAN_IN_JOB)
     assert str(fan_in.get("if", "")).startswith("always() && ")
-    assert set(fan_in["needs"]) >= {
+    integration_lanes = (
         MERGE_TIME_PLAN_JOB,
         MERGE_GROUP_INTEGRATION_JOB,
         MERGE_TIME_NETWORK_JOB,
-    }
+        MERGE_TIME_CODEX_JOB,
+    )
+    assert set(fan_in["needs"]) >= set(integration_lanes)
     aggregate = workflow_step(fan_in, "Aggregate shard results")
-    for job_id in (MERGE_TIME_PLAN_JOB, MERGE_GROUP_INTEGRATION_JOB, MERGE_TIME_NETWORK_JOB):
+    for job_id in integration_lanes:
         assert f"needs.{job_id}.result" in str(aggregate["run"]), (
             f"the integration fan-in ignores {job_id}"
         )
@@ -3367,14 +3370,42 @@ def test_merge_time_selection_drift_from_release_planner_fails(
         )
 
 
-def test_merge_time_fan_in_ignoring_the_network_lane_fails(
+@pytest.mark.parametrize(
+    ("version", "probe_status", "expected"),
+    [("codex-cli 0.118.0 \u00e9", 0, 1), ("codex-cli 0.163.0", 1, 1), ("codex-cli 0.163.0", 0, 7)],
+)
+def test_codex_probe_escapes_diagnostics_and_preserves_failures(
+    version: str, probe_status: int, expected: int
+) -> None:
+    job = workflow_job(load_workflow(MERGE_GROUP_INTEGRATION_WORKFLOW), MERGE_TIME_CODEX_JOB)
+    step = workflow_step(job, "Run Codex native-plugin integration tests")
+    result = run_bash(
+        'codex() { echo "$PROBE"; echo "$DIAGNOSTIC" >&2; return "$STATUS"; }\n'
+        'uv() { echo "test runner"; return 7; }\n' + step["run"],
+        env={
+            **job["env"],
+            **step["env"],
+            "PROBE": version,
+            "STATUS": str(probe_status),
+            "DIAGNOSTIC": "warning \u00e9",
+        },
+    )
+    assert result.returncode == expected
+    output = result.stdout + result.stderr
+    assert output.isascii() and "warning" in output
+    assert ("test runner" in output) == (expected == 7)
+
+
+@pytest.mark.parametrize("job_id", [MERGE_TIME_NETWORK_JOB, MERGE_TIME_CODEX_JOB])
+def test_merge_time_fan_in_ignoring_an_integration_lane_fails(
     mutable_workflows: dict[str, WorkflowNode],
+    job_id: str,
 ) -> None:
     fan_in = workflow_job(mutable_workflows["ci-integration.yml"], MERGE_TIME_FAN_IN_JOB)
     step = workflow_step(fan_in, "Aggregate shard results")
-    step["run"] = step["run"].replace(f"needs.{MERGE_TIME_NETWORK_JOB}.result", "needs.x.result")
+    step["run"] = step["run"].replace(f"needs.{job_id}.result", "needs.x.result")
 
-    with pytest.raises(AssertionError, match="ignores integration-network"):
+    with pytest.raises(AssertionError, match=f"ignores {job_id}"):
         _assert_merge_time_integration_authority(
             mutable_workflows["ci-integration.yml"], mutable_workflows["build-release.yml"]
         )

@@ -114,6 +114,9 @@ def test_a_list_table_claude_config_is_named_on_install_and_uninstall(lifecycle_
     world = lifecycle_world
     use_policy(world, "allow")
     (world.project / ".claude").mkdir(exist_ok=True)
+    # Claude is a team harness: an explicit list writes MCP config only for those (#7278).
+    team = driver.run(world, ["targets", "add", "claude"])
+    assert team.returncode == 0, _out(team)
     config = world.project / ".mcp.json"
     config.write_text(
         json.dumps({"mcpServers": [["mine", {"command": "user-tool"}]]}, indent=2) + "\n",

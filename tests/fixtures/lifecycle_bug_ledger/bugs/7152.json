@@ -1,0 +1,19 @@
+{
+  "issue": 7152,
+  "pr": 7164,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g with a hook-less apm pack bundle (a root plugin.json, no .claude-plugin/plugin.json) declared in the user manifest parked it as a native Claude plugin ('Parked native plugin ...: it has no .claude-plugin/plugin.json') and deployed nothing while install exited 0: no skill under ~/.claude/skills and no MCP server in ~/.claude.json. claude_plugins/admission.native_claude_harnesses skipped the .claude-plugin/plugin.json check at user scope. Only a complete Claude-format plugin now goes native at both scopes; any other plugin deploys loose, with ${CLAUDE_PLUGIN_ROOT} in its MCP args resolved to the persistent copy under the user APM home. A skills: selection still parks at user scope and deploys loose at project scope.",
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_user_scope_root_only_bundle_lifecycle.py::test_user_scope_root_only_bundle_deploys_skill_and_resolves_mcp_root",
+    "tests/unit/install/test_claude_native_admission.py::test_user_scope_deploys_a_non_claude_format_plugin_loose"
+  ],
+  "why_missed": "The native-admission cells installed root-only packed bundles at project scope only; at user scope the unit cell asserted that a plugin without .claude-plugin/plugin.json parks, and no installed-CLI cell checked that a parked user-scope install deployed nothing while exiting 0.",
+  "negative_control": "Measured with -n 0 on the v1.0.1 source (git checkout 9e2e36cb -- src, PR tests kept): test_user_scope_root_only_bundle_deploys_skill_and_resolves_mcp_root is red, 1 failed: install -g exits 0 but prints 'Parked native plugin ...: it has no .claude-plugin/plugin.json, so Claude cannot load it intact', so assert 'Parked' not in output(result) fails at tests/integration/test_user_scope_root_only_bundle_lifecycle.py:68. The unit cell test_user_scope_deploys_a_non_claude_format_plugin_loose is red there too: _plan returns a ClaudeNativePlugin with parked_status='gated_pending_approval', failing assert _plan(info) is None at tests/unit/install/test_claude_native_admission.py:138. Both pass at the head."
+}

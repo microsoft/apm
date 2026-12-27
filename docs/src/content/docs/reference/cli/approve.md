@@ -160,6 +160,10 @@ the next install will park and asks before writing:
     Continue? [y/N]:
 ```
 
+If an affected package's installed files differ from `apm.lock.yaml`, the
+`Approve them` hint first tells you to run `apm install` to restore them,
+then gives the approval command. Approval itself does not reinstall packages.
+
 Without a TTY it writes and keeps the warning; answering `N` writes nothing
 and exits 1. `--user` never turns the gate on.
 
@@ -223,7 +227,10 @@ first-approval prompt (`Nothing written.`), so a script never commits an
 approval that was not recorded. It also exits 1, writing nothing, when the
 org policy outcome blocks, exactly as `apm install` would (for example an
 unreachable policy under `policy.fetch_failure_default: block`); run
-`apm policy status --no-cache` to diagnose. When a blocking org policy denies
+`apm policy status --no-cache` to diagnose. Without
+`apm.lock.yaml`, approve and `apm deny` exit 1 and write nothing while
+`apm_modules/` holds a folder with executables that approve cannot tie to one
+package; `apm approve --pending` lists those folders. Run `apm install`, then retry. When a blocking org policy denies
 the package itself (its dependency deny list or allow list), approve names the
 package and the check, says approving cannot lift it, and exits 1 writing
 nothing. If a scanned package has no lockfile reference, approve uses a

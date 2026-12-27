@@ -8,6 +8,20 @@
       "pack_bundle": "packer",
       "unpack_bundle": "unpacker"
     },
+    "apm_cli.compilation": {
+      "AgentsCompiler": "agents_compiler",
+      "CompilationConfig": "agents_compiler",
+      "CompilationResult": "agents_compiler",
+      "TemplateData": "template_builder",
+      "UserRootCompileResult": "user_root_context",
+      "build_conditional_sections": "template_builder",
+      "compile_agents_md": "agents_compiler",
+      "compile_user_root_contexts": "user_root_context",
+      "find_chatmode_by_name": "template_builder",
+      "render_instructions_block": "template_builder",
+      "resolve_markdown_links": "link_resolver",
+      "validate_link_targets": "link_resolver"
+    },
     "apm_cli.deps.registry": {
       "DISPLAY_NAME": "feature_gate",
       "ENABLE_COMMAND": "feature_gate",

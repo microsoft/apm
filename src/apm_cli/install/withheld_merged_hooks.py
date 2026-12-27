@@ -129,8 +129,12 @@ def _rendered_keys(
     config: Any,
     project_root: Path,
     user_scope: bool,
+    legacy: bool = True,
+    home_reference: Any = None,
 ) -> dict[str, set[str]]:
-    """Content keys of the entries install would merge for the package, per event."""
+    """Content keys of the entries install would merge for the package, per event, and
+    of its old native shapes unless *legacy* is false. *home_reference* overrides the
+    target's home spelling (an earlier APM's render)."""
     from apm_cli.integration import hook_integrator as hooks
     from apm_cli.integration import hook_native_formats as formats
 
@@ -158,7 +162,8 @@ def _rendered_keys(
             hook_file_dir=Path(hook_file).parent,
             root_dir=target.root_dir,
             deploy_root=integrator._deploy_root_for_hook_rewrite(project_root, user_scope),
-            home_reference=integrator._home_reference_for_hook_rewrite(target, user_scope),
+            home_reference=home_reference
+            or integrator._home_reference_for_hook_rewrite(target, user_scope),
         )
         for raw_event, entries in (rewritten.get("hooks") or {}).items():
             if not isinstance(entries, list):
@@ -174,7 +179,8 @@ def _rendered_keys(
                 native = formats._to_gemini_hook_entries(entries, event)
             else:
                 native = plain.get(key, list)(entries)
-            for entry in (*native, *formats._legacy_hook_entries(entries, key, event)):
+            old = formats._legacy_hook_entries(entries, key, event) if legacy else []
+            for entry in (*native, *old):
                 if isinstance(entry, dict):
                     keys.setdefault(event, set()).add(integrator._hook_entry_content_key(entry))
     return keys

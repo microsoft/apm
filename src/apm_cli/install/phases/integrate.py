@@ -192,9 +192,10 @@ def _resolve_download_strategy(
                 and not update_refs
             )
         fetch_commit = getattr(dep_ref, "fetch_commit", None)
-        if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
+        # A package new to the lock has no locked commit to move from (#7384).
+        if locked_dep and isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
             # #5525: its same-repo children were pinned to fetch_commit; reuse only that.
-            copy_check = bool(locked_dep) and locked_dep.resolved_commit == fetch_commit
+            copy_check = locked_dep.resolved_commit == fetch_commit
             if not copy_check:
                 # A moved commit is a changed ref (vetoes cache shortcuts, as branch_ref_drift).
                 ref_changed = True
@@ -205,7 +206,7 @@ def _resolve_download_strategy(
             proof = (
                 LOCKED_COPY_CONTENT_HASH
                 if content_hash_already_verified
-                else locked_copy_proof(locked_dep, install_path)
+                else locked_copy_proof(locked_dep, install_path, lockfile=ctx.existing_lockfile)
             )
             if proof is not None:
                 lockfile_match = True
@@ -298,16 +299,16 @@ def _resolve_download_strategy(
         and _dep_locked_chk.content_hash
         and not content_hash_already_verified
     ):
-        from apm_cli.deps.carried_license import verify_locked_package
+        from apm_cli.install.nested_packages import verify_locked_row
         from apm_cli.install.source_helpers import carried_licenses_for
 
         # The lock's own carried records are the baseline; a pre-#3556 entry
         # has none, so only exclude the copies this run carried (#3556).
-        if not verify_locked_package(
+        if not verify_locked_row(
             install_path,
-            _dep_locked_chk.content_hash,
+            _dep_locked_chk,
+            ctx.existing_lockfile,
             _dep_locked_chk.carried_licenses or carried_licenses_for(ctx, dep_key, _dep_locked_chk),
-            framed=_dep_locked_chk.content_hash_framed,
         ):
             from apm_cli.install.source_helpers import (
                 locked_content_mismatch_line,
@@ -320,7 +321,7 @@ def _resolve_download_strategy(
                     locked_content_mismatch_line(
                         dep_ref.get_unique_key(),
                         _dep_locked_chk.content_hash,
-                        observed_package_hash(_dep_locked_chk, install_path),
+                        observed_package_hash(_dep_locked_chk, install_path, ctx.existing_lockfile),
                     )
                     + " Re-downloading from the locked source."
                 )
@@ -542,7 +543,7 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     if not ctx.blocked_executables:
         return
     from apm_cli.core.scope import is_user_scope
-    from apm_cli.security.executables import trust_remedy
+    from apm_cli.security.approve_remedy import parked_trust_remedy
     from apm_cli.security.trust import approve_command, explain_command
 
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
@@ -551,12 +552,12 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     from apm_cli.install.trust_question import asks_trust, not_yet_asked
 
     if not asks_trust(ctx):  # never a prompt in CI, a pipe or a --frozen replay
-        first = ctx.blocked_executables[0].package_name
         msg = (
             f"{len(ctx.blocked_executables)} package(s) have executable primitives "
             "parked pending approval; install completed without deploying them."
         )
-        remedy = trust_remedy(first, recommend, user_scope=user_scope)
+        blocked, trust = ctx.blocked_executables, getattr(ctx, "exec_trust_ctx", None)
+        remedy = parked_trust_remedy(blocked, recommend, user_scope=user_scope, ctx=trust)
         if ctx.logger:
             ctx.logger.warning(msg, symbol="warning")
             ctx.logger.info(remedy, symbol="info")

@@ -226,7 +226,15 @@ Cursor.
   - commands: `.cursor/commands/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
     `~/.agents/skills/<name>/SKILL.md` (user)
-  - hooks: `.cursor/hooks.json`
+  - hooks: `.cursor/hooks.json`. Claude tool matchers on `PreToolUse` and
+    `PostToolUse` are translated name by name: `Bash` -> `Shell`; `Read`,
+    `Grep`, `Task`, `WebFetch` and `WebSearch` keep their names; `Edit`,
+    `MultiEdit` and `Write` -> `Write`. Cursor's `Write` covers both creating and
+    editing files, so a matcher that names any of the three must name both
+    `Edit` and `Write` (`Edit|Write` or `Edit|MultiEdit|Write`). A matcher
+    Cursor cannot render without widening it, or with any other tool name, a
+    regex or an MCP pattern, fails the install before anything is written, and
+    the error names the reason. `*`, `.*` and an empty matcher pass through.
 - **User scope.** Supported. Instructions deploy to
   `~/.cursor/rules/<name>.mdc` (same `cursor_rules` transform as project
   scope), and `apm uninstall -g` removes only package-owned rules. As at

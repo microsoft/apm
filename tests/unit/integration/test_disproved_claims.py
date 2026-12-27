@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
+from apm_cli.integration.cleanup_support import refusal_reason
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -347,3 +348,54 @@ def test_a_released_skill_directory_leaves_no_apm_file_unclaimed(tmp_path: Path)
     assert (root / skill).is_dir()
     assert skill in result.released, (result.released, result.skipped_unmanaged)
     assert skill not in result.retained and _MEMBER not in result.retained
+
+
+@pytest.mark.parametrize("recorded_is_disk", [True, False])
+def test_recorded_bytes_that_differ_from_the_render_are_never_called_edited(
+    tmp_path: Path, recorded_is_disk: bool
+) -> None:
+    """A hook file equal to its lock hash but not today's render is named for what it is."""
+    hook = ".github/hooks/hookpkg-hooks.json"
+    root = tmp_path / "project"
+    user = root / hook
+    user.parent.mkdir(parents=True)
+    user.write_text('{"version":1,"hooks":{"preToolUse":[{"bash":"./a.sh"}]}}', encoding="utf-8")
+    before = user.read_bytes()
+    render_dir = tmp_path / "render"
+    (render_dir / ".github" / "hooks").mkdir(parents=True)
+    (render_dir / hook).write_text('{"version":1,"hooks":{}}', encoding="utf-8")
+    recorded = compute_file_hash(user) if recorded_is_disk else "sha256:" + "1" * 64
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts={},
+        recorded_hashes={hook: frozenset({recorded})},
+        render=lambda _owner: render_dir,
+        kept=(),
+    )
+    diagnostics = DiagnosticCollector()
+
+    remove_stale_deployed_files(
+        [hook],
+        root,
+        dep_key="test/hookpkg",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=evidence,
+        recorded_hashes={hook: recorded},
+        receipt_retirements=[],
+    )
+
+    messages = [d.message for d in diagnostics._diagnostics]
+    assert user.read_bytes() == before
+    recorded_line = (
+        f"Kept {hook}: it is the file APM recorded, but not what this version of APM would "
+        f"write, and any hook in it still runs. If you do not want it to run, delete {hook}."
+    )
+    assert (recorded_line in messages) is recorded_is_disk, messages
+    assert any("edited since APM deployed it" in m for m in messages) is not recorded_is_disk
+    # The uninstall refusal row reads the same verdict.
+    assert refusal_reason(evidence.verdict(hook, user)) == (
+        "it is the file APM recorded, but not what this version of APM would write"
+        if recorded_is_disk
+        else "edited since APM deployed it"
+    )

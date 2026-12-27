@@ -83,10 +83,12 @@ class PackageRegistry:
     def handle(self, request: ScriptedRequest) -> ScriptedResponse:
         if request.header("Authorization") != f"Bearer {TOKEN}":
             return _json(401, {"title": "Unauthorized", "status": 401})
-        path = unquote(request.path).rstrip("/")
+        path = request.path.rstrip("/")
         if request.method != "GET" or not path.startswith(_PREFIX):
             return _json(404, {"title": "Not Found", "status": 404})
-        parts = path[len(_PREFIX) :].split("/")
+        # Split before decoding: an owner of two segments arrives as one encoded
+        # segment ("acme%2Fteam"), so "acme/team/skills" stays apart from "acme/team".
+        parts = [unquote(part) for part in path[len(_PREFIX) :].split("/")]
         versions = self.archives.get("/".join(parts[:2]))
         if versions is None or len(parts) < 3 or parts[2] != "versions":
             return _json(404, {"title": "Not Found", "status": 404})

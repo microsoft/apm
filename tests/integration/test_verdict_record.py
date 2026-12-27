@@ -764,6 +764,9 @@ def test_a_catalog_plugin_hit_reads_its_own_folder_never_the_catalog(project: Pa
     _grow_cached_catalog(project, 1)
     _record()
     capsys.readouterr()
+    # Uncounted: process-level path caches (git entry walk) warm on the first replay.
+    verdict_record.replay(["install"])
+    capsys.readouterr()
     first_hit, first = _counted_replay()
     _grow_cached_catalog(project, 30)
 

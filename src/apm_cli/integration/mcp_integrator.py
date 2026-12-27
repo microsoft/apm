@@ -28,6 +28,7 @@ import yaml
 from tomlkit.exceptions import TOMLKitError
 
 from apm_cli.adapters.client._remote_shapes import harness_label
+from apm_cli.core.command_logger import config_display_name
 from apm_cli.core.conflict_detector import object_server_table
 from apm_cli.core.null_logger import NullCommandLogger
 from apm_cli.core.remediation import MCP_LOCKFILE_UNWRITABLE
@@ -249,7 +250,7 @@ def _clean_json_mcp_config(
                 delete_emptied=delete_emptied and nested is None,
             )
             for name in removed:
-                msg = f"Removed stale MCP server '{name}' from {label}"
+                msg = f"Removed stale MCP server '{name}' from {config_display_name(config_path, label)}"
                 if use_rich:
                     _rich_success(msg, symbol="check")
                 else:
@@ -305,7 +306,9 @@ def _clean_hermes_mcp_config(
             config["mcp_servers"] = servers
             atomic_write_text(config_path, yaml_to_str(config), new_file_mode=0o600)
             for name in removed:
-                logger.progress(f"Removed stale MCP server '{name}' from {label}")
+                logger.progress(
+                    f"Removed stale MCP server '{name}' from {config_display_name(config_path, label)}"
+                )
         return len(removed)
     except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
         _log.debug("Failed to clean stale MCP servers from %s", label, exc_info=True)
@@ -370,7 +373,7 @@ def _clean_toml_mcp_config(
         if removed:
             atomic_write_text(config_path, tomlkit.dumps(config), new_file_mode=0o600)
             for name in removed:
-                msg = f"Removed stale MCP server '{name}' from {label}"
+                msg = f"Removed stale MCP server '{name}' from {config_display_name(config_path, label)}"
                 if use_rich:
                     _rich_success(msg, symbol="check")
                 elif logger is not None:
@@ -455,7 +458,9 @@ def _clean_claude_config(
                 delete_emptied=not is_user_scope,
             )
             for name in removed:
-                logger.progress(f"Removed stale MCP server '{name}' from {label}")
+                logger.progress(
+                    f"Removed stale MCP server '{name}' from {config_display_name(config_path, label)}"
+                )
         return len(removed)
     except RequiredIntegrationError:
         raise

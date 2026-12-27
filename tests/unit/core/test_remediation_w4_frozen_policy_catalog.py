@@ -74,6 +74,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "test_frozen_refuses_a_dropped_target_with_zero_writes_and_its_remedy_runs (#4519)",
     "frozen-local-content-changed": "needs a frozen local-path dependency; covered by the "
     "frozen local content unit tests",
+    "frozen-local-special-file": "executed with CI set, --frozen and -g by "
+    "test_special_file_kind_lifecycle::test_a_special_file_refused_by_a_frozen_install_"
+    "says_to_restore_the_locked_content, and by journey J42 step 8 (#7554)",
     "frozen-hook-pins-stale": "covered by the hook approval pin parity lifecycle test, "
     "which retires the stale hook with a plain install",
     "frozen-rendering-changed": "executed by test_copilot_flat_hook_lifecycle::"
@@ -154,7 +157,14 @@ def test_every_frozen_remedy_names_no_frozen() -> None:
     frozen = {key: entry for key, entry in catalog().items() if key.startswith("frozen-")}
     # These replay a frozen install on purpose.
     replays = {"frozen-kept-adopted", "frozen-kept-edited", "frozen-kept-unremovable"}
+    # This restores the locked content first, so the same frozen install passes: --no-frozen
+    # stops on the special file too (#7554).
+    restores = {"frozen-local-special-file"}
     for key, entry in frozen.items():
+        if key in restores:
+            assert entry.command == "apm install", key
+            assert (entry.before or "").startswith("restore the locked"), key
+            continue
         assert entry.command != "apm install", key
         if key in replays:
             assert entry.command == "apm install --frozen", key

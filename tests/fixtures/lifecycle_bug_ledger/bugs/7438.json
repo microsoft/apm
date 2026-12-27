@@ -1,0 +1,19 @@
+{
+  "issue": 7438,
+  "pr": 7458,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile did not apply the org policy's compilation.target rules: under enforcement: block, apm compile -t claude with allow: [copilot] wrote CLAUDE.md and exited 0, while apm install -t claude refused. compile now judges allow and enforce through policy/compilation_target._check_compilation_target, the check install runs, on the same target decision (commands/compile/target_policy), before any write: block exits 1 with install's violation line, --dry-run alike; warn prints one warning and compiles.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_block_policy_refuses_a_target_it_does_not_allow",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_warn_policy_warns_once_and_compiles",
+    "tests/integration/test_compile_target_policy_lifecycle.py::test_block_policy_enforce_refuses_then_its_remedy_converges"
+  ],
+  "why_missed": "Policy cells for compile only covered the dependency rules (denied installed packages); compilation.target was judged only on install's targets phase, and no cell compiled for a target the policy refuses, so the install/compile refusal parity had no oracle.",
+  "negative_control": "Mutation: drop the compile_target_policy_allows call in commands/compile/cli.compile -> test_block_policy_refuses_a_target_it_does_not_allow[compile] and [dry-run], test_warn_policy_warns_once_and_compiles and test_block_policy_enforce_refuses_then_its_remedy_converges fail (exit 0, CLAUDE.md written, no violation line); the allowed-target and no-policy controls keep passing."
+}

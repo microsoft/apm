@@ -1,0 +1,29 @@
+{
+  "issue": 5793,
+  "pr": 7402,
+  "fixed_in": "Unreleased",
+  "summary": "A raw policy URL (explicit policy option or APM_POLICY_SOURCE) refused with HTTP 401 or 403 and no explicit credential in the URL printed only a bare HTTP status, giving the operator no way to learn the remedy. The fetch now prints a named refusal built in policy/discovery_support.py and applied at the single raw URL fetch site in policy/discovery.py for both entry paths, naming the explicit credential in the URL and the forge source form remedies. Recorded egress tests prove a netrc canary for one host is absent from requests to another host and to the same host on a different port, cache contents and error output contain no plain or base64 secret forms, and public URLs and explicit credential URLs keep their previous behavior.",
+  "failure_modes": [
+    "auth"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/unit/policy/test_policy_http_io.py::test_raw_policy_url_sends_no_ambient_netrc_canary[https://host-a.example/apm-policy.yml]",
+    "tests/unit/policy/test_policy_http_io.py::test_raw_policy_url_sends_no_ambient_netrc_canary[https://host-a.example:8443/apm-policy.yml]",
+    "tests/unit/policy/test_policy_http_io.py::test_raw_policy_url_sends_no_ambient_netrc_canary[https://host-b.example/apm-policy.yml]",
+    "tests/unit/policy/test_policy_http_io.py::test_raw_policy_url_keeps_explicit_url_credential_and_hides_secrets",
+    "tests/unit/policy/test_policy_http_io.py::test_private_raw_policy_url_without_explicit_credential_gets_named_error[401]",
+    "tests/unit/policy/test_policy_http_io.py::test_private_raw_policy_url_without_explicit_credential_gets_named_error[403]",
+    "tests/unit/policy/test_policy_http_io.py::test_rejected_explicit_url_credential_keeps_generic_error",
+    "tests/unit/policy/test_policy_http_io.py::test_raw_policy_fetch_leaves_no_secret_in_cache_or_error",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_private_raw_policy_source_names_refusal_and_remedies[401]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_private_raw_policy_source_names_refusal_and_remedies[403]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_explicit_credential_remedy_succeeds_for_private_raw_policy_source",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_raw_policy_url_sends_no_netrc_secret_to_other_origins[other-host]",
+    "tests/lifecycle/security/test_policy_source_selection.py::test_raw_policy_url_sends_no_netrc_secret_to_other_origins[other-port]"
+  ],
+  "why_missed": "Credential selection for raw URLs was fixed earlier with a same-host no-ambient test, but no cell covered the refusal output when no credential is present, cross-origin egress, or cache contents with the cache enabled; an earlier local canary scan ran with the cache disabled, so its cache assertion proved nothing.",
+  "negative_control": "On base 6f0a7b476a the named refusal unit cells fail with the bare HTTP 401 fetching text (2 failed, 10 passed in the file) and the lifecycle refusal cells show the same bare status. With this change the named cells pass, the explicit credential remedy cell succeeds against an auth conditional response, and the cross-origin cells record requests on the other host and port while the set of authorities receiving the netrc secret stays empty."
+}

@@ -187,9 +187,14 @@ class PrimitiveCollection:
         self.contexts = []
         self.skills = []
         self.conflicts = []
+        # Project files that could not be parsed, by path (#7748).
+        self.parse_failures: dict[Path, Exception] = {}
         # Context files a same-name winner shadows: still link targets of their
         # own package's instructions (#6035).
         self.shadowed_contexts: list[Context] = []
+        # (source, package-relative path) of dependency primitive files that are links
+        # resolving outside their package: never read, reported by compile (#7535).
+        self.outside_package_links: list[tuple[str, str]] = []
         # Name->index maps for O(1) conflict lookups (see #171)
         self._chatmode_index: dict[str, int] = {}
         self._instruction_index: dict[str, int] = {}

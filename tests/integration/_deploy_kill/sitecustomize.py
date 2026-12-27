@@ -19,7 +19,9 @@ and sets ``APM_TEST_DEPLOY_FAULT``:
 * ``unsealed+kill``: exit once the ``APM_TEST_DEPLOY_KILL_AFTER``-th journaled
   path is written, before its post-write seal.
 * ``retire+kill``: exit right after the first journaled delete is sealed
-  (a retire killed partway, #5130).
+  (a retire killed partway, #5130); with ``APM_TEST_DEPLOY_KILL_PATH`` (POSIX,
+  relative), the first such delete of that path, so an earlier journaled delete
+  (a kept-source file a local bundle install forgets first, #7277) is passed.
 * ``manifest+kill``: exit at the install's first apm.yml seal, right after
   ``apm install <package>`` wrote apm.yml (#5454).
 * ``stage+kill``: exit once an atomic write staged ``APM_TEST_DEPLOY_KILL_PATH``
@@ -102,11 +104,13 @@ if _FAULT:
         deploy_snapshot.DeployJournal.after_write = _seal_path_or_kill
     elif "retire" in faults:
         _sealed = deploy_snapshot.DeployJournal.after_write
+        _gone = os.environ.get("APM_TEST_DEPLOY_KILL_PATH", "")
 
         def _seal_then_kill(self, path):
             _sealed(self, path)
             # A persisted journal just sealed a path that is gone: a delete finished.
-            if self.root is not None and not os.path.lexists(path):
+            named = not _gone or path.as_posix().endswith(f"/{_gone}")
+            if self.root is not None and named and not os.path.lexists(path):
                 os._exit(_KILLED_EXIT)
 
         deploy_snapshot.DeployJournal.after_write = _seal_then_kill

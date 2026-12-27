@@ -1,0 +1,36 @@
+{
+  "issue": 7753,
+  "pr": 7753,
+  "fixed_in": "Unreleased",
+  "summary": "After #7581, a submodule or --separate-git-dir checkout whose own Git-dir config hid core.worktree behind [include]/[includeIf], or under a section header or indent Git rejects, read as having no core.worktree, so a copied submodule passed as its own Git directory and got personal settings. git_checkout._core_settings never evaluated includes and parsed headers and whitespace unlike Git. A Git-dir config is now trusted only when APM read all of it as Git does (a leading BOM and a ']' inside a quoted subsection accepted; form feed, vertical tab and non-ASCII space indent refused; a value ends at a NUL). An [include]/[includeIf], an over-limit file or a line Git rejects turns off only personal settings with one [!] line naming the config and a printed step (its git config --file command quotes the path); the team install and apm.lock.yaml are unchanged. A user's ~/.gitconfig and the system config are not read.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[separate-git-dir-include]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[separate-git-dir-includeIf]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[separate-git-dir-over-limit]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[separate-git-dir-malformed-header]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[spaced-separate-git-dir-over-limit]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[spaced-separate-git-dir-malformed-header]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[submodule-include]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[submodule-includeIf]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[submodule-over-limit]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step[submodule-malformed-header]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-long-config]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-include]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-include-cased]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-includeIf]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-includeIf-cased]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-includeIf-spaced]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-malformed-key]",
+    "tests/integration/test_harness_overlay.py::test_a_git_file_naming_a_git_dir_that_is_not_this_checkouts_writes_nothing_personal[copied-submodule-malformed-header]",
+    "tests/integration/test_harness_overlay.py::test_apm_reads_a_git_config_as_git_does"
+  ],
+  "why_missed": "_core_settings never evaluated [include]/[includeIf] and accepted section headers Git rejects, and no cell fed it a Git-dir config that Git reads differently from APM, so a core.worktree that only Git could see stayed invisible and a copied submodule passed as its own checkout.",
+  "negative_control": "Measured with -n 0 and the child-src proof. tests/integration/test_harness_overlay.py::test_apm_reads_a_git_config_as_git_does (52 rows, each asserting git config --file <config> --list succeeding equals APM reading it, with the same core.worktree) is red 14 failed / 38 passed on the 29945934 source (src hash 749e68c167f3) and red 6 failed / 46 passed on 5a4f42ef (794e8bff85d0): reject-indent-form-feed, reject-indent-nbsp, reject-indent-vertical-tab, section-subsection-bracket, utf8-bom and value-nul, plus on 29945934 reject-section-empty, reject-section-non-ascii, reject-section-space-before, reject-section-space-inside, reject-section-underscore, reject-subsection-newline, reject-subsection-space-after and reject-subsection-unquoted. test_an_unread_git_config_turns_off_only_personal_settings_until_the_printed_step is red 8 failed on 29945934 and 4 failed on 5a4f42ef (the include and includeIf rows). Its spaced-separate-git-dir-over-limit and spaced-separate-git-dir-malformed-header rows are red at a7fb6828 (19930af28e74), 2 failed: the printed command leaves the Git directory path with a space unquoted, so shlex.split(command)[3] is not the config path. All pass at the head (6b8898da325d)."
+}

@@ -1,0 +1,24 @@
+{
+  "issue": 6986,
+  "pr": 7409,
+  "fixed_in": "Unreleased",
+  "summary": "Four CLI output lines misdescribed what happened: a usage refusal was reported as an interruption, MCP cleanup named the harness label instead of the config file it changed, one harness was confirmed with 'deploys to them', and error details and remedy tips printed on stdout split from their error on stderr. The refusal now reads refused, cleanup names the config file (home paths abbreviated to ~/...), one harness deploys to it, and error_detail and Tip lines follow their lead's stream, so details and tips under an error go to stderr while lists under an info or warning header stay with that header on stdout. Exit codes and files on disk are unchanged.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
+  ],
+  "why_missed": "Existing coverage asserted substrings through CliRunner and unit-level mocks, never the installed CLI's streams: no cell checked the new text on its expected stream with the old text absent, exit code and files on disk against main, or the printed remedy actually run. The cleanup unit tests checked only the mock logger and return value, not the config file left on disk.",
+  "regression_tests": [
+    "tests/integration/test_cli_wording_streams_lifecycle.py::test_usage_refusal_reads_refused_on_stderr",
+    "tests/integration/test_cli_wording_streams_lifecycle.py::test_mcp_cleanup_names_the_config_file",
+    "tests/integration/test_cli_wording_streams_lifecycle.py::test_one_harness_deploys_to_it",
+    "tests/integration/test_cli_wording_streams_lifecycle.py::test_frozen_error_detail_and_tip_on_stderr",
+    "tests/integration/test_cli_wording_streams_lifecycle.py::test_error_remedy_on_stderr_and_remedy_runs",
+    "tests/unit/test_mcp_integrator_remove_stale.py::test_clean_json_removal_names_config_file_not_harness_label",
+    "tests/unit/test_mcp_integrator_remove_stale.py::test_clean_json_removal_abbreviates_home_config_outside_cwd"
+  ],
+  "negative_control": "Against main before this change the four original wording lifecycle cells fail (4 failed in 6.33s): the refusal reads interrupted, cleanup names the harness label, one harness deploys to them, and the remedy sits on stdout. With this change the expanded lifecycle file passes, including the remedy run converging to a byte-identical no-op."
+}

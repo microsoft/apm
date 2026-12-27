@@ -670,6 +670,21 @@ def _report_skill_read_overlap(ctx: InstallContext) -> None:
     )
 
 
+def _warn_nested_dependency_instructions(ctx: InstallContext) -> None:
+    """One warning per dependency whose sub-folder instructions are skipped (#7574).
+
+    Runs after the lockfile is written, so a first install knows its transitive
+    dependencies. The fast paths print the same lines (install/fast_output.py).
+    """
+    from apm_cli.primitives.discovery import unread_instruction_notices
+
+    lock = getattr(ctx, "final_lockfile", None)  # unset by a dry run and by apm lock
+    if lock is None or ctx.diagnostics is None:
+        return
+    for line in unread_instruction_notices(Path(ctx.project_root), ctx.apm_package, lock):
+        ctx.diagnostics.warn(line)
+
+
 def run(ctx: InstallContext) -> InstallResult:
     """Emit verbose stats, fallback success, unpinned warning, and return final result."""
     # Show integration stats (verbose-only when logger is available)
@@ -708,6 +723,7 @@ def run(ctx: InstallContext) -> InstallResult:
         _hint_global_root_context(ctx)
         _report_skill_read_overlap(ctx)
     elif ctx.scope is InstallScope.PROJECT:
+        _warn_nested_dependency_instructions(ctx)
         _report_rules_moved_to_agents_md(ctx)
         _hint_project_compile_needed(ctx)
         _hint_project_trust(ctx)

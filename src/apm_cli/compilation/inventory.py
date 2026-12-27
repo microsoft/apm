@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..utils.exclude import should_exclude, validate_exclude_patterns
+from ..utils.path_security import is_link_stat
 from ..utils.paths import relative_to
+from .git_ignored import GitIgnored, git_ignored
 
 _UNIVERSALLY_SKIPPED_DIRS = frozenset(
     {
@@ -42,6 +44,7 @@ class CompileInventory:
     directories: tuple[InventoryDirectory, ...]
     nested_repository_roots: frozenset[Path]
     _directory_positions: dict[Path, int]
+    _git_ignored: list[GitIgnored] = field(default_factory=list, compare=False, repr=False)
 
     @classmethod
     def collect(
@@ -49,8 +52,13 @@ class CompileInventory:
         root: Path,
         *,
         exclude_patterns: list[str] | None = None,
+        skip_links: bool = False,
     ) -> CompileInventory:
-        """Collect one exclusion-aware, symlink-safe project snapshot."""
+        """Collect one exclusion-aware, symlink-safe project snapshot.
+
+        *skip_links* also leaves out linked folders on Windows, where the walk would
+        enter a junction; elsewhere it enters no link anyway.
+        """
         try:
             root = root.resolve()
         except OSError:
@@ -74,6 +82,7 @@ class CompileInventory:
                 for name in child_dirs
                 if name not in _UNIVERSALLY_SKIPPED_DIRS
                 and not should_exclude(path / name, root, safe_patterns)
+                and not (skip_links and os.name == "nt" and is_link_stat((path / name).lstat()))
             )
             child_dirs[:] = admitted_children
             relative_path = relative_to(path, root)
@@ -93,6 +102,17 @@ class CompileInventory:
             nested_repository_roots=frozenset(nested_repository_roots),
             _directory_positions={entry.path: index for index, entry in enumerate(directories)},
         )
+
+    def git_ignored(self) -> GitIgnored:
+        """The paths git names as ignored and untracked under :attr:`root` (#7446).
+
+        Placement and coverage skip them, so a generated folder present in one
+        checkout and absent in another never changes what ``apm compile`` writes.
+        Asked lazily and once per snapshot, from one batched git listing.
+        """
+        if not self._git_ignored:
+            self._git_ignored.append(git_ignored(self.root))
+        return self._git_ignored[0]
 
     def contains_directory(self, path: Path) -> bool:
         """Return whether *path* was observed as a directory."""

@@ -513,7 +513,7 @@ class TestSkillTargetGating:
 
         call_kwargs = mocks["skill_integrator"].integrate_package_skill.call_args
         passed_targets = call_kwargs.kwargs["targets"]
-        assert all(t.name == "opencode" for t in passed_targets)
+        assert [t.name for t in passed_targets] == ["opencode"]
 
     def test_empty_targets_skips_skill_integrator(self, tmp_path: Path):
         """With targets=[], skill integrator is not called at all."""

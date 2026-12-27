@@ -135,7 +135,10 @@ def _verdict_store(root_id: str, path: str) -> bool:
 
 def exempt(root_id: str, path: str, report: str | None = None, change: str = "changed") -> bool:
     """A per-process file, git's own internals, the report the command was asked for, or
-    a verdict-store removal (*change* is ``added``, ``removed`` or ``changed``)."""
+    a verdict-store removal (*change* is ``added``, ``removed`` or ``changed``). A watched
+    folder (a user root's target) is not APM's: none of these exemptions covers it."""
+    if root_id.startswith(WATCHED_ID_PREFIXES):
+        return False
     if path.rsplit("/", 1)[-1] in PER_PROCESS_NAMES:
         return True
     if root_id == "project" and _within(path, _RECLAIMED_STAGING):
@@ -380,9 +383,10 @@ def _inside(path: Path, other: Path) -> bool:
 
 
 def world_roots(world) -> dict[str, Path]:
-    """The roots Law C watches for a driver world: project, HOME, APM_HOME, and for a
+    """The roots Law C watches for a driver world: project, HOME, APM_HOME, for a
     project below its git worktree root, that worktree's .git/apm and .git/info (APM's
-    state there; the rest of .git stays git's)."""
+    state there; the rest of .git stays git's), and the world's ``watched`` folders
+    outside all of those (a user root's link target)."""
     roots: dict[str, Path] = {}
     project = getattr(world, "project", None)
     if project is not None:
@@ -395,7 +399,27 @@ def world_roots(world) -> dict[str, Path]:
     apm_home = getattr(world, "apm_home", None) or env.get("APM_HOME")
     if apm_home and not any(_inside(Path(apm_home), root) for root in roots.values()):
         roots["apm_home"] = Path(apm_home)
+    for root_id, folder in (getattr(world, "watched", None) or {}).items():
+        if root_id in _RESERVED_ROOT_IDS:  # a label the oracle reads would replace or exempt
+            raise ValueError(
+                f"watched folder id {root_id!r} is reserved: {sorted(_RESERVED_ROOT_IDS)}"
+            )
+        if not root_id.startswith(WATCHED_ID_PREFIXES):  # else it would borrow exemptions
+            raise ValueError(
+                f"watched folder id {root_id!r} must start with one of {WATCHED_ID_PREFIXES}"
+            )
+        if not any(_inside(Path(folder), root) for root in roots.values()):
+            roots[root_id] = Path(folder)
     return roots
+
+
+# The ids a world gives its watched folders (world/scopes.py): a user root's target, a
+# package a root moved into, and a moved root's link folder. Not APM's: no exemption.
+WATCHED_ID_PREFIXES = ("root-", "package-", "link-")
+# Root ids the oracle builds or gives exemptions to; a watched folder never takes one.
+_RESERVED_ROOT_IDS = frozenset(
+    {"project", "home", "apm_home", "user", "cache", "git-apm", "git-info"}
+)
 
 
 def _worktree_state_roots(project: Path) -> dict[str, Path]:

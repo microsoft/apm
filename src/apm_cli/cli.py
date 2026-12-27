@@ -672,7 +672,7 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
     if not stops:  # audit reports; one more line
         ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
         return
-    _rich_error(advice, symbol="error")
+    _rich_error(advice, symbol="error", soft_wrap=True)
     if locked:
         raise SystemExit(1)
     ctx.exit(1)
@@ -854,7 +854,7 @@ def _audit_reports_unfinished(advice: str, info) -> None:
     Runs as audit's context closes, while its exit propagates: findings keep
     their exit code, but a half-applied project never passes.
     """
-    info(advice, symbol="info")
+    info(advice, symbol="info", soft_wrap=True)
     ended = sys.exc_info()[1]
     if isinstance(ended, SystemExit):
         code = ended.code

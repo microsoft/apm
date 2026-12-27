@@ -55,6 +55,36 @@ def _missing_dirs(target: Path) -> tuple[Path, ...]:
     return tuple(missing)
 
 
+def _remedy_root_word(root: Path, cwd: Path) -> tuple[str, str | None]:
+    """*root* as the ``--root`` word a remedy run from *cwd* prints, and the step that
+    must come first, if any (#7721).
+
+    Try the absolute path, then the path relative to *cwd*, for a printable word that
+    survives shell expansion. Otherwise use ``<deploy-root>`` and a substitution step.
+    """
+    from ..utils.credential_rendering import expands_in_windows_quotes
+    from ..utils.diagnostics import printable_ascii_text
+    from .manifest_journal import shell_words
+
+    absolute = str(root)
+    words = [absolute]
+    with contextlib.suppress(ValueError):  # another drive on Windows: no relative path
+        words.append(os.path.relpath(root, cwd))
+    for word in words:
+        if printable_ascii_text(word) != word:
+            continue
+        if os.name == "nt" and expands_in_windows_quotes(word):
+            continue
+        return shell_words([word]), None
+    shown = printable_ascii_text(absolute)
+    reason = (
+        "its name is not printable ASCII"
+        if shown != absolute
+        else "Windows shells can interpret characters in its name"
+    )
+    return "<deploy-root>", f"replace <deploy-root> with the path of {shown} ({reason})"
+
+
 @contextmanager
 def install_root_redirect(
     root: str | os.PathLike | None,
@@ -105,11 +135,15 @@ def install_root_redirect(
         target = target.resolve()
         created = CreatedRoot(_missing_dirs(target))
         target.mkdir(parents=True, exist_ok=True)
+    from ..core.remediation import bound_remedy_root
+
     original = Path.cwd()
     set_source_root_override(original)
     os.chdir(target)
     try:
-        yield created
+        # A remedy this command prints repeats --root DIR (#7721).
+        with bound_remedy_root(*_remedy_root_word(Path.cwd(), original)):
+            yield created
     finally:
         # Restore both halves of the redirect unconditionally.  If the
         # original directory was removed while inside the block, leave

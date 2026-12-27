@@ -1,0 +1,13 @@
+{
+  "issue": 7564,
+  "pr": 7572,
+  "fixed_in": "Unreleased",
+  "summary": "Frozen install recognizes retired Claude rules carried by committed AGENTS.md managed sections in fresh clones.",
+  "failure_modes": ["observation"],
+  "properties": ["filesystem.open_world_observation"],
+  "why_missed": "The original checkout had a compile record. A fresh clone reads the committed carrier instead, where the closing managed marker prevented an exact block match.",
+  "regression_tests": [
+    "tests/integration/test_frozen_managed_section_lifecycle.py::test_frozen_clone_keeps_compiled_rule_retired"
+  ],
+  "negative_control": "Restore full-document matching for managed sections: frozen install attempts to deploy the retired rule and exits with an unrecorded deployment error."
+}

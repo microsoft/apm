@@ -41,12 +41,18 @@ selected store. To lift a deny, run `apm approve <pkg>` against the same store
 (add `--user` for a `--user` deny).
 
 The next `apm install` or `apm update` stops deploying the denied package's
-hooks and removes the hook entries and scripts it deployed earlier from every
-harness config. Removing an approval while the gate is on has the same effect.
+hooks and removes its hooks from each harness config. An unedited hook APM
+finds but cannot prove it wrote stays and still runs: APM names it and gives the
+step to remove it. Removing an approval while the gate is on has the same effect.
 Hook files and the package's MCP entries are removed this way even when
 `apm.lock.yaml` is missing: APM finds what it deployed from this machine's
 deployment records. Edited files and entries stay, and `apm audit --ci`
-reports them. Until then, `apm audit --ci` reports the leftover hooks as drift.
+reports them, with one exception: APM can remove or replace an edited entry
+that still has an `_apm_source` key. Keep a copy of such an edit before you run
+APM. For a [local bundle](../approve/#local-bundles), edited hook files, and
+edited entries that run its scripts, move to APM's `disabled-hooks` folder
+instead. Until the next `apm install` or `apm update` runs, `apm audit --ci`
+reports the denied package's still-deployed hooks as drift.
 `apm install --frozen` also removes them, but cannot update `apm.lock.yaml`,
 so it exits `1` naming each retired file and the decision that retired it,
 or the package whose recorded decision changed. Run `apm install` without

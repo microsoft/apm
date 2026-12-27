@@ -82,6 +82,39 @@ def read_hook_sidecar(sidecar_path: Path) -> dict[str, Any]:
         raise error from exc
 
 
+def read_merge_record(path: Path, project_root: Path, *, user_scope: bool) -> dict[str, Any]:
+    """The ownership record a merge relies on, or a refusal naming it and a next step (#7843).
+
+    Merging past an unreadable record would treat every entry APM wrote as the
+    user's, and rewriting it would drop every other package's claims.
+    """
+    from apm_cli.integration.user_config_reader import (
+        UnparseableUserConfigError,
+        display_path,
+        parse_hook_document,
+    )
+    from apm_cli.utils.path_security import NotRegularFileError, open_regular_file
+
+    # Name the record itself: a linked one's target is not the file to remove.
+    folder = display_path(path.parent, None if user_scope else project_root, user_scope=user_scope)
+    shown = f"{folder}/{path.name}"
+    try:
+        with open_regular_file(path, follow_links=True) as handle:
+            raw = handle.read()
+    except OSError as exc:
+        if isinstance(exc, NotRegularFileError):
+            # The one hook-config owner's refusal and its step, as write_hook_sidecar raises.
+            from apm_cli.integration.hook_event_validation import special_hook_config_refusal
+            from apm_cli.utils.path_security import PathTraversalError
+
+            refusal = special_hook_config_refusal(path, project_root, user_scope=user_scope)
+            raise PathTraversalError(refusal) from None
+        raise UnparseableUserConfigError(
+            shown, "JSON", "open", exc.strerror or str(exc), expected="a readable file"
+        ) from None
+    return parse_hook_document(raw, path, shown)
+
+
 def read_config_past_its_sidecar(
     json_path: Path, sidecar: Path, root: Path, *, user_scope: bool, container: str
 ):

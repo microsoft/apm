@@ -22,15 +22,21 @@ This module owns two decisions:
 from __future__ import annotations
 
 import contextlib
+import os
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from .discovery_support import explicit_origin_scope
+
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from pathlib import Path
 
     from .discovery import PolicyFetchResult
+
+# Printed for a --policy URL that is not safe to print: the user types their own again.
+UNPRINTED_POLICY_SOURCE = "<your-policy-url>"
 
 _LOCK = threading.RLock()
 _active_source: str | None = None
@@ -113,6 +119,23 @@ def active_explicit_policy_source() -> str | None:
     """Return the explicit policy source bound to this invocation, if any."""
     with _LOCK:
         return _active_source
+
+
+def printable_explicit_policy_source() -> str | None:
+    """The active ``--policy`` source for a printed command, never with a credential.
+
+    A URL with a part that may hold one (user information, a query or a fragment) is
+    replaced by :data:`UNPRINTED_POLICY_SOURCE`: without that part it could name a
+    weaker policy. The placeholder names no policy, so running it as printed blocks.
+    """
+    from .discovery_support import _redact_policy_ref
+
+    source = active_explicit_policy_source()
+    if source is None:
+        return None
+    if os.path.isabs(source):  # a local file, made absolute when it was bound
+        return source.replace(os.sep, "/")
+    return source if _redact_policy_ref(source) == source else UNPRINTED_POLICY_SOURCE
 
 
 @contextlib.contextmanager
@@ -227,7 +250,9 @@ def compose_explicit_policy(
         source = active_explicit_policy_source()
         if source is None:
             return discovered
-        return _compose_one(discovered, resolve(source), f"--policy {_redact_policy_ref(source)}")
+        with explicit_origin_scope():
+            resolved = resolve(source)
+        return _compose_one(discovered, resolved, f"--policy {_redact_policy_ref(source)}")
 
     from .attribution import RuleOrigins, extend_origins
 
@@ -240,7 +265,8 @@ def compose_explicit_policy(
         origins = None
     for source in additive_sources:
         try:
-            explicit = resolve(source)
+            with explicit_origin_scope():
+                explicit = resolve(source)
         except POLICY_DISCOVERY_ERRORS as exc:
             explicit = discovery_failure_result(exc)
         discovered = _compose_one(discovered, explicit, _redact_policy_ref(source))

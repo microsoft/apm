@@ -105,6 +105,10 @@ source content does not preserve an undeclared package's deployment ownership.
 A stale dependency or owner reference is not
 "nothing to prune." If `apm.yml` is missing, the command exits with an error.
 
+If pruning a package would require rebuilding another package's merged hooks
+and its directory is missing from `apm_modules/`, prune exits 1 before making
+changes. Run `apm install` and retry.
+
 Before it changes anything, prune checks that the lockfile it would write is
 valid. Removing the only package that declares a dependency redirected by a
 `replace` entry would leave that dependency without its parent, so prune (and

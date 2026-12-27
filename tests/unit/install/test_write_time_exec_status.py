@@ -101,7 +101,7 @@ def test_a_parked_whole_claude_plugin_is_never_recorded_deployed(
         exec_trust_ctx=object(),
         package_exec_status={"acme/p": "gated_pending_approval"},
         package_exec_allowed_types={},
-        claude_native_keys=set(),
+        claude_native_keys={},
         native_rejected_names=set(),
         blocked_executables=[],
     )

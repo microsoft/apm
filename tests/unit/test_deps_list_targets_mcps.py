@@ -21,6 +21,7 @@ from apm_cli.commands.deps._inventory import (
     NOTE_LEGACY,
     NOTE_MCP_SCOPE,
     NOTE_MCP_UNREADABLE,
+    NOTE_UNRECORDED,
     McpResult,
     TargetEvidence,
     TargetsResult,
@@ -327,7 +328,7 @@ TARGET_CASES = [
     pytest.param(
         _rows(("mcp:kiro", "a", ["."]), ("mcp:codex", "a", ["."])),
         {"mcp_count": 2},
-        TargetsResult(UNAVAILABLE),
+        TargetsResult(UNAVAILABLE, notes=(NOTE_MCP_SCOPE,)),
         id="an MCP-only package with scope-level MCP rows has unknown targets",
     ),
     pytest.param(
@@ -344,6 +345,18 @@ TARGET_CASES = [
     ),
     pytest.param(
         OWNED_BY_OTHER,
+        {"mcp_count": 1, "scope_mcp": (("claude",), 1)},
+        TargetsResult(KNOWN, ("claude",)),
+        id="an MCP-only package its provenance credits with scope-level rows names their targets",
+    ),
+    pytest.param(
+        OWNED_BY_OTHER,
+        {"mcp_count": 2, "scope_mcp": (("claude",), 1)},
+        TargetsResult(PARTIAL, ("claude",), (NOTE_MCP_SCOPE,)),
+        id="provenance covering only some of its servers leaves the MCP part unattributed",
+    ),
+    pytest.param(
+        OWNED_BY_OTHER,
         {"mcp_count": 0, "has_primitives": False},
         TargetsResult(KNOWN, ()),
         id="nothing to deploy and nothing recorded is known empty (a dash)",
@@ -351,13 +364,13 @@ TARGET_CASES = [
     pytest.param(
         OWNED_BY_OTHER,
         {"has_primitives": True},
-        TargetsResult(UNAVAILABLE),
+        TargetsResult(UNAVAILABLE, notes=(NOTE_UNRECORDED,)),
         id="deployable content with no record is unknown, not a dash",
     ),
     pytest.param(
         OWNED_BY_OTHER,
         {"mcp_count": None},
-        TargetsResult(UNAVAILABLE),
+        TargetsResult(UNAVAILABLE, notes=(NOTE_MCP_UNREADABLE,)),
         id="an unreadable MCP count with no record is unknown",
     ),
     # --- an unreadable MCP count cannot rule MCP deployments out
@@ -441,12 +454,12 @@ def test_a_legacy_lockfile_has_no_recorded_deployments_in_either_scope(scope: st
     legacy = _lock(deployed_files=[".copilot/skills/hello/SKILL.md", ".claude/skills/hello/x"])
     records = _records_for(legacy, scope=scope)
     assert records is None
-    assert package_targets(records) == TargetsResult(UNAVAILABLE)
+    assert package_targets(records) == TargetsResult(UNAVAILABLE, notes=(NOTE_UNRECORDED,))
 
 
 def test_a_package_with_nothing_to_read_has_no_attributable_target() -> None:
     # No lockfile, or a package that is not in it: the listing passes None.
-    assert package_targets(None) == TargetsResult(UNAVAILABLE)
+    assert package_targets(None) == TargetsResult(UNAVAILABLE, notes=(NOTE_UNRECORDED,))
 
 
 # ---------------------------------------------------------------------------
@@ -727,16 +740,33 @@ def _starred(*notes: str) -> TargetsResult:
     return TargetsResult(PARTIAL, ("claude",), notes)
 
 
-def _legend(causes: tuple[str, ...] = (), *, unattributable: bool = False) -> str:
-    parts = []
-    if causes:
-        parts.append(
-            "* some deployments can't be attributed to a target: "
-            + ", ".join(CAUSE_TEXT[cause] for cause in causes)
-        )
-    if unattributable:
-        parts.append("unknown/ambiguous: none can be attributed")
-    return f"Targets: {'; '.join(parts)}."
+def _legend(causes: tuple[str, ...]) -> str:
+    return "Targets: * some deployments can't be attributed to a target: " + (
+        ", ".join(CAUSE_TEXT[cause] for cause in causes) + "."
+    )
+
+
+UNRESOLVED_TEXT = {
+    NOTE_UNRECORDED: "apm.lock.yaml records no deployment for it",
+    NOTE_MCP_SCOPE: "no deployment record names its MCP servers",
+    NOTE_MCP_UNREADABLE: "its MCP definitions couldn't be read",
+}
+
+
+def _unknown(name: str, *notes: str) -> str:
+    return (
+        f"Targets for {name} are unknown: "
+        + ", ".join(UNRESOLVED_TEXT[note] for note in notes)
+        + "."
+    )
+
+
+def _ambiguous(name: str) -> str:
+    return f"Targets for {name} are ambiguous: only legacy records, which name no target, are recorded."
+
+
+def _named(*cells: TargetsResult | None) -> list[tuple[str, TargetsResult | None]]:
+    return [(f"pkg{index}", cell) for index, cell in enumerate(cells)]
 
 
 _ATTRIBUTED = [TargetsResult(KNOWN, ("claude",)), TargetsResult(KNOWN, ())]
@@ -745,44 +775,59 @@ _CAUSE_COMBINATIONS = [
 ]
 
 LEGEND_CASES = [
-    pytest.param([], None, id="no cells"),
-    pytest.param(_ATTRIBUTED, None, id="every cell attributed or a dash"),
+    pytest.param([], (), id="no cells"),
+    pytest.param(_named(*_ATTRIBUTED), (), id="every cell attributed or a dash"),
     *[
         pytest.param(
-            [_starred(cause) for cause in combo],
-            _legend(combo),
+            _named(*[_starred(cause) for cause in combo]),
+            (_legend(combo),),
             id="causes spread over cells: " + " + ".join(combo),
         )
         for combo in _CAUSE_COMBINATIONS
     ],
     pytest.param(
-        [_starred(NOTE_MCP_UNREADABLE, NOTE_LEGACY), _starred(NOTE_LEGACY)],
-        _legend((NOTE_LEGACY, NOTE_MCP_UNREADABLE)),
+        _named(_starred(NOTE_MCP_UNREADABLE, NOTE_LEGACY), _starred(NOTE_LEGACY)),
+        (_legend((NOTE_LEGACY, NOTE_MCP_UNREADABLE)),),
         id="a cell with several causes lists each once, in a fixed order",
     ),
-    *[
-        pytest.param([cell], _legend(unattributable=True), id=f"{name} cell: its own short legend")
-        for name, cell in (
-            ("unknown", TargetsResult(UNAVAILABLE)),
-            ("ambiguous", TargetsResult(AMBIGUOUS)),
-            ("missing-data", None),
-        )
-    ],
     pytest.param(
-        [_starred(NOTE_LEGACY), TargetsResult(UNAVAILABLE)],
-        _legend((NOTE_LEGACY,), unattributable=True),
-        id="a star cause and an unknown cell share one line",
+        _named(TargetsResult(UNAVAILABLE, notes=(NOTE_MCP_SCOPE,))),
+        (_unknown("pkg0", NOTE_MCP_SCOPE),),
+        id="an unknown row says why",
+    ),
+    pytest.param(
+        _named(None),
+        (_unknown("pkg0", NOTE_UNRECORDED),),
+        id="a row built without inventory data says nothing is recorded",
+    ),
+    pytest.param(
+        _named(TargetsResult(AMBIGUOUS)),
+        (_ambiguous("pkg0"),),
+        id="an ambiguous row says why",
+    ),
+    pytest.param(
+        _named(
+            _starred(NOTE_LEGACY),
+            TargetsResult(UNAVAILABLE, notes=(NOTE_UNRECORDED,)),
+            TargetsResult(UNAVAILABLE, notes=(NOTE_MCP_SCOPE, NOTE_MCP_UNREADABLE)),
+        ),
+        (
+            _legend((NOTE_LEGACY,)),
+            _unknown("pkg1", NOTE_UNRECORDED),
+            _unknown("pkg2", NOTE_MCP_SCOPE, NOTE_MCP_UNREADABLE),
+        ),
+        id="the star line comes first, then one line per unresolved row",
     ),
 ]
 
 
 @pytest.mark.parametrize(("cells", "expected"), LEGEND_CASES)
 def test_the_legend_names_only_the_causes_present_in_the_listing(
-    cells: list[TargetsResult | None], expected: str | None
+    cells: list[tuple[str, TargetsResult | None]], expected: tuple[str, ...]
 ) -> None:
     legend = targets_legend(cells)
     assert legend == expected
-    assert legend is None or "\n" not in legend
+    assert all("\n" not in line for line in legend)
 
 
 # ---------------------------------------------------------------------------
@@ -794,3 +839,83 @@ def test_plugin_root_inventory_failure_leaves_mcp_count_unknown(tmp_path, monkey
     root = _agent_plugin(tmp_path / "pkg", {"demo": {"type": "stdio", "command": "demo"}})
     monkeypatch.setattr("apm_cli.agent_plugins.assets.MAX_COMPONENT_ASSET_ENTRIES", 1)
     assert format_mcps(package_mcp_count(root)) == "?"
+
+
+def _scope_lock(names: list[str], rows: list[tuple[str, str]], provenance: dict) -> LockFile:
+    return LockFile.from_yaml(
+        yaml.safe_dump(
+            {
+                "lockfile_version": "4",
+                "dependencies": [
+                    {
+                        "repo_url": f"_local/d{i}",
+                        "name": name,
+                        "source": "local",
+                        "local_path": f"../d{i}",
+                    }
+                    for i, name in enumerate(names)
+                ],
+                "deployments": [
+                    {
+                        "kind": "uri",
+                        "target": "mcp",
+                        "value": server,
+                        "runtime": runtime,
+                        "scope": "project",
+                        "owners": ["."],
+                        "active_owner": ".",
+                    }
+                    for server, runtime in rows
+                ],
+                "mcp_config_provenance": provenance,
+            }
+        )
+    )
+
+
+SCOPE_MCP_CASES = [
+    pytest.param(
+        ["one", "twin", "twin"],
+        [("srv", "claude"), ("srv", "cursor"), ("dup", "claude")],
+        {"srv": "one", "dup": "twin", "unwritten": "one"},
+        {"../d0": (("claude", "cursor"), 1)},
+        id="credited only to a uniquely named declarer, for the runtimes written",
+    ),
+    pytest.param(
+        ["bundle:evil"],
+        [("srv", "claude")],
+        {"srv": "package:bundle:evil"},
+        {"../d0": (("claude",), 1)},
+        id="a package named like a bundle is credited through its package token",
+    ),
+    pytest.param(
+        ["bundle:evil"],
+        [("srv", "claude")],
+        {"srv": "bundle:evil"},
+        {},
+        id="a local bundle's provenance is never credited to a package",
+    ),
+    pytest.param(
+        ["ide"],
+        [("srv", "intellij")],
+        {"srv": "ide"},
+        {"../d0": (("intellij",), 1)},
+        id="an MCP-only destination is kept",
+    ),
+]
+
+
+@pytest.mark.parametrize(("names", "rows", "provenance", "expected"), SCOPE_MCP_CASES)
+def test_scope_mcp_rows_follow_the_provenance_owner_token(
+    names: list[str], rows: list[tuple[str, str]], provenance: dict, expected: dict
+) -> None:
+    from apm_cli.commands.deps._inventory import scope_mcp_targets
+
+    lock = _scope_lock(names, rows, provenance)
+    index = DeploymentLedgerCodec.recorded_owner_index(lock, scope="project")
+    assert scope_mcp_targets(lock, index) == expected
+
+
+def test_an_mcp_only_destination_names_the_package_targets() -> None:
+    result = package_targets((), mcp_count=1, scope_mcp=(("intellij",), 1))
+    assert result == TargetsResult(KNOWN, ("intellij",))

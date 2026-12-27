@@ -411,7 +411,11 @@ class TestPolicyStatus:
         data = json.loads(result.output)
         assert "outcome" in data
         _, kwargs = mock_discover.call_args
-        assert kwargs == {"policy_override": None, "no_cache": False}
+        assert kwargs == {
+            "policy_override": None,
+            "no_cache": False,
+            "policy_flag": "--policy-source",
+        }
 
     def test_policy_status_table_output(self, runner: CliRunner) -> None:
         """``apm policy status`` renders a table by default."""
@@ -495,7 +499,11 @@ class TestPolicyStatus:
         assert result.exit_code == 0
         mock_discover.assert_called_once()
         _, kwargs = mock_discover.call_args
-        assert kwargs == {"policy_override": None, "no_cache": True}
+        assert kwargs == {
+            "policy_override": None,
+            "no_cache": True,
+            "policy_flag": "--policy-source",
+        }
 
     def test_policy_status_with_policy_source(self, runner: CliRunner) -> None:
         """``apm policy status --policy-source`` calls discover_policy with override."""
@@ -511,7 +519,11 @@ class TestPolicyStatus:
             )
         mock_discover.assert_called_once()
         _, kwargs = mock_discover.call_args
-        assert kwargs == {"policy_override": "org:myorg", "no_cache": False}
+        assert kwargs == {
+            "policy_override": "org:myorg",
+            "no_cache": False,
+            "policy_flag": "--policy-source",
+        }
 
 
 # ===========================================================================
@@ -770,60 +782,72 @@ class TestAPMFileHandlerDebounce:
             handler.on_modified(event)
         mock_recompile.assert_not_called()
 
-    def test_non_primitive_file_ignored(self) -> None:
+    def test_non_primitive_file_ignored(self, tmp_path: Path) -> None:
         """Generic .md files (README, CHANGELOG) should not trigger recompile."""
+        readme = tmp_path / "README.md"
+        readme.write_text("# readme\n", encoding="ascii")
         handler = self._make_handler()
         with patch.object(handler, "_recompile") as mock_recompile:
-            event = self._make_event("/fake/README.md", is_dir=False)
+            event = self._make_event(str(readme), is_dir=False)
             handler.on_modified(event)
         mock_recompile.assert_not_called()
 
-    def test_apm_yml_triggers_recompile(self) -> None:
+    def test_apm_yml_triggers_recompile(self, tmp_path: Path) -> None:
         """apm.yml change should trigger recompile."""
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
         handler = self._make_handler()
         with patch.object(handler, "_recompile") as mock_recompile:
-            event = self._make_event("/fake/apm.yml", is_dir=False)
+            event = self._make_event(str(manifest), is_dir=False)
             handler.on_modified(event)
-        mock_recompile.assert_called_once_with("/fake/apm.yml")
+        mock_recompile.assert_called_once_with(str(manifest))
 
-    def test_skill_md_triggers_recompile(self) -> None:
+    def test_skill_md_triggers_recompile(self, tmp_path: Path) -> None:
         """SKILL.md file change should trigger recompile."""
+        skill = tmp_path / ".apm/skills/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("# skill\n", encoding="ascii")
         handler = self._make_handler()
         with patch.object(handler, "_recompile") as mock_recompile:
-            event = self._make_event("/fake/.apm/skills/SKILL.md", is_dir=False)
+            event = self._make_event(str(skill), is_dir=False)
             handler.on_modified(event)
         mock_recompile.assert_called_once()
 
-    def test_instruction_file_triggers_recompile(self) -> None:
+    def test_instruction_file_triggers_recompile(self, tmp_path: Path) -> None:
         """A .instructions.md file change should trigger recompile."""
+        instruction = tmp_path / ".github/instructions/some.instructions.md"
+        instruction.parent.mkdir(parents=True)
+        instruction.write_text("rule\n", encoding="ascii")
         handler = self._make_handler()
         with patch.object(handler, "_recompile") as mock_recompile:
-            event = self._make_event(
-                "/fake/.github/instructions/some.instructions.md", is_dir=False
-            )
+            event = self._make_event(str(instruction), is_dir=False)
             handler.on_modified(event)
         mock_recompile.assert_called_once()
 
-    def test_debounce_suppresses_rapid_events(self) -> None:
+    def test_debounce_suppresses_rapid_events(self, tmp_path: Path) -> None:
         """Rapid successive events should be debounced to one recompile."""
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
         handler = self._make_handler()
         # Set last_compile to now so the first event also triggers debounce
         handler.last_compile = time.time()
         with patch.object(handler, "_recompile") as mock_recompile:
-            event = self._make_event("/fake/apm.yml", is_dir=False)
+            event = self._make_event(str(manifest), is_dir=False)
             handler.on_modified(event)
             handler.on_modified(event)
             handler.on_modified(event)
         # All should be blocked by debounce
         mock_recompile.assert_not_called()
 
-    def test_debounce_allows_event_after_delay(self) -> None:
+    def test_debounce_allows_event_after_delay(self, tmp_path: Path) -> None:
         """An event after the debounce window should trigger recompile."""
+        manifest = tmp_path / "apm.yml"
+        manifest.write_text("name: p\nversion: 1.0.0\n", encoding="ascii")
         handler = self._make_handler()
         # Set last_compile far in the past
         handler.last_compile = 0.0
         with patch.object(handler, "_recompile") as mock_recompile:
-            event = self._make_event("/fake/apm.yml", is_dir=False)
+            event = self._make_event(str(manifest), is_dir=False)
             handler.on_modified(event)
         mock_recompile.assert_called_once()
 

@@ -23,6 +23,8 @@ SUPPORT = "src/apm_cli/deps/lockfile_support.py"
 REGULAR = "src/apm_cli/deps/lockfile_regular.py"
 # #5838 keeps one snapshot of each read lockfile version beside the owner.
 READ_MEMO = "src/apm_cli/deps/lockfile_read_memo.py"
+# #7443: every bundle format reads the lock it packs from through one reader.
+PACK_LOCK = "src/apm_cli/bundle/pack_lock.py"
 
 
 def test_bundle_lockfile_reads_have_one_registered_owner() -> None:
@@ -36,7 +38,7 @@ def test_bundle_lockfile_reads_have_one_registered_owner() -> None:
 
     report = run_selected_rules(ROOT, (RULE_ID,))
 
-    assert owner.selectors == (OWNER, LOOKUP, SUPPORT, REGULAR, READ_MEMO)
+    assert owner.selectors == (OWNER, LOOKUP, SUPPORT, REGULAR, READ_MEMO, PACK_LOCK)
     assert RULE_ID in owner.guards
     assert rule.guard_ids == (RULE_ID,)
     assert report.failures == ()
@@ -103,7 +105,7 @@ def test_lockfile_read_rule_rejects_installed_path_fallback_duplication() -> Non
 
 def test_lockfile_read_rule_accepts_reformatted_consumer_call() -> None:
     """AST routing survives a harmless multiline formatter change."""
-    consumer = "src/apm_cli/bundle/packer.py"
+    consumer = PACK_LOCK
     source = (ROOT / consumer).read_text(encoding="utf-8")
     one_line = "resolve_lockfile_path_for_read(project_root, read_only=dry_run)"
     multiline = """resolve_lockfile_path_for_read(

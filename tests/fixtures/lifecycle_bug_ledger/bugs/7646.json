@@ -1,0 +1,21 @@
+{
+  "issue": 7646,
+  "pr": 7729,
+  "fixed_in": "Unreleased",
+  "summary": "With a default registry, apm install <pkg> and apm install <pkg> --skill <name> failed with 'version selector required' for a package apm.yml already declares with a version. The declared version and source are now used; an undeclared package still needs a version.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_bare_request_lifecycle.py::test_a_bare_request_uses_the_declared_entry",
+    "tests/integration/test_registry_bare_request_lifecycle.py::test_a_bare_request_keeps_a_git_entry_on_git",
+    "tests/integration/test_registry_bare_request_lifecycle.py::test_a_skill_request_never_moves_a_registry_package_to_git",
+    "tests/integration/test_registry_bare_request_lifecycle.py::test_a_bare_reset_matches_a_versioned_one",
+    "tests/integration/test_registry_bare_request_lifecycle.py::test_a_first_install_by_name_finds_a_mixed_case_declaration"
+  ],
+  "why_missed": "The bare-positional cells run without a default registry, and the unit tests asserted the refusal without asking whether apm.yml declares the package.",
+  "negative_control": "On main 9e2e36cb (APM 1.0.1) the object, shorthand, mixed-case, first-install, git:, other-host and reset cells fail with 'version selector required'. Both undeclared-package controls pass on both."
+}

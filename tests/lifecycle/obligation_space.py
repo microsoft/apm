@@ -25,7 +25,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 EXPORT_PATH = _ROOT / "tests" / "quality" / "security_obligations.json"
 JOURNEY_INDEX_PATH = _ROOT / "tests" / "lifecycle" / "journeys" / "index.yaml"
 
-EXPECTED_COUNTS = {"G": 244, "P": 224, "I": 116, "E": 281, "M": 38, "C": 22}
+EXPECTED_COUNTS = {"G": 245, "P": 224, "I": 116, "E": 281, "M": 38, "C": 22}
 
 _CACHE_CLASSES = ("cache=cold", "cache=stale<7d", "cache=stale>7d-or-expired", "cache=warm-fresh")
 _P_FULL_SITES = (

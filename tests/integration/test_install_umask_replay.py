@@ -5,7 +5,8 @@ files (``0o666``), each under the umask. ``cache/deploy_store.replayable_file_mo
 owns the modes a deploy record binds. Under umask 0022 a replay restores a missing
 file with the full run's mode; under 0002 a record serves only the no-op path and
 a missing file takes the full run (``replay_restores_files``). A package with an
-executable file stays on the full run (#7352).
+executable file is recorded with its mode, and a replay never writes an executable
+file (#7352).
 """
 
 from __future__ import annotations
@@ -147,9 +148,9 @@ def test_deleted_deployed_files_return_with_the_full_run_modes_under_either_umas
 def test_a_package_with_an_executable_file_stays_on_the_full_run(
     apm_binary_path: Path, tmp_path: Path
 ) -> None:
-    """Control: an executable skill script is not a mode a replay writes, so its
-    package gets no record; deleting its files takes the full run, which restores
-    the script executable."""
+    """An executable skill script is recorded with its mode (#7352), so its package has
+    a record; a replay never writes an executable file, so deleting it takes the full
+    run, which restores the script executable."""
     tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "fixture")
     name = tree.roots[0]
     script = tree.packages[name] / "skills" / f"{name}-skill-0" / "scripts" / "run.sh"
@@ -169,14 +170,19 @@ def test_a_package_with_an_executable_file_stays_on_the_full_run(
         assert stat.S_IMODE((project / executable[0]).stat().st_mode) & 0o111, (
             "the script stays executable"
         )
-        assert _records(world.cache_dir) == len(deployed) - 1
+        assert _records(world.cache_dir) == len(deployed)
 
-        owner = next(rels for rels in deployed.values() if executable[0] in rels)
-        for rel in owner:
-            (project / rel).unlink()
+        (project / executable[0]).unlink()
         decision = _install(apm_binary_path, project, world.env, "0002")
 
-        assert decision.startswith("full run"), decision
+        assert decision == "full run (missing executable file)", decision
         assert stat.S_IMODE((project / executable[0]).stat().st_mode) & 0o111, (
             "the script stays executable"
         )
+        # A missing plain file under 0002 takes the full run too (#7351).
+        owner = next(rels for rels in deployed.values() if executable[0] in rels)
+        plain = next(rel for rel in owner if rel != executable[0])
+        (project / plain).unlink()
+        decision = _install(apm_binary_path, project, world.env, "0002")
+        assert decision == "full run (restored mode not reproducible)", decision
+        assert (project / plain).is_file()

@@ -2,7 +2,7 @@
 
 ``install/source_helpers.locked_content_mismatch`` alone decides whether package
 bytes at the locked commit contradict a lock row's ``content_hash``: it verifies
-through ``utils/content_hash.verify_package_hash`` and admits only the known
+through ``install/nested_packages.matches_locked_hash`` and admits only the known
 0.28 plugin receipt delta. ``apm install`` (fresh downloads) and every
 ``apm audit --ci`` replay path (warm copy check, live copy reuse, scratch
 download) ask it, so ``install --frozen`` and ``audit --ci`` reach the same
@@ -39,7 +39,7 @@ FAST_APPLY = "src/apm_cli/install/diff_apply.py"
 
 # (path, function, callee, purpose): each consumer asks the verdict owner.
 _ROUTES = (
-    (OWNER, "locked_content_mismatch", "verify_package_hash", "verify via content_hash"),
+    (OWNER, "locked_content_mismatch", "matches_locked_hash", "verify via the lock row owner"),
     (
         OWNER,
         "locked_content_mismatch",

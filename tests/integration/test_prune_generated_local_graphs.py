@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import os
 import random
+import re
+import shlex
+import shutil
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -46,7 +49,20 @@ pytestmark = [
 # ../../vendor/p6, so prune must draw p6 there too, not keep ../p6 (#6435).
 # 1423614487: prune keeps alias p2 (its resolved_by parent stays, record v4) and
 # redraws p3 under it; install --no-frozen re-records p2 and p3 follows it.
-_FIXED_SEEDS = (*range(200), 1057546234, 628739199, 262487527, 90305835, 1423614487)
+# 651496803: apm.yml promotes p3, whose child p4 install draws under it through
+# the alias ../p4-link; prune blocks that promotion and keeps p3's row (#7801).
+# 1124: the same for p2, promoted from under p0, whose child p3 install draws
+# under it through ../p3-link; prune keeps p2's transitive row (#7801).
+_FIXED_SEEDS = (
+    *range(200),
+    1057546234,
+    628739199,
+    262487527,
+    90305835,
+    1423614487,
+    651496803,
+    1124,
+)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
@@ -316,6 +332,10 @@ class _Exempt:
     unchanged: bool = False  # prune left the lockfile bytes as they were
     # The survivor the edited apm.yml declares directly, if any.
     promoted: frozenset[str] = frozenset()
+    # Of those, a promotion prune blocks fail-closed (#7801): install would draw
+    # a child under it through an alias, and prune left both rows as they were.
+    # Its row alone skips the comparison; the frozen refusal is asserted instead.
+    blocked: frozenset[str] = frozenset()
 
 
 def _identity(rows: dict, name: str) -> tuple:
@@ -389,6 +409,92 @@ def _follower_drift(settled: dict, after: dict, follows_kept: dict[str, str]) ->
     ]
 
 
+def _fresh_install(project: Path, name: str):
+    """A fresh install of *project*'s manifests in a copy named *name*: (result, lock bytes)."""
+    fresh = project.parent / name
+    shutil.copytree(project, fresh, symlinks=True)
+    shutil.rmtree(fresh / "apm_modules", ignore_errors=True)
+    (fresh / "apm.lock.yaml").unlink()
+    clear_apm_yml_cache()
+    installed = _run(fresh, "install")
+    os.chdir(project)
+    lock = fresh / "apm.lock.yaml"
+    return installed, lock.read_bytes() if lock.is_file() else None
+
+
+def _blocked_promotions(
+    graph: _Graph, promoted, pre_prune: dict, pruned: dict, project: Path
+) -> frozenset[str]:
+    """Promotions prune blocked on an alias-drawn child, recognised narrowly (#7801).
+
+    The promoted survivor declares a child through an alias, prune left the
+    survivor's transitive row and that child's row, every field, as they were,
+    the child was recorded under another parent (one already under the
+    survivor never blocks it), and a fresh install of the pruned project
+    records the survivor direct and draws that child under it through the
+    alias: no other surviving parent wins the child. Any other promotion
+    prune leaves alone is compared like every row.
+    """
+    candidates = {
+        name: [
+            child
+            for child, spelled in graph.edges[name]
+            if spelled == f"../{child}-link"
+            and pruned.get(child) is not None
+            and pruned.get(child) == pre_prune.get(child)
+            and pruned[child].get("resolved_by") != row.get("repo_url")
+        ]
+        for name in promoted
+        if (row := pruned.get(name)) is not None
+        and row == pre_prune.get(name)
+        and row.get("resolved_by") is not None
+    }
+    if not any(candidates.values()):
+        return frozenset()
+    installed, lock = _fresh_install(project, "drawn")
+    fresh = _graph_rows_of(yaml.safe_load(lock)) if installed.exit_code == 0 and lock else {}
+    return frozenset(
+        name
+        for name, children in candidates.items()
+        if (fresh.get(name) or {"resolved_by": "missing"})["resolved_by"] is None
+        and any(
+            (fresh.get(child) or {}).get("declaring_parent") == f"./vendor/{name}"
+            and (fresh.get(child) or {}).get("local_path") == f"../{child}-link"
+            for child in children
+        )
+    )
+
+
+def _frozen_refusal(seed: int, project: Path, blocked) -> tuple[str | None, list[str]]:
+    """``(failure, remedy args)``: the honest frozen refusal of a blocked promotion.
+
+    ``install --frozen`` must exit 1 naming exactly the blocked packages, leave
+    the lock byte-same, and print one remedy, returned to be run as printed.
+    """
+    lock = (project / "apm.lock.yaml").read_bytes()
+    clear_apm_yml_cache()
+    frozen = _run(project, "install", "--frozen")
+    named = re.findall(r"^\s+- (.+)$", frozen.output, re.MULTILINE)
+    expected = [
+        f"./vendor/{name} is declared in apm.yml but missing from apm.lock.yaml"
+        for name in sorted(blocked)
+    ]
+    remedies = re.findall(r"Run '(apm [^']+)'", frozen.output)
+    if frozen.exit_code != 1 or named != expected or len(remedies) != 1:
+        return f"seed {seed}: install --frozen after a blocked promotion: {frozen.output}", []
+    if (project / "apm.lock.yaml").read_bytes() != lock:
+        return f"seed {seed}: install --frozen rewrote the lock it refused", []
+    return None, shlex.split(remedies[0])[1:]
+
+
+def _fresh_lock_drift(seed: int, project: Path) -> str | None:
+    """The converged lock must be byte for byte the one a fresh install writes."""
+    installed, lock = _fresh_install(project, "fresh")
+    if installed.exit_code != 0 or lock != (project / "apm.lock.yaml").read_bytes():
+        return f"seed {seed}: the converged lock is not a fresh install's: {installed.output}"
+    return None
+
+
 def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tally: dict) -> str:
     """A fresh resolve of the pruned project records the same graph (#5126).
 
@@ -406,8 +512,14 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
         return "unchanged"
     tally["rows"] = tally.get("rows", 0) + len(settled)
     pruned_bytes = (project / "apm.lock.yaml").read_bytes()
+    remedy = ["install", "--no-frozen"]
+    if exempt.blocked:
+        refused, remedy = _frozen_refusal(seed, project, exempt.blocked)
+        if refused is not None:
+            return refused
+        tally["blocked"] = tally.get("blocked", 0) + len(exempt.blocked)
     clear_apm_yml_cache()
-    resolved = _run(project, "install", "--no-frozen")
+    resolved = _run(project, *remedy)
     after = _graph_rows(project)
     tally["lock_bytes"] = (pruned_bytes, (project / "apm.lock.yaml").read_bytes())
     tally["lock_after"] = load_yaml(project / "apm.lock.yaml")
@@ -423,12 +535,14 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
         if (url := (settled.get(name) or {}).get("resolved_by")) in kept_by_url
     }
     in_trigger = (
-        set(exempt.rekeyed - exempt.parent_kept) | set(exempt.parent_lost & exempt.rekeyed)
-    ) - set(follows_kept)
+        (set(exempt.rekeyed - exempt.parent_kept) | set(exempt.parent_lost & exempt.rekeyed))
+        - set(follows_kept)
+        - exempt.blocked
+    )
     if rekeyed:
         tally["compared"] = tally.get("compared", 0) + len(in_trigger)
         return _rekey_verdict(seed, settled, after, in_trigger)
-    skipped = exempt.rows | exempt.beneath | _recorded_under(settled, exempt)
+    skipped = exempt.rows | exempt.beneath | _recorded_under(settled, exempt) | exempt.blocked
     names = (set(settled) | set(after)) - skipped
     tally["compared"] = tally.get("compared", 0) + len(names)
     kept_rows = _Exempt(exempt.parent_kept, frozenset(), frozenset())
@@ -441,6 +555,8 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
     drift = _drift(settled, after, names, masked) + _follower_drift(settled, after, follows_kept)
     if drift:
         return f"seed {seed}: install --no-frozen after prune changed {drift}"
+    if exempt.blocked and (fresh := _fresh_lock_drift(seed, project)):
+        return fresh
     return "converged" if names else "vacuous"
 
 
@@ -541,12 +657,20 @@ def _check_seed(
         for name, row in pre_prune.items()
         if row.get("resolved_by") is not None and row["resolved_by"] not in kept_urls
     )
+    promoted_rows = frozenset({promoted} if promoted else ())
     exempt = _Exempt(
         rows=rows,
         rekeyed=rekeyed_rows,
         parent_kept=parent_kept,
         parent_lost=parent_lost,
-        promoted=frozenset({promoted} if promoted else ()),
+        promoted=promoted_rows,
+        blocked=_blocked_promotions(
+            graph,
+            promoted_rows,
+            {row.get("name"): row for row in yaml.safe_load(lock_before)["dependencies"]},
+            {row.get("name"): row for row in _rows(project)},
+            project,
+        ),
         beneath=frozenset(beneath - rows),
         unchanged=lock_before == (project / "apm.lock.yaml").read_bytes(),
     )
@@ -1247,3 +1371,91 @@ def test_prune_reparents_a_three_parent_survivor_as_install_records_it(
     assert d["resolved_by"] == "_local/b", d
     assert d["declaring_parent"] == "./vendor/b", d
     assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
+def _row(lock: dict, name: str) -> dict:
+    return next(row for row in lock["dependencies"] if row.get("name") == name)
+
+
+def _misdraw_after_prune(before: dict, after: dict) -> None:
+    """Prune silently draws p4 under the blocked p3, one below it, and names nothing."""
+    _row(after, "p4").update(resolved_by="_local/p3", declaring_parent="./vendor/p3", depth=3)
+
+
+def _respell_after_prune(before: dict, after: dict) -> None:
+    """Prune silently respells p4 through the alias install would use under p3."""
+    _row(after, "p4").update(local_path="../p4-link")
+
+
+def _keep_rows(*names: str):
+    """Prune silently leaves *names* as the lock recorded them before it ran."""
+
+    def mutate(before: dict, after: dict) -> None:
+        after["dependencies"] = [
+            _row(before, row["name"]) if row.get("name") in names else row
+            for row in after["dependencies"]
+        ]
+
+    return mutate
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    ("seed", "mutate"),
+    [
+        pytest.param(651496803, None, id="blocked-promotion-refuses-frozen-and-converges"),
+        pytest.param(
+            651496803, _misdraw_after_prune, id="control-silent-misdraw-of-the-alias-child"
+        ),
+        pytest.param(
+            651496803, _respell_after_prune, id="control-silent-respell-of-the-alias-child"
+        ),
+        # Seed 654: p3 declares p5 through ../p5-link, but p1 wins p5 on a fresh install.
+        pytest.param(654, _keep_rows("p3"), id="control-another-parent-wins-the-alias-child"),
+        # Seed 93: p6 is already recorded under p3, so prune promotes p3 and redraws p6.
+        pytest.param(93, _keep_rows("p3", "p6"), id="control-the-alias-child-is-already-owned"),
+    ],
+)
+def test_prune_fails_closed_where_a_promotion_draws_a_child_through_an_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int, mutate
+) -> None:
+    """Seed 651496803 (#7801): apm.yml promotes p3, whose child p4 install draws
+    under it through ../p4-link. Prune blocks that promotion fail-closed and
+    leaves both rows as they were; ``install --frozen`` then refuses, naming
+    exactly ./vendor/p3, with the lock byte-same, and its printed remedy writes
+    the lock a fresh install writes. A prune that silently rewrote p4's row
+    instead, or left a promoted row transitive where another surviving parent
+    wins its alias child or that child was already recorded under it, is not a
+    blocked promotion, and the oracle fails it.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    module = sys.modules[__name__]
+    real_run = module._run
+
+    def run(project: Path, *args: str):
+        before = load_yaml(project / "apm.lock.yaml") if args == ("prune",) else None
+        result = real_run(project, *args)
+        if mutate is not None and before is not None:
+            after = load_yaml(project / "apm.lock.yaml")
+            mutate(before, after)
+            dump_yaml(after, project / "apm.lock.yaml")
+        return result
+
+    monkeypatch.setattr(module, "_run", run)
+    tally: dict = {}
+
+    verdict, _ = _check_seed(seed, tmp_path, tally=tally)
+
+    monkeypatch.chdir(tmp_path)
+    if mutate is not None:
+        assert verdict.startswith(f"seed {seed}: "), verdict
+        assert tally["exempt"].blocked == frozenset(), tally["exempt"]
+        return
+    assert verdict == "converged", verdict
+    assert tally["exempt"].blocked == {"p3"}, tally["exempt"]
+    assert tally["blocked"] == 1, tally
+    assert tally["prune_exit"] == 0, tally["prune_output"]
+    p3 = _graph_rows_of(tally["lock_after"])["p3"]
+    assert p3["resolved_by"] is None, p3
+    assert p3["local_path"] == "./vendor/p3", p3
