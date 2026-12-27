@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import os
 import shlex
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urlparse
 
 import pytest
 
 from apm_cli.integration import targets as targets_mod
 from apm_cli.integration.hook_command_paths import splice_references
-from apm_cli.integration.targets import KNOWN_TARGETS, UserHookHomeReference
+from apm_cli.integration.targets import (
+    KNOWN_TARGETS,
+    UserHookHomeReference,
+    posix_shell_words,
+)
 
 pytestmark = [
     pytest.mark.unit,
@@ -81,13 +85,13 @@ class TestCapabilityCatalog:
         assert reference.reference_for("powershell", quote="") is None
         assert reference.for_handler({"command": "./run.sh"}) is reference
         assert reference.for_handler({"command": "./run.sh", "args": []}) is None
-        monkeypatch.setattr(targets_mod, "_posix_shell_host", lambda: False)
-        assert reference.reference_for("bash", quote="") is None
-        # #7711: a Windows host keeps every target's absolute path byte for byte.
+        assert reference.reference_for("bash", quote="", posix_host=False) is None
+        # #7711: a Windows host keeps every other target's absolute path byte for byte.
         home = _home(monkeypatch, tmp_path / "John Doe")
         script = _script(home / ".tool")
-        for name in _SHELL_TARGETS:
-            assert _capability(name).anchor(script, "command", quote="") == str(script)
+        for name in set(_SHELL_TARGETS) - {"claude"}:  # runs in Git Bash there (#7689)
+            capability = _capability(name)
+            assert capability.anchor(script, "command", quote="", posix_host=False) == str(script)
 
 
 def test_splice_references_rejects_overlapping_edits() -> None:
@@ -222,3 +226,81 @@ def test_copilot_powershell_keeps_its_earlier_spelling(
         _capability("copilot").anchor(script, "powershell", quote="")
         == "$HOME/.copilot/hooks/p/scripts/start.sh"
     )
+
+
+# #7689: on Windows Claude Code runs a hook in Git Bash, where a backslash is an escape.
+# The host and a Windows path are passed to the owner, so these cases run on every host.
+
+
+@pytest.mark.parametrize("field", [None, "command", "bash"])
+@pytest.mark.parametrize(
+    ("quote", "root", "expected"),
+    [
+        ("", "C:\\Users\\me", "C:/Users/me"),
+        ("", "C:\\Users\\John Doe", "C:/Users/John\\ Doe"),
+        ("", "C:\\Users\\a$b`c", "C:/Users/a\\$b\\`c"),
+        # Without Git Bash, PowerShell runs the hook and reads a backslash as itself: a
+        # letter no shell splits on takes none, composed or as a base letter and its mark,
+        ("", "C:\\Users\\J\u00f6rg Jo\u0308rg", "C:/Users/J\u00f6rg\\ Jo\u0308rg"),
+        # nor does a sign that neither shell acts on inside a word.
+        ("", "C:\\Users\\a#b~c!d^e]f", "C:/Users/a#b~c!d^e]f"),
+        ("", "\\\\nas\\home\\me", "//nas/home/me"),
+        ('"', "C:\\Users\\John Doe", "C:/Users/John Doe"),
+        ("'", "C:\\Users\\O'Brien", "C:/Users/O'\\''Brien"),
+    ],
+    ids=[
+        "plain",
+        "space",
+        "expansion",
+        "accent",
+        "signs",
+        "share",
+        "in-double-quotes",
+        "in-single-quotes",
+    ],
+)
+def test_a_claude_script_on_windows_is_one_git_bash_word(
+    field: str | None, quote: str, root: str, expected: str
+) -> None:
+    script = PureWindowsPath(root, ".claude", "hooks", "p", "scripts", "start.sh")
+    command = _capability("claude").anchor(script, field, quote=quote, posix_host=False)
+    word = f"{quote}{command}{quote}"
+
+    assert command == f"{expected}/.claude/hooks/p/scripts/start.sh"
+    assert shlex.split(word) == [script.as_posix()]
+    assert script.as_posix() in posix_shell_words(word, posix_host=False)
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected"),
+    [
+        ({}, "C:/Users/O\\'Brien/x.sh"),
+        ({"shell": "bash"}, "C:/Users/O\\'Brien/x.sh"),
+        ({"shell": "powershell"}, "C:\\Users\\O'Brien\\x.sh"),
+    ],
+    ids=["no-shell", "bash", "powershell"],
+)
+def test_a_windows_path_is_spelled_for_the_shell_a_handler_names(
+    handler: dict[str, str], expected: str
+) -> None:
+    reference = _capability("claude").for_handler({"command": "./x.sh", **handler})
+    script = PureWindowsPath("C:\\Users\\O'Brien\\x.sh")
+
+    assert reference.anchor(script, "command", quote="", posix_host=False) == expected
+
+
+def test_an_escape_a_user_adds_is_read_on_windows_too() -> None:
+    """APM leaves ``#`` plain; a user's copy of the hook may escape it, and Git Bash drops that."""
+    command = "bash C:/Users/c\\#dev/x.sh"
+
+    assert posix_shell_words(command, posix_host=False) == "bash C:/Users/c#dev/x.sh"
+
+
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [("claude", "powershell")] + [(name, "command") for name in _SHELL_TARGETS if name != "claude"],
+)
+def test_other_windows_hook_shells_keep_the_backslash_path(name: str, field: str) -> None:
+    script = PureWindowsPath("C:\\Users\\c#dev\\.tool\\hooks\\p\\start.sh")
+
+    assert _capability(name).anchor(script, field, quote="", posix_host=False) == str(script)

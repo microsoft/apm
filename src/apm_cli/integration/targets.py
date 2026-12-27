@@ -21,8 +21,8 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -123,9 +123,20 @@ def _posix_shell_host() -> bool:
     return os.name != "nt"
 
 
+def _posix_host(named: bool | None) -> bool:
+    """The host the caller names, by default this machine (#7689)."""
+    return _posix_shell_host() if named is None else named
+
+
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _POSIX_UNSAFE = re.compile(r"[^A-Za-z0-9_@%+=:,./-]")
 _POSIX_IN_DOUBLE_QUOTES = re.compile(r'[$`"]|\\(?=[$`"\\]|$)')
+# Git Bash on Windows (#7689). Without it PowerShell runs the hook and reads an escape as
+# part of the path, so a character neither shell acts on inside a word takes none: one
+# outside ASCII, or one of ``]#~!^``, which a user's copy may still escape.
+_GIT_BASH_PLAIN = r"A-Za-z0-9_@%+=:,./\x80-\U0010ffff-"
+_GIT_BASH_UNSAFE = re.compile(rf"[^\]#~!^{_GIT_BASH_PLAIN}]")
+_GIT_BASH_ESCAPE = re.compile(rf"\\([^{_GIT_BASH_PLAIN}])")
 
 
 def spellable_path(path: str) -> str:
@@ -140,16 +151,16 @@ def spellable_path(path: str) -> str:
     return path
 
 
-def posix_shell_word(path: str, *, quote: str = "") -> str:
+def posix_shell_word(path: str, *, quote: str = "", unsafe: re.Pattern[str] = _POSIX_UNSAFE) -> str:
     """Spell *path* as one POSIX shell word, inside an authored *quote* if any.
 
-    Unquoted, each character outside ``[A-Za-z0-9_@%+=:,./-]`` gets a backslash, so a
-    plain path stays byte-identical and, unlike quoting, is never a literal PowerShell prints.
+    Unquoted, each *unsafe* character gets a backslash, so a plain path stays
+    byte-identical and, unlike quoting, is never a literal PowerShell prints.
     """
     path = spellable_path(path)
     if quote == "'":
         return path.replace("'", "'\\''")
-    pattern = _POSIX_IN_DOUBLE_QUOTES if quote == '"' else _POSIX_UNSAFE
+    pattern = _POSIX_IN_DOUBLE_QUOTES if quote == '"' else unsafe
     return pattern.sub(lambda match: "\\" + match.group(0), path)
 
 
@@ -168,7 +179,8 @@ class UserHookHomeReference:
     so a user config tracked in a dotfiles repo stays valid on every machine.
     ``reference=None``: a shell runs the field, but APM keeps paths absolute (#7711).
     Exec-form handlers (``args``), fields the harness hands to another shell,
-    single-quoted references and Windows hosts keep absolute paths.
+    single-quoted references and Windows hosts keep absolute paths, spelled for
+    Git Bash where the harness runs hooks in it (:attr:`git_bash_on_windows`, #7689).
     """
 
     shell_selectors: tuple[str, ...]
@@ -180,17 +192,31 @@ class UserHookHomeReference:
     reference: str | None = "$HOME"
     """Home reference the harness expands; ``None`` keeps absolute paths."""
 
-    def for_handler(self, handler: Mapping[str, object]) -> UserHookHomeReference | None:
-        """Return this capability for a shell-form handler; exec form (``args``) has no shell."""
-        return None if "args" in handler else self
+    git_bash_on_windows: bool = False
+    """The harness runs :attr:`shell_selectors` in Git Bash on Windows (see :attr:`evidence`)."""
 
-    def reference_for(self, selector: str, *, quote: str) -> str | None:
+    def for_handler(self, handler: Mapping[str, object]) -> UserHookHomeReference | None:
+        """Return this capability for a shell-form handler; exec form (``args``) has no shell.
+
+        A handler that names another ``shell`` does not run in Git Bash (#7689).
+        """
+        if "args" in handler:
+            return None
+        if handler.get("shell") in (None, "bash"):
+            return self
+        return replace(self, git_bash_on_windows=False)
+
+    def reference_for(
+        self, selector: str, *, quote: str, posix_host: bool | None = None
+    ) -> str | None:
         """Return the home reference for one command field, or ``None`` to stay absolute."""
         if quote == "'" or selector not in self.shell_selectors:
             return None
-        return self.reference if _posix_shell_host() else None
+        return self.reference if _posix_host(posix_host) else None
 
-    def anchor(self, path: Path, selector: str | None, *, quote: str) -> str:
+    def anchor(
+        self, path: PurePath, selector: str | None, *, quote: str, posix_host: bool | None = None
+    ) -> str:
         """Return the hook command spelling of absolute *path* for one command field.
 
         ``selector`` is the command field, or Claude's ``shell`` value (``None``
@@ -201,9 +227,12 @@ class UserHookHomeReference:
         when the current home needs it, so a plain path stays byte-identical.
         """
         field = selector or "command"
-        reference = self.reference_for(field, quote=quote)
+        posix_host = _posix_host(posix_host)
+        if self.git_bash_on_windows and field in self.shell_selectors and not posix_host:
+            return posix_shell_word(path.as_posix(), quote=quote, unsafe=_GIT_BASH_UNSAFE)
+        reference = self.reference_for(field, quote=quote, posix_host=posix_host)
         relative = _home_relative(path) if reference is not None else None
-        if field == "powershell" or not (_posix_shell_host() and field in self.shell_selectors):
+        if field == "powershell" or not (posix_host and field in self.shell_selectors):
             return str(path) if relative is None else f"{reference}/{relative}"
         if relative is None:
             # A custom root such as CLAUDE_CONFIG_DIR outside home stays absolute.
@@ -213,13 +242,16 @@ class UserHookHomeReference:
         return f"{reference}/{posix_shell_word(relative, quote=quote)}"
 
 
-def posix_shell_words(command: str) -> str | None:
+def posix_shell_words(command: str, *, posix_host: bool | None = None) -> str:
     """*command* as a POSIX shell reads it, the inverse of :func:`posix_shell_word` (#7711):
-    ``"$HOME"/a`` reads ``$HOME/a``. ``None`` on Windows; ValueError when no reading parses."""
+    ``"$HOME"/a`` reads ``$HOME/a``. ValueError when no reading parses. On Windows a
+    backslash is a separator too, so only the escapes that function writes are undone (#7689)."""
     from apm_cli.integration.hook_script_operands import shell_words, strip_comments  # lazy
 
+    if not _posix_host(posix_host):
+        return _GIT_BASH_ESCAPE.sub(r"\1", command.replace("'\\''", "'"))
     try:
-        return " ".join(shell_words(command)) if _posix_shell_host() else None
+        return " ".join(shell_words(command))
     except ValueError:  # a shell comment may hold a lone quote: read the words before it
         return " ".join(shell_words(strip_comments(command)))
 
@@ -229,7 +261,7 @@ def _home_word(reference: str) -> str:
     return f'"{reference}"' if needs_posix_escape(str(Path.home())) else reference
 
 
-def _home_relative(path: Path) -> str | None:
+def _home_relative(path: PurePath) -> str | None:
     try:
         return path.relative_to(Path.home().resolve()).as_posix()
     except ValueError:
@@ -879,6 +911,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_hook_home_reference=UserHookHomeReference(
             shell_selectors=("command", "bash"),
             evidence="https://code.claude.com/docs/en/hooks",
+            git_bash_on_windows=True,
         ),
         hooks_config_display=".claude/settings.json",
         native_plugin_settings=".claude/settings.json",

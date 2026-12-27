@@ -149,11 +149,11 @@ APM merges it into `.claude/settings.json` for Claude Code, writes
 `scripts/format.sh` where each harness can run it. Event names are renamed per
 harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode and Windsurf get no hooks.
 On Windows, `apm install -g` writes a script path as a full path under the
-consumer's home folder, so put it in double quotes in the command
-(`"command": "\"./scripts/format.sh\""`): unquoted, Git Bash can drop its
-backslashes and PowerShell can split it at a space. In a PowerShell command, start
-with the call operator, `& "./scripts/check.ps1"`, so PowerShell runs the
-quoted path instead of printing it.
+consumer's home folder. Claude Code runs a `command` in Git Bash when it is
+installed, and APM spells the path for it. In a PowerShell command, put the path in
+double quotes, or PowerShell can split it at a space, and start with the call
+operator, `& "./scripts/check.ps1"`, so PowerShell runs the quoted path instead of
+printing it.
 Each entry under an event must be an object: a bare string such as
 `"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"` is never written; APM skips that entry for
 each target with one warning and deploys the rest. The exception is a hook-only package

@@ -288,6 +288,36 @@ def test_an_entry_in_the_1_0_1_spelling_under_a_spaced_home_is_still_proven(
     assert verdict(entry, "PreToolUse") is Leaf.PROVEN
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash runs the hook (#7689)")
+def test_an_entry_in_the_1_0_1_windows_spelling_is_still_proven(tmp_path, monkeypatch) -> None:
+    """#7689 respells a Claude command on Windows for Git Bash; an entry an earlier APM
+    wrote there as the bare path, with its own marker, stays APM's."""
+    from apm_cli.integration.hook_ownership import Leaf, leaf_entry_verdict
+
+    home = tmp_path / "John Doe"
+    home.mkdir()
+    for key, value in {"HOME": home, "USERPROFILE": home, "APM_HOME": home / ".apm"}.items():
+        monkeypatch.setenv(key, str(value))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _write_lock(home / ".apm", "org/pkg")
+    package = home / ".apm" / "apm_modules" / "org" / "pkg"
+    (package / ".apm" / "hooks").mkdir(parents=True)
+    (package / "scripts").mkdir()
+    (package / "scripts" / "x.sh").write_text("#!/bin/sh\n", encoding="ascii")
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/x.sh"}]}
+    (package / ".apm" / "hooks" / "h.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [hook]}}), encoding="ascii"
+    )
+    profile = _profile("claude")
+    command = str(home.resolve() / ".claude" / "hooks" / "pkg" / "scripts" / "x.sh")
+    entry = {"_apm_source": _LEAF, **hook, "hooks": [{"type": "command", "command": command}]}
+
+    verdict = leaf_entry_verdict(profile, home / ".claude" / "settings.json", {"org/pkg", _LEAF})
+
+    assert verdict(entry, "PreToolUse") is Leaf.PROVEN
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell spelling (#7711)")
 @pytest.mark.parametrize(
     ("name", "variable", "config", "earlier"),

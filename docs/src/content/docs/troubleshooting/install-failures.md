@@ -526,14 +526,13 @@ downloads:**
 
 ### A package hook does not run after `apm install -g`
 
-**Symptom:** after `apm install -g`, a hook from a package never runs. Under
-Git Bash it can fail with status 127. In PowerShell it can fail when your home
-folder name contains a space, such as `C:\Users\John Doe`.
+**Symptom:** after `apm install -g`, a hook from a package never runs. It is a
+PowerShell hook, and your home folder name contains a space, such as
+`C:\Users\John Doe`.
 
 **Why it happens:** at user scope APM writes the hook's script path as a full
 Windows path under your home folder. If the package's hook command leaves that
-path unquoted, Git Bash can drop its backslashes and PowerShell can split it at
-the space.
+path unquoted, PowerShell can split it at the space.
 
 **Workaround:** the package author quotes the script path in the hook command,
 as described in [Hooks and commands](../../producer/write-primitives/#hooks-and-commands),
