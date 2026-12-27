@@ -38,6 +38,7 @@ def _run_apm(
 def _base_env(home: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["HOME"] = str(home)
+    env["APM_E2E_TESTS"] = "1"
     for var in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
         env.pop(var, None)
     return env
