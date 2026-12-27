@@ -139,6 +139,11 @@ For local entries, `marketplace.versioning.strategy` decides how versions are
 checked at release: `lockstep` (the default; every package `version:` equals the
 root `version:`), `tag_pattern` or `per_package`.
 
+Run `apm pack --marketplace=all` to also write each local entry's native plugin
+files (`plugin.json`, `.mcp.json` and `hooks.json`) into its folder. Missing files are
+created; a file that differs is refused, never overwritten.
+See [Local entry publication](../../reference/cli/pack/#local-entry-publication).
+
 To serve several audiences from one repository, give each its own folder with an
 `apm.yml`, and have consumers register each file with `--path`. Separate files
 organize discovery; they are not access control.
@@ -175,6 +180,9 @@ apm pack --check-versions --check-clean
 `--check-versions` exits 3 when local package versions break the versioning
 strategy. `--check-clean` exits 4 when the committed `marketplace.json` differs
 from what `apm pack` would write now; run `apm pack`, commit, and tag again.
+Add `--marketplace=all` to the same command to also check the local plugin
+files: a differing `plugin.json`, `.mcp.json` or `hooks.json` exits 4 too, and a
+missing one does not fail.
 On GitHub Actions, `microsoft/apm-action@v1` with `mode: release` runs these
 checks and creates the release ([Release a version](../release-a-version/#release-from-ci)).
 
