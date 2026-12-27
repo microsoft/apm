@@ -665,6 +665,22 @@ _ADMISSION_ROUTES: dict[str, tuple[str, ...]] = {
     "prepare_unpack_record": ("ensure_lockfile_writable",),
     "_bundle_target_decision": ("pack_target_prefixes",),
     "record_unpacked_files": ("DeploymentLedgerCodec.record_local_bundle_files",),
+    "declared_bundle_refusal": (
+        "_classify_bundle",
+        "bundle_integrity_outcome",
+        "_run_requires_hashes",
+    ),
+    "bundle_integrity_outcome": ("verify_bundle_integrity",),
+    "locked_local_bundle_report": ("_classify_bundle", "bundle_integrity_outcome"),
+}
+# Declared local sources route through the shared bundle admission owner.
+_DECLARED_ENTRY_POINTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("src/apm_cli/install/phases/local_content.py", "read_local_package_source"): (
+        "declared_bundle_refusal",
+    ),
+    ("src/apm_cli/install/phases/local_content.py", "keeps_local_image"): (
+        "declared_bundle_refusal",
+    ),
 }
 # Pack ships dependency content only after the same org dependency policy.
 _PACK_ENTRY_POINTS: dict[tuple[str, str], tuple[str, ...]] = {
@@ -701,7 +717,11 @@ def check_bundle_admission_owner(provider: FactsProvider) -> tuple[Violation, ..
             if call.qualname.rsplit(".", 1)[-1] in _BUNDLE_DEPLOY_PRIMITIVES
             and (path, call.scope) not in _BUNDLE_ENTRY_POINTS
         )
-    for (path, function), required in (*_BUNDLE_ENTRY_POINTS.items(), *_PACK_ENTRY_POINTS.items()):
+    for (path, function), required in (
+        *_BUNDLE_ENTRY_POINTS.items(),
+        *_PACK_ENTRY_POINTS.items(),
+        *_DECLARED_ENTRY_POINTS.items(),
+    ):
         facts, failures = _facts_for(provider, path, GUARD_BUNDLE_ADMISSION)
         findings.extend(failures)
         if failures:
