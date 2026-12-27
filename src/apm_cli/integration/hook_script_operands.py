@@ -585,6 +585,10 @@ class EarlierHomeSpelling:
     def for_handler(self, handler: Any) -> EarlierHomeSpelling | None:
         return self if self.prefix is not None or self.home.for_handler(handler) else None
 
+    def leaves_path_raw(self, selector: str | None) -> bool:
+        """Earlier spellings are final for ownership comparisons, even on Windows."""
+        return False
+
     def anchor(self, path: Path, selector: str | None, *, quote: str) -> str:
         try:
             relative = path.relative_to(Path.home().resolve()).as_posix()

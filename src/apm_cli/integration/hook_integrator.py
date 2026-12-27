@@ -616,7 +616,7 @@ class HookIntegrator(BaseIntegrator):
             return quote_user_scope_command_path(
                 rendered,
                 command=cmd_text,
-                target_rel=target_rel,
+                target=target,
                 source_key=source_key,
                 path_quote=quote,
                 match_start=match_start,

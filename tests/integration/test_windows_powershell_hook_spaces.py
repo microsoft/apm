@@ -17,6 +17,7 @@ from apm_cli.models.apm_package import APMPackage, PackageInfo
 
 pytestmark = [
     pytest.mark.component,
+    pytest.mark.windows_compat,
     pytest.mark.promise("P-OWN-plugin-root-hook-command-vocabulary"),
 ]
 
@@ -192,6 +193,45 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         assert data["hooks"]["preToolUse"][0]["powershell"] == str(deployed)
 
+    @pytest.mark.parametrize("folder", ["Alice$Work", "Alice Work"])
+    def test_codex_uses_cmd_for_powershell_file_operand(self, tmp_path, monkeypatch, folder):
+        home = tmp_path / folder
+        home.mkdir()
+        _use_home(monkeypatch, home)
+        hook = {"type": "command", "command": "powershell.exe -File ./run.ps1"}
+        package = _hook_package(tmp_path, {"hooks": {"PreToolUse": [{"hooks": [hook]}]}})
+        _install_user("codex", package, home)
+        config = json.loads((home / ".codex/hooks.json").read_text(encoding="utf-8"))
+        deployed = (home / ".codex/hooks/ps-hook-pkg/run.ps1").resolve()
+        operand = f'"{deployed}"' if " " in str(deployed) else str(deployed)
+        assert (
+            config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            == f"powershell.exe -File {operand}"
+        )
+
+    def test_anchor_and_command_quoting_share_the_field_decision(
+        self, space_home, tmp_path, monkeypatch
+    ):
+        from apm_cli.integration.targets import UserHookHomeReference
+
+        fields = []
+        original = UserHookHomeReference.leaves_path_raw
+
+        def record(self, selector):
+            fields.append(selector)
+            return original(self, selector)
+
+        monkeypatch.setattr(UserHookHomeReference, "leaves_path_raw", record)
+        package = _hook_package(
+            tmp_path,
+            {
+                "version": 1,
+                "hooks": {"preToolUse": [{"type": "command", "powershell": "./run.ps1"}]},
+            },
+        )
+        _install_user("copilot", package, space_home)
+        assert fields.count("powershell") >= 2
+
     def test_claude_powershell_hook_with_space_home(self, space_home: Path, tmp_path: Path) -> None:
         package = _hook_package(
             tmp_path,
@@ -236,9 +276,7 @@ class TestWindowsPowerShellUserHookSpaces:
         settings = json.loads((space_home / ".claude/settings.json").read_text(encoding="utf-8"))
         assert len(settings["hooks"]["PreToolUse"]) == 1
 
-    def test_exec_form_handler_is_not_shell_quoted(
-        self, space_home: Path, tmp_path: Path
-    ) -> None:
+    def test_exec_form_handler_is_not_shell_quoted(self, space_home: Path, tmp_path: Path) -> None:
         package = _hook_package(
             tmp_path,
             {
