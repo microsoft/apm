@@ -46,6 +46,8 @@ class ServiceIntegrationResult:
     # The --runtime filter and MCP decision the writers used (team projected, #7570).
     runtime: str | None = None
     mcp_decision: EffectiveTargetDecision | None = None
+    # Runtimes where MCP actually wrote or verified a server (#7636).
+    configured_mcp_runtimes: frozenset[str] = frozenset()
 
     def reconciled_runtimes(
         self, *, user_scope: bool, exclude: str | None = None
@@ -57,9 +59,11 @@ class ServiceIntegrationResult:
         this run's (#7635). They are the ones each writer used: the team-projected
         ``--runtime``, else MCP's own decision and the team's LSP targets, kept apart
         so one writer's set never vouches for the other's rows (#7570). A run whose
-        target decision names no runtime vouches for none, so no row counts and the
-        #2796 verdict is judged as on v1.0.0. An ``--exclude``d runtime is one the
-        writers skipped, an explicit ``--runtime`` included: it vouches for nothing.
+        target decision names no runtime (user scope with no declared or configured
+        target) vouches only for the runtimes where MCP actually wrote or verified a
+        server (#7636), and otherwise for none (#2796 as on v1.0.0). An ``--exclude``d
+        runtime is one the writers skipped, an explicit ``--runtime`` included: it
+        vouches for nothing.
         """
         from apm_cli.install.overlay_services import personal_only_projection
 
@@ -70,8 +74,11 @@ class ServiceIntegrationResult:
         elif decision is None:
             return frozenset(), frozenset()
         else:
-            mcp = (self.mcp_decision or decision).runtime_targets_for_scope(user_scope=user_scope)
-            mcp, lsp = list(mcp or ()), list(decision.lsp_targets or ())
+            mcp_targets = (self.mcp_decision or decision).runtime_targets_for_scope(
+                user_scope=user_scope
+            )
+            mcp = list(self.configured_mcp_runtimes) if mcp_targets is None else list(mcp_targets)
+            lsp = list(decision.lsp_targets or ())
         if exclude:
             from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
 
@@ -282,6 +289,7 @@ def run_service_integrations(  # noqa: PLR0913
                 if getattr(dep, "native_runtimes", None)
             },
         )
+    from apm_cli.install.mcp.adopted_entries import capture_reconciled_mcp_runtimes
     from apm_cli.install.mcp.ownership import frozen_unrecorded_mcp_pairs
     from apm_cli.install.mcp.write_receipts import journal_mcp_writes
     from apm_cli.install.phases.policy_gate import direct_mcp_policy_brought
@@ -292,6 +300,7 @@ def run_service_integrations(  # noqa: PLR0913
         journal_mcp_writes(
             ctx.project_root, user_scope=ctx.scope is InstallScope.USER, logger=ctx.logger
         ),
+        capture_reconciled_mcp_runtimes() as configured_mcp_runtimes,
     ):
         mcp_count, mcp_apm_config = run_mcp_integration(
             apm_package=apm_package,
@@ -364,7 +373,14 @@ def run_service_integrations(  # noqa: PLR0913
     name_personal_service_targets(
         requested, mcp_decision, ctx.logger, writes=recorded or _stages_mcp(lock_path)
     )
-    return ServiceIntegrationResult(mcp_count, lsp_count, target_decision, runtime, mcp_decision)
+    return ServiceIntegrationResult(
+        mcp_count,
+        lsp_count,
+        target_decision,
+        runtime,
+        mcp_decision,
+        frozenset(configured_mcp_runtimes),
+    )
 
 
 def service_deploying_owners(
