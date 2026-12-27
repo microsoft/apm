@@ -9,12 +9,15 @@ warn when the entry B relies on goes missing. An adoption is dropped once its
 entry is absent, or once B writes the entry itself.
 
 The records stay in :mod:`apm_cli.install.mcp.write_receipts`, which owns the
-evidence; this module is its lazily imported #6408 side.
+evidence; this module is its lazily imported #6408 side. It also holds the
+per-install context collector for runtimes where MCP reconciliation actually
+wrote or verified a server (#7636).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +29,27 @@ if TYPE_CHECKING:
 # (runtime, server name, requested info) of each identical entry the current install adopted.
 Adoption = tuple[str, str, dict | None]
 _adoptions: ContextVar[list[Adoption] | None] = ContextVar("apm_mcp_adoption_journal", default=None)
+_reconciled_mcp_runtimes: ContextVar[set[str] | None] = ContextVar(
+    "apm_reconciled_mcp_runtimes", default=None
+)
+
+
+@contextmanager
+def capture_reconciled_mcp_runtimes() -> Iterator[set[str]]:
+    """Collect the runtimes where MCP reconciliation actually configured or verified a server."""
+    seen: set[str] = set()
+    token = _reconciled_mcp_runtimes.set(seen)
+    try:
+        yield seen
+    finally:
+        _reconciled_mcp_runtimes.reset(token)
+
+
+def record_reconciled_mcp_runtimes(runtimes: Iterable[str]) -> None:
+    """Record *runtimes* when running inside :func:`capture_reconciled_mcp_runtimes`."""
+    seen = _reconciled_mcp_runtimes.get()
+    if seen is not None:
+        seen.update(runtimes)
 
 
 def note_mcp_adoption(runtime: str, name: str, requested_info: dict | None = None) -> None:

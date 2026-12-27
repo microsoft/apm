@@ -179,9 +179,16 @@ def _announce_registry_endpoint(registry_client: Any, logger: Any) -> None:
 
 
 def _report_already_configured(
-    servers: list[str], console: Any, logger: Any, *, every: bool = False
+    servers: list[str],
+    console: Any,
+    logger: Any,
+    *,
+    every: bool = False,
+    runtimes: Any = None,
 ) -> None:
     """Show the registry servers that need no install; *every* when none does."""
+    if servers and runtimes:
+        _record_reconciled_runtimes(runtimes)
     if console:
         for dep in servers:
             console.print(
@@ -311,10 +318,14 @@ def _install_registry_group(  # noqa: PLR0913
             already_configured_servers = []
 
         if not servers_to_install:
-            _report_already_configured(already_configured_servers, console, logger, every=True)
+            _report_already_configured(
+                already_configured_servers, console, logger, every=True, runtimes=target_runtimes
+            )
         else:
             if already_configured_servers:
-                _report_already_configured(already_configured_servers, console, logger)
+                _report_already_configured(
+                    already_configured_servers, console, logger, runtimes=target_runtimes
+                )
 
             # Batch fetch server info once
             if verbose:
@@ -468,6 +479,7 @@ def _install_registry_group(  # noqa: PLR0913
                         managed_fields=managed_fields,
                     ):
                         successful_runtimes.append(rt)
+                        _record_reconciled_runtimes((rt,))
                         if dep in installed_servers:
                             _record_managed_server(
                                 managed_target_servers,
@@ -702,6 +714,13 @@ def _validate_target_configs(
     _raise_strict_config_failures(unsafe_runtimes, console=console, logger=logger)
 
 
+def _record_reconciled_runtimes(runtimes: Any) -> None:
+    """Record runtimes where MCP reconciliation actually wrote or verified a server (#7636)."""
+    from apm_cli.install.mcp.adopted_entries import record_reconciled_mcp_runtimes
+
+    record_reconciled_mcp_runtimes(runtimes)
+
+
 def _matched_without_write(
     state: Any,
     runtime: str,
@@ -720,6 +739,7 @@ def _matched_without_write(
     from apm_cli.install.mcp.adopted_entries import note_mcp_adoption
     from apm_cli.install.mcp.ownership import NativeMcpConnectionState, peer_wrote_shared_entry
 
+    _record_reconciled_runtimes((runtime,))
     if peer_wrote_shared_entry(runtime, name, written_connections, user_scope=user_scope):
         successful_runtimes.append(runtime)
     elif state is NativeMcpConnectionState.MATCHING_FOREIGN:
@@ -1442,6 +1462,17 @@ def _install_self_defined_deps(
     )
 
     if already_configured_self_defined:
+        configured_names = set(already_configured_self_defined)
+        _record_reconciled_runtimes(
+            [
+                rt
+                for rt in target_runtimes
+                if any(
+                    dep.name in configured_names and rt not in native_runtimes_of(dep)
+                    for dep in self_defined_deps
+                )
+            ]
+        )
         if console:
             for name in already_configured_self_defined:
                 console.print(
@@ -1602,6 +1633,7 @@ def _install_self_defined_deps(
                 written_native_hashes=written_hashes,
             ):
                 successful_runtimes.append(rt)
+                _record_reconciled_runtimes((rt,))
                 if dep.name in installed_servers:
                     _record_managed_server(
                         managed_target_servers,

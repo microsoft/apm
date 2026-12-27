@@ -1231,3 +1231,140 @@ def test_a_frozen_install_counts_the_server_a_legacy_lock_adopts(
     assert frozen.returncode == 0, _evidence(frozen)
     changed = before.diff(ArtifactSnapshot.capture(project))
     assert "apm.lock.yaml" not in changed.changed, (changed, _evidence(frozen))
+
+
+_USER_MCP_CONFIG_REL = {
+    "claude": ".claude.json",
+    "codex": ".codex/config.toml",
+    "cursor": ".cursor/mcp.json",
+}
+
+
+def _configure_user_policy(
+    runner: ApmLifecycleRunner, isolated: IsolatedApmEnvironment, env: dict[str, str], home: Path
+) -> None:
+    policy = _policy_file(isolated.work_root)
+    configured = runner.run(("config", "set", "policy-source", str(policy)), cwd=home, env=env)
+    assert configured.returncode == 0, _evidence(configured)
+
+
+@pytest.mark.parametrize("target", ["claude", "codex", "cursor"])
+def test_an_mcp_only_dependency_is_configured_at_user_scope_without_declared_targets(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """-g with no ``targets:`` in ``~/.apm/apm.yml`` and no configured target: a skipped
+    Agent Plugin beside an MCP-only sibling still configures the sibling's server on the
+    detected harness, exits 0, and frozen then a repeat install change no byte in HOME
+    (#7636)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.config_root.parent
+    (home / f".{target}").mkdir(parents=True, exist_ok=True)
+    if target == "codex":
+        # codex is discovered via PATH or APM's managed runtime dir, not ~/.codex/.
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        stub = bin_dir / "codex"
+        stub.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        stub.chmod(0o755)
+        env["PATH"] = os.pathsep.join(p for p in (str(bin_dir), env.get("PATH", "")) if p)
+    seed = isolated.work_root / "seed"
+    _mcp_world(seed, target, with_plugin=True)
+    (isolated.config_root / "apm.yml").write_text(
+        "name: user\nversion: 0.1.0\ndependencies:\n  apm:\n"
+        f"    - {seed / 'vendor' / 'ap-kit'}\n    - {seed / 'vendor' / 'mcp-only'}\n",
+        encoding="ascii",
+    )
+    _configure_user_policy(runner, isolated, env, home)
+
+    installed = runner.run(("install", "-g", "--trust-transitive-mcp"), cwd=home, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert _lines(installed, _REFUSAL) == [], _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    config = home / _USER_MCP_CONFIG_REL[target]
+    assert "local-srv" in config.read_text(encoding="utf-8"), _evidence(installed)
+    converged = _home_tree(home)
+    for args in (
+        ("install", "-g", "--frozen", "--trust-transitive-mcp"),
+        ("install", "-g", "--trust-transitive-mcp"),
+    ):
+        again = runner.run(args, cwd=home, env=env)
+        assert again.returncode == 0, _evidence(again)
+        assert again.stdout.isascii() and again.stderr.isascii(), _evidence(again)
+        assert _home_tree(home) == converged, _evidence(again)
+
+
+def test_an_mcp_only_dependency_scoped_out_at_user_scope_without_targets_still_fails(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control (#7636): at user scope with no ``targets:``, a detected claude
+    harness whose MCP-only sibling scopes itself to ``targets: [cursor]`` receives no
+    configured server, so the skipped Agent Plugin still refuses and writes nothing."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    home = isolated.config_root.parent
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    seed = isolated.work_root / "seed"
+    _mcp_world(seed, "claude", with_plugin=True, server_targets="cursor")
+    (isolated.config_root / "apm.yml").write_text(
+        "name: user\nversion: 0.1.0\ndependencies:\n  apm:\n"
+        f"    - {seed / 'vendor' / 'ap-kit'}\n    - {seed / 'vendor' / 'mcp-only'}\n",
+        encoding="ascii",
+    )
+    _configure_user_policy(runner, isolated, env, home)
+    before = _home_tree(home)
+
+    installed = runner.run(("install", "-g", "--trust-transitive-mcp"), cwd=home, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    assert len(_lines(installed, _SKIP)) == 1, _evidence(installed)
+    assert _lines(installed, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(installed)
+    assert not (home / ".claude.json").exists(), _evidence(installed)
+    assert _home_tree(home) == before
+
+
+def test_a_markerless_empty_inferred_team_still_refuses_without_configured_servers(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """D4/D3 regression guard (#7636): a git repo with no ``targets:``, a committed empty
+    lockfile, and only an untracked ``.claude/`` gives the empty inferred team zero MCP
+    targets, so nothing is configured and the skipped Agent Plugin still refuses."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    project = isolated.work_root / "repro"
+    policy = _policy_file(isolated.work_root)
+    _mcp_world(project, "claude", with_plugin=True)
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="ascii").replace("targets:\n  - claude\n", ""),
+        encoding="ascii",
+    )
+    _write(project / "apm.lock.yaml", "lockfile_version: '1'\ndependencies: []\n")
+    for cmd in (
+        ("git", "init"),
+        ("git", "config", "user.email", "test@example.com"),
+        ("git", "config", "user.name", "Test User"),
+        ("git", "add", "apm.yml", "apm.lock.yaml", "vendor"),
+        ("git", "commit", "-m", "init"),
+    ):
+        res = subprocess.run(cmd, cwd=project, env=env, capture_output=True, text=True, check=False)
+        assert res.returncode == 0, res.stdout + res.stderr
+
+    installed = runner.run(_with_policy(("install",), policy), cwd=project, env=env)
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode == 1, _evidence(installed)
+    assert "enforcement=block" in text, _evidence(installed)
+    assert text.isascii(), _evidence(installed)
+    assert _lines(installed, _REFUSAL) == [f"[x] {_REFUSAL}"], _evidence(installed)
+    assert not (project / ".mcp.json").exists(), _evidence(installed)
