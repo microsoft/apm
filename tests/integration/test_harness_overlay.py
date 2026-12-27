@@ -1541,7 +1541,7 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
         TargetSplit,
     )
     from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
-    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.install.overlay_services import mcp_service_decision, team_service_decision
     from apm_cli.models.apm_package import APMPackage
 
     repo = _repo(tmp_path / "repo")
@@ -1566,6 +1566,9 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
     assert result is not None and result.value == list(team)
     assert result.canonical_targets == team
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+    # #7278: the MCP write's projection is exact, so the same list gets no MCP server.
+    mcp = mcp_service_decision(ctx, EffectiveTargetDecision("cursor", FLAG_TARGET_SOURCE), package)
+    assert mcp is not None and mcp.value == [] and mcp.canonical_targets == ()
 
 
 def test_a_stated_target_mixing_team_and_personal_keeps_only_the_team_services(

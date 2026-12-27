@@ -23,7 +23,11 @@ _SETTINGS_FORMATS = {"json", "jsonc", "toml", "yaml"}
 
 
 def _all_sources():
-    return [(record.target, source) for record in READERS.values() for source in record.sources]
+    return [
+        (record.target, source)
+        for record in READERS.values()
+        for source in (*record.sources, *(s for c in record.companions for s in c.sources))
+    ]
 
 
 def test_every_registry_target_has_a_reader_record() -> None:

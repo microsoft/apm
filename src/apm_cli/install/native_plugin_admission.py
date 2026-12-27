@@ -147,10 +147,12 @@ def finalize_native_plugin(
         # ONE authoritative refusal owned by the DiagnosticCollector, with the
         # actionable fix folded into the message itself (the summary line is not
         # verbose-gated, so the fix must live there, not in a dim detail line).
+        from apm_cli.security.approve_remedy import native_pin_refusal
+
+        refusal = native_pin_refusal(Path(install_path)) if install_path is not None else None
+        reason = refusal or f"its executables are not approved. {approve.sentence()}"
         diagnostics.warn(
-            "Agent Plugin not registered with GitHub Copilot: its executables "
-            f"are not approved. {approve.sentence()}",
-            package=package_name,
+            f"Agent Plugin not registered with GitHub Copilot: {reason}", package=package_name
         )
         _record_rejected(ctx, package_info)
         return result

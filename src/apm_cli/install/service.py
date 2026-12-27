@@ -352,19 +352,21 @@ class InstallService:
             InstallDisposition.PARTIAL_SUCCESS,
         }
 
-        # Only judge the withheld lockfile against an install that got far
-        # enough to be meaningful.  A failed pipeline has its own
-        # diagnostics and an unreliable ledger, so raising here would
-        # replace the real cause with a confusing lockfile complaint.
+        # Only judge the withheld lockfile against an install that got far enough to be
+        # meaningful. A failed pipeline has its own diagnostics and an unreliable ledger,
+        # so raising here would replace the real cause with a confusing lockfile complaint.
         if withheld is not None and install_worked:
             self._enforce_frozen_no_rewrite(request, withheld, result.active_package_keys)
-            withheld.accept()  # personal retire and publish wait for the verdict (I7)
+        # Personal retire and publish wait for the verdict (I7), the final one if later (#7570).
+        accept = withheld.accept if withheld is not None and install_worked else lambda: None
+        if not request.post_install_after_services:
+            accept()
 
         if install_worked:
             request.hold_deploy_evidence()  # before a post-install script resets the memos
             post_event = self._build_event("post-install", request)
             if request.post_install_after_services:
-                result.post_install = lambda: runner.fire("post-install", post_event)
+                result.post_install = lambda: (accept(), runner.fire("post-install", post_event))
             else:
                 runner.fire("post-install", post_event)
 
@@ -754,17 +756,16 @@ class InstallService:
     ) -> None:
         """Verify selected local declarations before any lifecycle or deployment."""
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_content_verdict import local_content_reasons
+        from apm_cli.install.local_content_verdict import LOCAL_CHANGED, frozen_local_reasons
 
-        reasons = local_content_reasons(request.apm_package, lockfile, manifest_deps, modules_dir)
+        reasons, special = frozen_local_reasons(request, lockfile, manifest_deps, modules_dir)
+        if special:  # a pipe, socket or device: --no-frozen stops on it too (#7554)
+            raise FrozenInstallError(LOCAL_CHANGED, reasons=reasons, tip=special)
         if reasons:
             raise FrozenInstallError(
                 "--frozen: local dependency content does not match apm.lock.yaml.",
                 reasons=reasons,
-                tip=(
-                    "Restore the locked local content, or "
-                    f"{remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()}."
-                ),
+                tip=local_edits.frozen_local_content_tip(),
             )
 
     @staticmethod
@@ -967,7 +968,7 @@ class InstallService:
             )
         else:
             # Never destructive (RA-044); export-patch only for upstream edits (R191b).
-            advice = frozen_file_advice(drifted, committed, user_scope)
+            advice = frozen_file_advice(drifted, committed, user_scope, bool(unresolved))
             tip = f"Tip: nothing was deployed. {advice}"
         raise FrozenInstallError(
             "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.",

@@ -1,0 +1,18 @@
+{
+  "issue": 7915,
+  "pr": 7939,
+  "fixed_in": "Unreleased",
+  "summary": "The anonymous existence check apm install runs through a vetted git insteadOf mirror for a github.com repository listed branches only, so a repository the mirror serves with tags but no branches was not found and a rejected GITHUB_APM_PAT failed the install. The one git ls-remote now lists branches and tags together.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_preference_transport_lifecycle.py::test_a_rejected_token_does_not_fail_a_public_repository_behind_a_mirror"
+  ],
+  "why_missed": "The public-mirror cell served a repository with a branch only, so no cell exercised a mirror that serves tags without branches.",
+  "negative_control": "Red on main cb4c64bc: the tag-only-mirror row fails with 'Authentication failed for github.com' (rc 1); the branch and tag-beside-branches controls pass on both."
+}

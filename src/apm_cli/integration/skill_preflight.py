@@ -21,6 +21,7 @@ from apm_cli.integration.skill_adoption import (
     installing_commit,
     is_skill_dir_identical_to_source,
     skill_tree_baselines,
+    trusted_output,
 )
 from apm_cli.integration.skill_support import skill_dir_has_content, skill_root_target_names
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
@@ -457,11 +458,13 @@ def find_unmanaged_conflicts(
     unchanged: dict[tuple[Path, Path], bool] = {}
     left_alone: dict[tuple[Path, Path], bool] = {}
 
-    def user_skill_dir(source_root: Path, destination: Path, target: TargetProfile) -> bool:
+    def user_skill_dir(source_root: Path, destination: Path, target: TargetProfile, ignore) -> bool:
         """Mirror materialization, which never writes into an unclaimed populated skill dir.
 
         Members of such a directory (for example ``apm install <bundle>``
-        output) are skipped there, so they are not replacement refusals here.
+        output) are skipped there, so they are not replacement refusals here. A tree
+        equal to this install's output is the package's only when its copy would
+        accept it (:func:`trusted_output`, #7697).
         """
         key = (source_root, destination)
         if key not in left_alone:
@@ -475,7 +478,21 @@ def find_unmanaged_conflicts(
                     diagnostics=DiagnosticCollector(),
                 )
                 and integrator._ownership_maps(project_root)[0].get(name) != owner
-                and not is_skill_dir_identical_to_source(source_root, destination)
+                and not (
+                    source_root != selection.native_root
+                    and is_skill_dir_identical_to_source(source_root, destination)
+                )
+                and not trusted_output(
+                    integrator,
+                    source_root,
+                    destination,
+                    ignore,
+                    managed,
+                    plan=source_plan,
+                    owner=owner,
+                    targets=targets,
+                    commit=installing_commit(package_info),
+                )
             )
         return left_alone[key]
 
@@ -522,10 +539,13 @@ def find_unmanaged_conflicts(
                     if not BaseIntegrator.validate_deploy_path(
                         relative_target, project_root, allowed_prefixes=allowed_prefixes
                     ):
+                        from apm_cli.utils.file_ops import refuse_special_file
                         from apm_cli.utils.path_security import PathTraversalError
 
                         # A refused link on the way names that link, not the leaf (R81).
                         refuse_symlinked_deploy(path, project_root)
+                        for folder in destination.parents:  # so does a named pipe (#7554)
+                            refuse_special_file(folder)
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )
@@ -558,7 +578,7 @@ def find_unmanaged_conflicts(
                     if unmanaged and identical:
                         continue
                     if not unmanaged:
-                        if user_skill_dir(source_root, destination, target):
+                        if user_skill_dir(source_root, destination, target, ignore):
                             continue
                         key = (source_root, destination)
                         if key not in adopted:

@@ -211,7 +211,8 @@ Git-source semver range. It also governs the install checks: under SSH, APM chec
 repository exists over SSH (a private github.com repository installs with an
 SSH key and no token). `--update` also checks access before it changes
 anything: on a non-GitHub host that check runs over SSH; github.com has no
-such check.
+such check. The persistent cache
+is filled over the same transport.
 
 Match local `git clone` behavior by configuring `insteadOf` once:
 

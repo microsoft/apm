@@ -110,6 +110,11 @@ def _sync_back(snapshot: Path, root: Path) -> None:
                 path.mkdir(exist_ok=True)
                 folders.append((kept, path))
             else:
+                if _kind(kept) == "fifo":  # never opened: a read would block
+                    if not os.path.lexists(path):
+                        os.mkfifo(path)
+                    shutil.copystat(kept, path)
+                    continue
                 _restore_file(kept, path)
     folders.append((snapshot, root))
     for kept, path in reversed(folders):  # deepest first: a child's writes move its parent's mtime
@@ -119,6 +124,8 @@ def _sync_back(snapshot: Path, root: Path) -> None:
 def _kind(path: Path) -> str:
     if path.is_symlink():
         return "link"
+    if path.is_fifo():
+        return "fifo"
     return "dir" if path.is_dir() else "file"
 
 
@@ -166,4 +173,5 @@ def clone(template: World, dest: Path) -> World:
         },
         cache_root=moved(template.cache_root) if template.cache_root else None,
         user_cwd=moved(template.user_cwd) if template.user_cwd else None,
+        watched={key: moved(path) for key, path in template.watched.items()},
     )

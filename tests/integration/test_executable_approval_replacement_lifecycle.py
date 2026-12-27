@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 
@@ -387,3 +388,145 @@ def test_a_deny_under_an_unused_replace_name_is_lifted_by_the_printed_command(
     rerun = apm("install")
     assert rerun.returncode == 0, rerun.stdout + rerun.stderr
     assert _claude_hook_commands(project) == [_REPLACEMENT_COMMAND], rerun.stdout
+
+
+def test_the_pin_hint_names_a_replacement_whose_original_name_holds_a_deny_it_lifts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 5045313940: ``replace:`` points acme/hooky at ../local-hooky, apm.yml's
+    executables.deny names acme/hooky for mcp, and ../local-hooky holds a content-blind
+    hooks grant. Approving ../local-hooky clears that deny, so install's 'Pin:' names
+    it; run as printed it exits 0 and a rerun changes no byte. Red on 1d8b4aba: the
+    hint leaves it out."""
+    isolated, project, env = _replaced_world(tmp_path)
+    replacement = isolated.work_root / "local-hooky" / "apm.yml"
+    data = load_yaml(replacement)
+    server = {"name": "hooky-srv", "registry": False, "transport": "stdio", "command": "echo"}
+    data["dependencies"] = {"mcp": [server]}
+    dump_yaml(data, replacement)
+    manifest = load_yaml(project / "apm.yml")
+    manifest["executables"] = {
+        "allow": {_SELECTED: {"hooks": True}},
+        "deny": {_ORIGINAL: {"mcp": True}},
+    }
+    dump_yaml(manifest, project / "apm.yml")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str):
+        return runner.run(args, cwd=project, env=env)
+
+    installed = apm("install")
+
+    out = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, out
+    pins = re.findall(r"Pin: (apm approve \S+)", out)
+    assert [shlex.split(pin)[2:] for pin in pins] == [[_SELECTED]], out
+    first = apm(*shlex.split(pins[0])[1:])
+    assert first.returncode == 0, first.stdout + first.stderr
+    pinned = (project / "apm.yml").read_bytes()
+    again = apm(*shlex.split(pins[0])[1:])
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (project / "apm.yml").read_bytes() == pinned
+
+
+def test_two_names_sharing_one_source_get_one_pin_under_a_blocking_dependency_policy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Threads 5054966304 and 5054966356: two declared names a replace: table points at
+    one source are one package to approve, as `apm approve` treats them. Under a
+    blocking dependency deny list, install and audit --ci never crash: install's
+    'Pin:' names the source once, the printed command runs as printed (exit 0), and the
+    rerun converges. Red on fa0d6bc3: the two rows read as ambiguous, and the policy
+    check reads that marker as a package (AttributeError)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    _hook_package(isolated.work_root / "local-hooky", _REPLACEMENT_COMMAND)
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml(
+        {
+            "$schema": _SCHEMA,
+            "name": "consumer",
+            "version": "0.1.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["acme/hooky#v1.0.0", "acme/other#v1.0.0"]},
+            "replace": [
+                {"for": {"git": _UPSTREAM}, "with": {"path": _SELECTED}},
+                {"for": {"git": "https://github.com/acme/other.git"}, "with": {"path": _SELECTED}},
+            ],
+            "executables": {"allow": {_SELECTED: {"hooks": True}}},
+        },
+        project / "apm.yml",
+    )
+    policy = isolated.work_root / "org-policy.yml"
+    policy.write_text(
+        'name: org\nversion: "1.0"\nenforcement: block\n'
+        "dependencies:\n  deny:\n    - contoso/forbidden\n",
+        encoding="ascii",
+    )
+    env = {**isolated.subprocess_env(), "APM_POLICY_SOURCE": str(policy)}
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str):
+        return runner.run(args, cwd=project, env=env)
+
+    with expect_output_violation("I9", reason=_TWO_NAMES_ONE_SOURCE):
+        first = apm("install")
+    assert first.returncode == 0, first.stdout + first.stderr
+    with expect_output_violation("I9", reason=_TWO_NAMES_ONE_SOURCE):
+        installed = apm("install")  # the hint judges what is installed
+    out = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0 and "Traceback" not in out, out
+    pins = re.findall(r"Pin: (apm approve \S+)", out)
+    assert [shlex.split(pin)[2:] for pin in pins] == [[_SELECTED]], out
+    audited = apm("audit", "--ci")
+    said = " ".join((audited.stdout + audited.stderr).split())
+    assert "Traceback" not in said and "AttributeError" not in said, said
+    assert audited.returncode in (0, 1), said
+
+    pinned = apm(*shlex.split(pins[0])[1:])
+    assert pinned.returncode == 0, pinned.stdout + pinned.stderr
+    with expect_output_violation("I9", reason=_TWO_NAMES_ONE_SOURCE):
+        again = apm("install")
+    text = " ".join((again.stdout + again.stderr).split())
+    assert again.returncode == 0 and "Pin: apm approve" not in text, text
+    assert set(_claude_hook_commands(project)) == {_REPLACEMENT_COMMAND}, text
+
+
+def test_the_parked_summary_names_no_trust_command_a_user_deny_refuses(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot 5054966385: ../local-hooky ships a hook and an MCP server; the hook parks,
+    and a --user executables.deny covers its MCP type, which a plain approve never
+    clears. The parked summary names no 'Trust one:' approve for it, only why; every
+    approve that summary prints runs as printed (exit 0). Red on fa0d6bc3: it prints
+    'Trust one: apm approve ../local-hooky', which exits 1."""
+    isolated, project, env = _replaced_world(tmp_path)
+    replacement = isolated.work_root / "local-hooky" / "apm.yml"
+    data = load_yaml(replacement)
+    server = {"name": "hooky-srv", "registry": False, "transport": "stdio", "command": "echo"}
+    data["dependencies"] = {"mcp": [server]}
+    dump_yaml(data, replacement)
+    manifest = load_yaml(project / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, project / "apm.yml")
+    config = isolated.home / ".apm" / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    denied = {"executables": {"deny": {_SELECTED: {"mcp": True}}}}
+    config.write_text(json.dumps(denied) + "\n", encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str):
+        return runner.run(args, cwd=project, env=env)
+
+    installed = apm("install")
+
+    out = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, out
+    assert "parked pending approval" in out, out
+    assert "Trust one:" not in out, out
+    assert "your --user executables.deny denies it" in out, out
+    # The parked summary's own steps (the per-package skip line is not this summary's).
+    summary = out.split("parked pending approval", 1)[1]
+    for command in sorted(set(re.findall(r"(apm approve (?:--user )?[^\s'\"`|]+)", summary))):
+        ran = apm(*shlex.split(command)[1:])
+        assert ran.returncode == 0, (command, ran.stdout + ran.stderr)

@@ -354,7 +354,7 @@ def replay_listed(workspace: Path, logger: Any) -> None:
             set_aside(path, logger)
         elif exc is not None:
             if logger is not None:
-                logger.error(refused_record(path, exc))
+                logger.error(refused_record(path, exc), soft_wrap=True)
             raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
 
 
@@ -553,7 +553,7 @@ def set_aside(path: Path, logger: Any) -> None:
             rename_in(store, path, kept)
     except OSError as exc:  # a linked or unsearchable store: refused, nothing moved
         if logger is not None:
-            logger.error(refused_record(path, exc))
+            logger.error(refused_record(path, exc), soft_wrap=True)
         raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
     release_record_owner(path)
     if logger is not None:

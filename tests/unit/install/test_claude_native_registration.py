@@ -578,3 +578,18 @@ def test_a_moved_binding_remedy_names_a_linked_root_and_an_unused_aside_name(
 
     assert steps["cleanup"] == "move ~/.agents/plugins/p aside to ~/.agents/plugins/p.moved, "
     assert steps["kept"] == "~/.apm/apm.lock.yaml.moved-2"
+
+
+def test_a_recordless_routed_plugin_keeps_its_servers_from_its_routed_harnesses_only() -> None:
+    """#7465: a plugin this run routed natively, with no lock record yet, keeps its
+    servers out of exactly the harnesses it was routed to; a loose harness gets them."""
+    from types import SimpleNamespace
+
+    from apm_cli.claude_plugins.admission import native_service_runtimes
+
+    row = SimpleNamespace(native_plugin=None, package_type="marketplace_plugin")
+    routes = {"acme/kit": frozenset({"claude"})}
+
+    assert native_service_runtimes("acme/kit", row, routes) == frozenset({"claude"})
+    assert native_service_runtimes("acme/other", row, routes) == frozenset()
+    assert native_service_runtimes("acme/kit", row, None) == frozenset()

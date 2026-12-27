@@ -16,11 +16,15 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.install.phases.cleanup import _held_scripts, unclaimed_orphan_files
+from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from apm_cli.integration.hook_merge_keeps import kept_script_claims
 from apm_cli.integration.targets import KNOWN_TARGETS, posix_shell_word, posix_shell_words
+from apm_cli.utils.content_hash import compute_file_hash
+from apm_cli.utils.diagnostics import DiagnosticCollector
 from tests.spec_conformance._helpers import assert_spec_contains
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
 _SCRIPT = ".claude/hooks/p/scripts/start.sh"
 
@@ -60,6 +64,8 @@ def test_an_edited_entry_under_a_spaced_home_keeps_its_script_claimed(
     held = kept_script_claims(home, target, "p", {"p"}, {_SCRIPT})
 
     assert held.target_paths == [script]
+    _clean_up_unless_claimed(home)
+    assert script.read_bytes() == b"echo ran\n"
 
 
 @pytest.mark.req("req-lk-024")
@@ -84,6 +90,34 @@ def test_a_hash_inside_a_word_is_not_a_comment_when_a_later_comment_holds_a_quot
 
     assert posix_shell_words(command) == f"env TAG=a#b $HOME/{_SCRIPT}"
     assert held.target_paths == [script]
+    _clean_up_unless_claimed(home)
+    assert script.read_bytes() == b"echo ran\n"
+
+
+def _clean_up_unless_claimed(home: Path) -> None:
+    """Remove the package's deployed script through install's orphan cleanup: the phase's
+    own claim (``_held_scripts``) and filter (``unclaimed_orphan_files``), then the removal
+    owner. A receipt authorizes the deletion, so only the claim keeps the script."""
+    script = home / _SCRIPT
+    target = KNOWN_TARGETS["claude"].for_scope(user_scope=True)
+    evidence = DeploymentEvidence(
+        deploy_root=home,
+        receipts={script.resolve().as_posix(): compute_file_hash(script)},
+        render=lambda _owner: None,
+        kept=(),
+        user_scope=True,
+    )
+    held = _held_scripts(home, [target], "p", "p", {_SCRIPT})
+    remove_stale_deployed_files(
+        unclaimed_orphan_files([_SCRIPT], held),
+        home,
+        dep_key="p",
+        targets=None,
+        diagnostics=DiagnosticCollector(),
+        evidence=evidence,
+        failed_path_retained=False,
+        user_scope=True,
+    )
 
 
 def _held_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path, command: str):
@@ -139,6 +173,8 @@ def test_an_operator_glued_to_the_script_path_still_claims_the_script(
     held, script = _held_by(tmp_path, monkeypatch, home, compound.format(f"{prefix}/{_SCRIPT}"))
 
     assert held.target_paths == [script]
+    _clean_up_unless_claimed(home)
+    assert script.read_bytes() == b"echo ran\n"
 
 
 @pytest.mark.req("req-lk-024")
@@ -156,6 +192,8 @@ def test_operators_inside_a_quoted_or_escaped_path_stay_one_word_and_claim_the_s
 
     assert posix_shell_words(command) == f"{home}/{_SCRIPT} && true"
     assert held.target_paths == [script]
+    _clean_up_unless_claimed(home)
+    assert script.read_bytes() == b"echo ran\n"
 
 
 @pytest.mark.req("req-lk-024")
@@ -173,3 +211,5 @@ def test_a_double_quoted_path_reads_without_the_backslash_before_a_dollar_or_bac
 
     assert posix_shell_words(command) == f"{home}/{_SCRIPT} --edited"
     assert held.target_paths == [script]
+    _clean_up_unless_claimed(home)
+    assert script.read_bytes() == b"echo ran\n"

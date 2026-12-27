@@ -168,6 +168,7 @@ def test_editor_swap_backup_and_probe_files_never_rebuild(
     assert "backup" not in (project / "AGENTS.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.platform_sensitive  # FSEvents vs inotify report the move apart
 def test_moving_apm_yml_away_neither_crashes_nor_rebuilds(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -177,6 +178,34 @@ def test_moving_apm_yml_away_neither_crashes_nor_rebuilds(
     after, alive, project = _watch(tmp_path, apm_binary_path, save)
 
     assert alive, after
+    assert after.isascii(), after
+    assert after.count("[!]") == 1, after
+    assert "apm.yml" in after, after
     assert "Traceback" not in after and "File changed:" not in after, after
+    assert "Recompiled to" not in after, after
     assert not (project / "apm.yml").exists()
     assert (project / "apm.yml.bak").is_file()
+
+
+@pytest.mark.platform_sensitive  # FSEvents vs inotify report the move apart
+def test_moving_apm_yml_back_rebuilds(tmp_path: Path, apm_binary_path: Path) -> None:
+    log = tmp_path / "watch.log"
+
+    def save(project: Path) -> None:
+        before = len(log.read_text(encoding="ascii"))
+        os.replace(project / "apm.yml", project / "apm.yml.bak")
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if "[!]" in log.read_text(encoding="ascii")[before:]:
+                break
+            time.sleep(0.2)
+        os.replace(project / "apm.yml.bak", project / "apm.yml")
+
+    after, alive, project = _watch(tmp_path, apm_binary_path, save)
+
+    assert alive, after
+    assert after.isascii(), after
+    assert after.count("[!]") == 1, after
+    assert after.count("Recompiled to") == 1, after
+    assert "Traceback" not in after and "[x]" not in after, after
+    assert (project / "apm.yml").is_file()

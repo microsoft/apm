@@ -71,8 +71,25 @@ def overwrite_notice(paths: Collection[str]) -> str:
     )
 
 
+def edited_bundle_clause() -> str:
+    """The restore step for edited files a local bundle deployed, in either scope (#7522).
+
+    The one renderer frozen install, audit --ci and the drift report print (I3) of the
+    catalog's ``BUNDLE_EDITS_RESTORE``.
+    """
+    from apm_cli.core.remediation import BUNDLE_EDITS_RESTORE
+
+    return BUNDLE_EDITS_RESTORE
+
+
+def edited_bundle_sentence() -> str:
+    """:func:`edited_bundle_clause` as a sentence."""
+    clause = edited_bundle_clause()
+    return f"{clause[0].upper()}{clause[1:]}."
+
+
 def edited_file_remediations(
-    *, bundle: bool = False, user_scope: bool = False, exportable: bool = True
+    *, user_scope: bool = False, exportable: bool = True
 ) -> tuple[Remediation, ...]:
     """Return the interchangeable remediations for edited managed files.
 
@@ -80,14 +97,11 @@ def edited_file_remediations(
     file aside and reinstall to restore it, or export the edit with
     ``apm export-patch`` (project scope only: it reads the project lock; and
     only when an edit is *exportable*, i.e. in an upstream package).
-    Files a local bundle deployed are only restored by reinstalling that
-    bundle (#3994). Render the tuple with :func:`remediation.either`.
+    Files a local bundle deployed take :func:`edited_bundle_clause` instead.
+    Render the tuple with :func:`remediation.either`.
     """
     from apm_cli.core import remediation
 
-    if bundle:
-        restore = remediation.RESTORE_BUNDLE_EDITED.bind(subject="the edited bundle files")
-        return (restore.for_scope(user_scope=user_scope),)
     restore = remediation.RESTORE_EDITED.bind(subject="the edited files")
     if user_scope:
         return (restore.for_scope(user_scope=True),)
@@ -400,18 +414,26 @@ def merged_entry_remediation(path: str, marker: str, deploy_root: Path, user_sco
     return f"{first} Then run '{command}' to restore a removed entry."
 
 
-def frozen_file_advice(drifted, lockfile, user_scope: bool) -> str:
+def frozen_file_advice(drifted, lockfile, user_scope: bool, unresolved: bool = False) -> str:
     """The frozen pre-deploy remedy for edited files (RA-044, R191b).
 
     ``apm export-patch`` is offered only when an edited file belongs to an
     upstream package, as audit's drift render decides: for local-path and
-    project-local content it would exit 0 and write nothing.
+    project-local content it would exit 0 and write nothing. Edited bundle files
+    take the bundle step; *unresolved* deployed paths keep the general steps too.
     """
     from apm_cli.core.remediation import either_sentence
+    from apm_cli.deps.file_provenance import LOCAL_BUNDLE_OWNER
 
-    exportable = any(is_upstream_package(drift.owner, lockfile) for drift in drifted)
-    choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
-    return either_sentence(*choices)
+    others = [drift for drift in drifted if drift.owner != LOCAL_BUNDLE_OWNER]
+    advice = []
+    if others or unresolved or not drifted:  # unresolved paths keep the general steps
+        exportable = any(is_upstream_package(drift.owner, lockfile) for drift in others)
+        choices = edited_file_remediations(user_scope=user_scope, exportable=exportable)
+        advice.append(either_sentence(*choices))
+    if len(others) < len(drifted):
+        advice.append(edited_bundle_sentence())
+    return " ".join(advice)
 
 
 def _frozen_scope(lockfile: Path) -> tuple[bool, Path | None]:
@@ -443,6 +465,26 @@ def _root_word(root: str, *, windows: bool) -> str:
     if re.fullmatch(r"[\w@%+=:,./\\-]+", root):
         return root
     return "'" + root.replace("'", "''") + "'"
+
+
+def frozen_local_content_tip() -> str:
+    """The tip when a frozen install finds changed local content, in its own --root (#7752).
+
+    Under ``--root DIR`` the process runs in DIR, so the command names it as the frozen
+    restore does (:func:`_root_word`); without it the text is the catalog entry's own.
+    """
+    import os
+
+    from apm_cli.core import remediation
+    from apm_cli.core.scope import InstallScope, get_deploy_root, get_source_root_override
+
+    accept = remediation.FROZEN_LOCAL_CONTENT_CHANGED
+    if get_source_root_override() is not None:
+        word = _root_word(str(get_deploy_root(InstallScope.PROJECT)), windows=os.name == "nt")
+        apm, install, *options = accept.command.split()  # the entry's own words, plus --root
+        rooted = " ".join([apm, install, "--root", "{root}", *options])
+        accept = accept.with_command(rooted).bind(root=word)
+    return f"Restore the locked local content, or {accept.clause()}."
 
 
 def frozen_deployed_tip(

@@ -1023,3 +1023,53 @@ def test_direct_mcp_policy_inputs_scope_a_named_install(named_install, expected)
     )
 
     assert [server.name for server in direct_mcp_policy_inputs(ctx)] == expected
+
+
+def _required_policy() -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(executables=SimpleNamespace(require=["acme/required"]))
+
+
+def test_the_fast_path_gate_context_judges_the_recorded_rows(tmp_path: Path) -> None:
+    """Copilot 5055367187: fast_output.run_policy_gate hands the gate a context with
+    neither lockfile_path nor apm_modules_dir. Under executables.require the gated view
+    reads both, so it must fall back to the project root instead of raising (which rolls
+    the fast path back to the full pipeline)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.phases.policy_gate import _lockfile_as_gated_now
+
+    lock = LockFile()
+    ctx = SimpleNamespace(project_root=tmp_path, scope=InstallScope.PROJECT, existing_lockfile=lock)
+
+    assert _lockfile_as_gated_now(ctx, _required_policy()) is lock
+
+
+def test_a_target_audit_cannot_resolve_keeps_the_recorded_rows(tmp_path: Path) -> None:
+    """Copilot 5055367175: an install whose manifest names a target audit cannot resolve
+    (an experimental target switched off, overridden by --target) is judged on the
+    recorded rows, as before #7576's fix, never refused by audit's target error."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.phases.policy_gate import _lockfile_as_gated_now
+    from apm_cli.integration.targets import AuditTargetDisabledError
+
+    lock = LockFile()
+    ctx = SimpleNamespace(
+        project_root=tmp_path,
+        scope=InstallScope.PROJECT,
+        existing_lockfile=lock,
+        lockfile_path=tmp_path / "apm.lock.yaml",
+        apm_modules_dir=None,
+    )
+
+    def _disabled(*_args: Any, **_kwargs: Any) -> Any:
+        raise AuditTargetDisabledError("copilot-app is not enabled")
+
+    with patch("apm_cli.policy.ci_checks.resolve_audit_scope", _disabled):
+        assert _lockfile_as_gated_now(ctx, _required_policy()) is lock

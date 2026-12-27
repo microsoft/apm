@@ -15,12 +15,9 @@ from apm_cli.agent_plugins.errors import (
     enforce_agent_plugin_deployment_boundary,
 )
 from apm_cli.core.remediation import (
-    BUNDLE_REPACK_PLUGIN,
     FROZEN_UPDATE_CONFLICT,
-    LEGACY_BUNDLE_UNPACK,
     PROJECT_MANIFEST_BOOTSTRAP,
     PROJECT_MANIFEST_MISSING,
-    REGISTRY_PACKAGE_INSTALL,
     USER_MANIFEST_MISSING,
     either_sentence,
 )
@@ -55,6 +52,7 @@ from apm_cli.install.errors import (
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
+    refuse_non_bundle_archive,
     reject_manifest_before_write,
     render_apm_dependency_failure,
 )
@@ -257,7 +255,7 @@ def _resolve_package_references(
     updated_packages_out=None,
     protocol_pref=None,
     allow_protocol_fallback: bool | None = None,
-    existing_lockfile=None,
+    cross_section=None,
 ):
     """Validate, canonicalize, and resolve package references.
 
@@ -271,6 +269,7 @@ def _resolve_package_references(
     """
     from ..install.registry_wiring import should_skip_github_probe_for_dep, validate_registry_ref
 
+    existing_lockfile = None
     valid_outcomes = []  # (canonical, already_present) tuples
     invalid_outcomes = []  # (package, reason) tuples
     # Marketplace ref pins each requested package staged while it resolved.
@@ -410,6 +409,7 @@ def _resolve_package_references(
                 current_deps,
                 requested_entries,
                 dependency_reference_cls=DependencyReference,
+                cross_section=cross_section,
                 default_registry=None if catalog_source else default_registry,
                 logger=logger,
             )
@@ -645,6 +645,7 @@ def _validate_and_add_packages_to_apm_yml(
             packages,
             current_deps,
             existing_identities,
+            cross_section=cross_section,
             auth_resolver=auth_resolver,
             logger=logger,
             scope=scope,
@@ -1212,6 +1213,10 @@ def install(  # noqa: PLR0913
         )
     if root and global_:
         raise click.UsageError("--root is not valid with --global (user scope)")
+    from ..utils.credential_rendering import placeholder_refusal
+
+    if refusal := placeholder_refusal(packages):
+        raise click.UsageError(refusal)
     from ..core.install_audit import resolve_audit_override_from_cli
     from ..install.root_redirect import install_root_redirect
 
@@ -1372,30 +1377,7 @@ def install(  # noqa: PLR0913
                 # The local-bundle handler renders its own success summary.
                 summary_rendered = True
                 return
-            # IM7: path exists but isn't a recognised bundle.  For archive
-            # extensions (.zip / .tar.gz / .tgz) raise a targeted UsageError
-            # instead of falling through to the registry clone path.
-            # For bare directories we still fall through, because
-            # ``apm install ./packages/source-pkg`` is a supported local-path
-            # install that goes through the dependency-resolver pipeline.
-            _suffix = _probe.name.lower()
-            if _probe.is_file() and _suffix.endswith((".zip", ".tar.gz", ".tgz")):
-                # Distinguish legacy --format apm bundles (apm.lock.yaml
-                # present, plugin.json absent) from arbitrary tarballs so
-                # the error message guides the user to the right next step.
-                from ..bundle.local_bundle import _looks_like_legacy_apm_bundle
-
-                if _looks_like_legacy_apm_bundle(_probe):
-                    raise click.UsageError(
-                        f"'{packages[0]}' was packed with '--format apm' (legacy format). "
-                        "'apm install <bundle>' requires the plugin format. "
-                        f"{either_sentence(BUNDLE_REPACK_PLUGIN, LEGACY_BUNDLE_UNPACK)}"
-                    )
-                raise click.UsageError(
-                    f"'{packages[0]}' is not a valid APM bundle archive "
-                    "(no plugin.json found at the bundle root). "
-                    f"{either_sentence(REGISTRY_PACKAGE_INSTALL, BUNDLE_REPACK_PLUGIN)}"
-                )
+            refuse_non_bundle_archive(_probe, packages)
         # IM8: --as is only meaningful for local-bundle installs.  If we get
         # here, no local bundle was detected, so reject --as instead of
         # silently ignoring it.
@@ -1971,7 +1953,7 @@ def _install_apm_packages(ctx, outcome):
                 install_result.active_package_keys if install_result is not None else None
             ),
             claude_native_keys=(
-                install_result.claude_native_keys if install_result is not None else frozenset()
+                install_result.claude_native_keys if install_result is not None else None
             ),
         )
 
@@ -1989,9 +1971,9 @@ def _install_apm_packages(ctx, outcome):
         old_mcp_target_servers_present=old_mcp_target_servers_present,
         frozen_disposition=frozen_disposition,
     )
-    # Reconciled before native registration commits the lockfile (#4329); --frozen writes none.
-    if not frozen_disposition.withhold_lockfile_writes:
-        pipeline_options["reconcile_services"] = reconcile_services
+    # Reconciled before native registration commits the lockfile (#4329); under --frozen,
+    # which writes none, after the pipeline, which still defers its verdict to it (#7570).
+    pipeline_options["reconcile_services"] = reconcile_services
     apm_diagnostics = None
     install_result = None
     if should_install_apm and (
@@ -2037,8 +2019,6 @@ def _install_apm_packages(ctx, outcome):
     ctx.target_decision = service_result.target_decision
     mcp_count = service_result.mcp_count
     lsp_count = service_result.lsp_count
-    if install_result is not None and install_result.post_install is not None:
-        install_result.post_install()
     if should_install_apm and install_result is None and not has_any_apm_deps:  # settled
         from apm_cli.install.helpers.no_work import retire_after_settle
 
@@ -2053,6 +2033,14 @@ def _install_apm_packages(ctx, outcome):
     command_result.installed_count = apm_count
     command_result.diagnostics = apm_diagnostics
     ctx.install_result = finalize_install_result(command_result, force=ctx.force)
+    # Services settle a --frozen verdict here (#7570): scripts run only once it holds.
+    if (
+        install_result is not None
+        and install_result.post_install is not None
+        and ctx.install_result.disposition
+        in {InstallDisposition.SUCCESS, InstallDisposition.PARTIAL_SUCCESS}
+    ):
+        install_result.post_install()
     return apm_count, mcp_count, lsp_count, apm_diagnostics
 
 

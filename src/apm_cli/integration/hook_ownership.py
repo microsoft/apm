@@ -17,7 +17,7 @@ from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
-from apm_cli.integration.hook_config_io import regular_bytes, shown_config_path
+from apm_cli.integration.hook_config_io import named_link, regular_bytes, shown_config_path
 from apm_cli.integration.hook_config_ownership import (
     read_config_past_its_sidecar,
     read_hook_sidecar,
@@ -46,6 +46,7 @@ from apm_cli.utils.path_security import (
     first_symlink_component,
     has_symlink_component,
     open_regular_file,
+    read_regular_or_none,
 )
 
 _log = logging.getLogger(__name__)
@@ -172,19 +173,6 @@ def foreign_link_refusal(json_path: Path) -> PathTraversalError:
         "The link, its target and the target's directory must be yours; "
         "replace the link with a file you own, then retry."
     )
-
-
-def named_link(path: Path, shown: str) -> str:
-    """*shown*, followed by `` -> <target>`` when *path* is a link (printable ASCII).
-
-    A link refusal names both the link and where it points (#5587, #5578).
-    """
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    try:
-        return printable_ascii_text(f"{shown} -> {os.readlink(path)}")
-    except OSError:
-        return printable_ascii_text(shown)
 
 
 def linked_config_refusal(root: Path, json_path: Path) -> PathTraversalError:
@@ -981,6 +969,7 @@ def lockfile_dependency_identities(
     """Return install path and hook marker from a readable lockfile."""
     try:
         from apm_cli.deps.lockfile import LEGACY_LOCKFILE_NAME, LockFile, get_lockfile_path
+        from apm_cli.integration.hook_source_markers import _lockfile_identities
 
         lockfile_path = get_lockfile_path(project_root)
         if not lockfile_exists(lockfile_path):
@@ -992,17 +981,7 @@ def lockfile_dependency_identities(
         lockfile = LockFile.read(lockfile_path)
         if lockfile is None:
             return [], False
-        identities: list[tuple[str, str]] = []
-        apm_modules = project_root / "apm_modules"
-        for locked_dependency in lockfile.get_all_dependencies():
-            dependency = locked_dependency.to_dependency_ref()
-            identities.append(
-                (
-                    dependency.get_install_path(apm_modules).relative_to(apm_modules).as_posix(),
-                    dependency_hook_source_marker(dependency),
-                )
-            )
-        return identities, True
+        return _lockfile_identities(lockfile, project_root / "apm_modules"), True
     except (AttributeError, OSError, TypeError, ValueError, KeyError):
         return [], False
 
@@ -1029,51 +1008,24 @@ def dependency_hook_sources(project_root: Path) -> set[str]:
     return bounded_dependency_hook_sources(apm_modules)
 
 
-def _lock_root_holding(package_info, dependency_ref, project_root: Path) -> Path:
-    """The lockfile directory whose ``apm_modules`` holds the package: *project_root*,
-    or ``$APM_HOME`` at user scope, where files deploy under HOME instead."""
-    from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.core.scope import InstallScope, get_apm_dir
-
-    install_path = getattr(package_info, "install_path", None)
-    if install_path is None:
-        return project_root
-    try:
-        for root in (project_root, get_apm_dir(InstallScope.USER)):
-            expected = dependency_ref.get_install_path(root / APM_MODULES_DIR)
-            if os.path.realpath(expected) == os.path.realpath(install_path):
-                return root
-    except (AttributeError, OSError, TypeError, ValueError):
-        pass
-    return project_root
-
-
 def legacy_source_marker_is_unambiguous(
     package_info,
     project_root: Path,
     legacy_marker: str,
 ) -> bool:
     """Return True when an old leaf marker names only this dependency."""
+    from apm_cli.integration.hook_source_markers import _dependency_legacy_marker_is_unambiguous
+
     try:
         dependency_ref = vars(package_info).get("dependency_ref")
     except TypeError:
         dependency_ref = None
-    if dependency_ref is None:
-        return False
-    lock_root = _lock_root_holding(package_info, dependency_ref, project_root)
-    matching, lockfile_readable = _leaf_identities(lock_root, legacy_marker)
-    if not lockfile_readable or matching != {dependency_hook_source_marker(dependency_ref)}:
-        return False
-    if lock_root == project_root:
-        return True
-    if legacy_marker == "_local":
-        return False  # the user's own root hooks there, never a dependency's (as before)
-    # A project rooted at HOME shares the user-scope config files; a leaf its own
-    # lock also names may be that project's record, so it stays unattributed.
-    shared, shared_readable = _leaf_identities(project_root, legacy_marker)
-    if shared_readable:
-        return not shared
-    return _no_lock(project_root)
+    return _dependency_legacy_marker_is_unambiguous(
+        dependency_ref,
+        project_root,
+        legacy_marker,
+        package_info=package_info,
+    )
 
 
 def _no_lock(root: Path) -> bool:
@@ -1082,16 +1034,6 @@ def _no_lock(root: Path) -> bool:
     return not (
         lockfile_exists(lock.get_lockfile_path(root)) or (root / lock.LEGACY_LOCKFILE_NAME).exists()
     )
-
-
-def _leaf_identities(lock_root: Path, legacy_marker: str) -> tuple[set[str], bool]:
-    identities, lockfile_readable = lockfile_dependency_identities(lock_root)
-    matching = {
-        canonical_identity
-        for relative_path, canonical_identity in identities
-        if Path(relative_path).name == legacy_marker
-    }
-    return matching, lockfile_readable
 
 
 class Leaf(Enum):  # per entry: is what the package installs now, kept and named, not judged,
@@ -1236,7 +1178,10 @@ def per_file_bundle_records(
 
     *read* reads the sidecar; an audit passes one that reads each file once (#5211).
     """
-    data = read(sidecar_path, regular_only=True)  # APM's own record (#5328)
+    return _bundle_records(read(sidecar_path, regular_only=True), kind)
+
+
+def _bundle_records(data: dict, kind: str) -> list[dict[str, Any]]:
     records = data.get(_RECORD_KINDS[kind][0], [])
     if not isinstance(records, list):
         raise TypeError(f"local-bundle {kind} records must be a list")
@@ -1286,8 +1231,8 @@ def write_per_file_bundle_record(
     project_root: Path | None = None,
     user_scope: bool = False,
     file_hashes: dict[str, str] | None = None,
-) -> None:
-    """Record (or, with no *hook_files*, drop) one bundle's *kind* approval record.
+) -> bool:
+    """Record or drop a bundle's approval and report whether the sidecar bytes changed.
 
     The sidecar is written through :func:`write_hook_sidecar` (#5039);
     *project_root* marks an install write, as there. *file_hashes* binds each
@@ -1295,10 +1240,13 @@ def write_per_file_bundle_record(
     """
     records_key, files_key = _RECORD_KINDS[kind]
     # A linked sidecar is no APM record (#5328): it is replaced, never read through.
-    existing = sidecar_path.exists() and not sidecar_path.is_symlink()
+    before = None
+    if not sidecar_path.is_symlink():
+        before = read_regular_or_none(sidecar_path)  # sealed-source-exempt: APM's approval record
+    data = user_config.parse_hook_document(before, sidecar_path) if before is not None else {}
     kept = [
         record
-        for record in (per_file_bundle_records(sidecar_path, kind) if existing else [])
+        for record in _bundle_records(data, kind)
         if record.get("_apm_source") not in LocalBundleMarkers(bundle_id)
     ]
     if hook_files:
@@ -1311,16 +1259,18 @@ def write_per_file_bundle_record(
                 path: file_hashes[path] for path in sorted(hook_files) if path in file_hashes
             }
         kept.append(record)
-    data = read_hook_object(sidecar_path, regular_only=True) if existing else {}
     if kept:
         data[records_key] = kept
     else:
         data.pop(records_key, None)
     if data:
         write_seam.mkdir(sidecar_path.parent, parents=True, exist_ok=True)
-        write_hook_sidecar(sidecar_path, data, project_root, user_scope)
-    elif sidecar_path.exists():
+        text = write_hook_sidecar(sidecar_path, data, project_root, user_scope)
+        return not write_seam.is_previewing() and before != text.encode("utf-8")
+    if sidecar_path.exists():
         remove_hook_sidecar(sidecar_path)
+        return not write_seam.is_previewing()
+    return False
 
 
 def write_hook_sidecar(
@@ -1328,8 +1278,8 @@ def write_hook_sidecar(
     data: dict,
     project_root: Path | None = None,
     user_scope: bool = False,
-) -> None:
-    """Write APM's hook ownership sidecar and record the write (#5009).
+) -> str:
+    """Write APM's hook ownership sidecar, record the write and return its text (#5009).
 
     The record is the baseline crash recovery verifies the sidecar against.
     *project_root* (an install write) also classifies a sidecar that existed
@@ -1342,9 +1292,20 @@ def write_hook_sidecar(
         if project_root is not None
         else provenance.recorded_config_write(path)
     )
+    from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
+
     _forget_sidecar(path)
-    with record:
-        write_seam.atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+    try:
+        with record:
+            text = json.dumps(data, indent=2) + "\n"
+            write_seam.atomic_write_text(path, text)
+    except CompiledOutputSpecialFileError:
+        # The snapshot refused a FIFO, socket or device here: name the hook-config remedy (#7338).
+        root = project_root if project_root is not None else path.parent
+        raise PathTraversalError(
+            special_hook_config_refusal(path, root, user_scope=user_scope)
+        ) from None
+    return text
 
 
 def remove_hook_sidecar(path: Path) -> None:
@@ -1692,7 +1653,7 @@ def edited_entries_left_by_removal(
                 # Only an edited copy refuses; a user's own entry is kept, named (S27).
                 own = [pair for pair in kept if not _has_provenance(*pair, sidecar, owner)]
                 if users is not None:
-                    users += _user_entry_notice(own, owner, shown)
+                    users += _user_entry_notice(own, owner, shown, removed_files)
                 kept = [pair for pair in kept if pair not in own]
             if (  # R143a (N2): the other scope has a lock AND deploys THIS config
                 kept
@@ -1703,7 +1664,9 @@ def edited_entries_left_by_removal(
             if kept:
                 from apm_cli.integration.hook_edited_notice import _edited_notice
 
-                notices += _edited_notice(kept, owner, shown, refusing=refusing)
+                notices += _edited_notice(  # a moved entry: named once, never refused
+                    kept, owner, shown, refusing=refusing, owners={owner}, kept_lines=users
+                )
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
             scripts = _script_prefixes(config.target_key, parent, name)
@@ -1722,25 +1685,6 @@ def edited_entries_left_by_removal(
                     else _unrecorded_notice(kept, shown, target.root_dir, state)
                 )
     return notices
-
-
-def edited_entry_notice(
-    project_root: Path, target, markers: set[str], owner: str, *, refusing: bool = False
-) -> list[str]:
-    """The notices for *owner*'s unproven candidates left in *target*'s merged config (R94, R100).
-
-    Empty when the config is linked at project scope, has no readable
-    sidecar, or holds no candidate of *markers*.
-    """
-    view = _target_view(project_root, target)
-    if view is None:
-        return []
-    _sidecar_path, sidecar, hooks, shown = view
-    kept = kept_unproven_entries(hooks, sidecar, markers)
-    kept = [(e, entry) for e, entry in kept if not named_once(project_root / shown, e, entry)]
-    from apm_cli.integration.hook_edited_notice import _edited_notice
-
-    return _edited_notice(kept, owner, shown, refusing=refusing)
 
 
 def named_once(json_path: Path, event: Any, entry: dict, by: str = "notice") -> bool:
@@ -1809,25 +1753,33 @@ def edited_records(hooks: dict, sidecar: dict, markers: set[str], kept: list) ->
     not kept for a user's byte-identical twin: that would make the twin
     look proven, and the next run would remove it.
     """
-    on_disk = Counter(
-        _content_key(entry)
-        for entries in hooks.values()
+    from apm_cli.integration import hook_moved_entry
+
+    on_disk = Counter(  # per event: a copy under another event never stands in for it
+        (event, (_content_key(entry), hook_moved_entry.owner_of(entry["_apm_source"])))
+        for event, entries in hooks.items()
         if isinstance(entries, list)
         for entry in entries
         if _owned_entry(entry) and entry["_apm_source"] in markers
     )
+    from apm_cli.integration.hook_merge_keeps import kept_record  # the tag's owner (R163)
+
     retained: dict[str, list[dict]] = {}
-    seen: set[tuple[str, str]] = set()  # *markers* spell one owner: one slot per content (R163)
+    seen: set[tuple] = set()  # one slot per content and owner, its aliases grouped (R163)
+    moved = hook_moved_entry.moved_records(hooks, sidecar, markers, kept)
     for event, records in sidecar.items():
         for record in records if isinstance(records, list) else ():
             if not (_owned_entry(record) and record["_apm_source"] in markers):
                 continue
-            key = _content_key(record)
-            if (event, key) in seen:
+            key = _content_key(record), hook_moved_entry.owner_of(record["_apm_source"])
+            kept_tag = hook_moved_entry.is_kept(record)
+            if (event, key, kept_tag) in seen:
                 continue
-            seen.add((event, key))
-            if on_disk[key]:
-                on_disk[key] -= 1
+            seen.add((event, key, kept_tag))
+            if on_disk[(event, key)] and not kept_tag:
+                on_disk[(event, key)] -= 1
+            elif id(record) in moved:  # kept-tagged: it never proves a later copy there
+                retained.setdefault(event, []).append(kept_record(record))
             elif any(e == event and _same_slot(record, entry, event) for e, entry in kept):
                 retained.setdefault(event, []).append(record)
     return retained
@@ -1857,13 +1809,15 @@ def _claimed_packages(files, parent: str) -> set[str]:
     }
 
 
-def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
+def _user_entry_notice(entries: list, owner: str, shown: str, removed=()) -> list[str]:
     """One [!] line per user entry left in a removed *owner*'s slot (S27); exit 0."""
     from apm_cli.core.remediation import kept_note
+    from apm_cli.integration import hook_moved_entry
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    lines = []
-    for event, entry in entries:
+    kept = hook_moved_entry.without_script_runners(entries, removed)
+    lines, rest = hook_moved_entry.moved_lines(kept, shown, {owner})
+    for event, entry in rest:
         matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
         slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
         subject = f"a hook entry in {shown} in {slot} slot" + _commands_suffix([(event, entry)])
@@ -1875,13 +1829,16 @@ def _user_entry_notice(entries: list, owner: str, shown: str) -> list[str]:
 
 
 def _has_provenance(event: str, entry: dict, sidecar: dict, owner: str) -> bool:
-    """Whether *entry* is an edited copy of one of *owner*'s records in its slot (S27)."""
+    """Whether *entry* is an edited copy of an *owner* record in its slot (S27, not a kept twin)."""
+    from apm_cli.integration.hook_moved_entry import _key, is_kept
     from apm_cli.integration.hook_shared_scope import edited_copy_of
 
     return any(
         edited_copy_of(event, entry, record)
         for record in sidecar.get(event) or ()
-        if _owned_entry(record) and record["_apm_source"] == owner
+        if _owned_entry(record)
+        and record["_apm_source"] == owner
+        and not (is_kept(record) and _key(entry) == _key(record))
     )
 
 
@@ -1952,6 +1909,7 @@ def kept_unproven_entries(
     of the owner, one running its deployed *scripts* (S4). A deleted entry's
     record names nothing (S3); others never return (S5); each returns once.
     """
+    from apm_cli.integration import hook_moved_entry
     from apm_cli.integration.hook_candidate_scope import runs_another_owners_script
 
     records = [
@@ -1962,12 +1920,13 @@ def kept_unproven_entries(
         if _owned_entry(record) and record["_apm_source"] in markers
     ]
     kept: list[tuple[str, dict]] = []
+    moved = hook_moved_entry.moved_entries(hooks, records)  # named only, never proven
     for event, entries in hooks.items():
         for entry in entries if isinstance(entries, list) else ():
             if not isinstance(entry, dict) or "_apm_source" in entry:
                 continue
             if records:
-                candidate = any(
+                candidate = any(entry is m for _e, m in moved) or any(
                     record_event == event and _same_slot(record, entry, event)
                     for record_event, record in records
                 )
@@ -1978,7 +1937,7 @@ def kept_unproven_entries(
                     for prefix in scripts
                 )
             candidate = candidate and not runs_another_owners_script(event, entry, sidecar, markers)
-            if candidate and (event, entry) not in kept:
+            if candidate and ((event, entry) not in kept or any(entry is m for _e, m in moved)):
                 kept.append((event, entry))
     return kept
 

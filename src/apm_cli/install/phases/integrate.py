@@ -543,7 +543,7 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     if not ctx.blocked_executables:
         return
     from apm_cli.core.scope import is_user_scope
-    from apm_cli.security.executables import trust_remedy
+    from apm_cli.security.approve_remedy import parked_trust_remedy
     from apm_cli.security.trust import approve_command, explain_command
 
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
@@ -552,12 +552,12 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     from apm_cli.install.trust_question import asks_trust, not_yet_asked
 
     if not asks_trust(ctx):  # never a prompt in CI, a pipe or a --frozen replay
-        first = ctx.blocked_executables[0].package_name
         msg = (
             f"{len(ctx.blocked_executables)} package(s) have executable primitives "
             "parked pending approval; install completed without deploying them."
         )
-        remedy = trust_remedy(first, recommend, user_scope=user_scope)
+        blocked, trust = ctx.blocked_executables, getattr(ctx, "exec_trust_ctx", None)
+        remedy = parked_trust_remedy(blocked, recommend, user_scope=user_scope, ctx=trust)
         if ctx.logger:
             ctx.logger.warning(msg, symbol="warning")
             ctx.logger.info(remedy, symbol="info")

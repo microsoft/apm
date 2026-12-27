@@ -26,6 +26,7 @@ from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = [
     pytest.mark.component,
+    pytest.mark.windows_compat,
     pytest.mark.promise("P-INV-I3"),
 ]
 
@@ -93,6 +94,7 @@ def _linked_home(
     for key in _RELOCATIONS:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("HOME", str(alias))
+    monkeypatch.setenv("USERPROFILE", str(alias))  # Path.home() on Windows
     monkeypatch.setenv("XDG_CONFIG_HOME", str(alias / ".config"))
     monkeypatch.setenv("APM_CACHE_DIR", str(root / "cache"))
     monkeypatch.setenv("APM_NON_INTERACTIVE", "1")
@@ -275,6 +277,7 @@ def test_a_linked_apm_home_with_an_external_claude_root_keeps_an_earlier_lock(
     for key in _RELOCATIONS:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Path.home() on Windows
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("APM_CACHE_DIR", str(root / "cache"))
     monkeypatch.setenv("APM_NON_INTERACTIVE", "1")

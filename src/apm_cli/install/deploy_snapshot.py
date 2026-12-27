@@ -48,6 +48,7 @@ from apm_cli.install.deploy_state import ABSENT as _ABSENT
 from apm_cli.install.deploy_state import _absent_ancestors
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.install.deploy_state import snapshot_kind as _snapshot_kind
 from apm_cli.install.deploy_state import tree_hashes as _tree_hashes
 from apm_cli.install.deploy_state import valid_state as _valid_state
 from apm_cli.utils.content_hash import compute_file_hash
@@ -221,22 +222,21 @@ class DeployJournal:
                 # A later write to a journaled path: APM is about to change it.
                 self._event("pending", path, expected, size)
                 return
-            exists = os.path.lexists(path)
-            if exists and not contents:
+            kind = _snapshot_kind(path)  # one lstat: a FIFO, socket or device is refused (#7338)
+            if kind != "absent" and not contents:
                 return
             ancestors = _absent_ancestors(path)
-            if not exists:
+            if kind == "absent":
                 unit = _Unit(path, "absent", None, None, ancestors)
-            elif path.is_symlink():
+            elif kind == "symlink":
                 unit = _Unit(path, "symlink", None, os.readlink(path), ancestors)
             else:
                 copy = self._store() / str(len(self._units))
-                if path.is_dir():
+                if kind == "dir":
                     shutil.copytree(path, copy, symlinks=True)
-                    unit = _Unit(path, "dir", copy, None, ancestors)
                 else:
                     shutil.copy2(path, copy)
-                    unit = _Unit(path, "file", copy, None, ancestors)
+                unit = _Unit(path, kind, copy, None, ancestors)
             self._persist(unit, expected, size)
             self._recorded[path] = len(self._units)
             self._units.append(_links.resolved_unit(unit, self.root))
@@ -566,9 +566,9 @@ def _validate_unit(
     """Check one manifest line against the store and the ledger, without applying it.
 
     A path under the deploy root (``base: root``) is restored only when the deployment ledger
-    vouches for it, a directory only when the ledger records exactly its files. APM's own metadata
-    under APM home (``base: apm_home``) is limited to deployment receipts, which have journal-only
-    integrity: confined to the receipts directory and restored only when they re-hash as journaled.
+    vouches for it, a directory only when the ledger records exactly its files. Receipts under APM
+    home (``base: apm_home``, confined to the receipts directory) and the root's kept-source file
+    (``_links.journal_vouched``) have journal-only integrity: restored if they re-hash as journaled.
     A shared config file the ledger never claims (hook settings, the hook sidecar, an MCP config) is
     restored when the config file records vouch for it (:func:`_shared_config_vouched`). Raise
     ``_Unproven`` otherwise.
@@ -595,7 +595,7 @@ def _validate_unit(
             raise _Unproven(rel, "the deployment ledger records a file the journal says was absent")
         return _Replay(rel, path, kind, None, {}, ancestors)
     copy, expected = _journaled_copy(line, store)
-    if not metadata and ledger is not None:  # None: integrity only, nothing restored
+    if not metadata and ledger is not None and not _links.journal_vouched(rel, kind):
         try:
             _check_vouched(rel, kind, expected, ledger)
         except _Unproven:

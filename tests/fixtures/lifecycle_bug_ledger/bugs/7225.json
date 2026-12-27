@@ -1,0 +1,20 @@
+{
+  "issue": 7225,
+  "pr": 7910,
+  "fixed_in": "Unreleased",
+  "summary": "With targets: [claude, copilot], apm install -g writes each skill to ~/.claude/skills and ~/.agents/skills. VS Code's Local sessions read personal skills from both folders (VS Code Agent Skills reference, Skill locations), so they may list a skill twice, and the install printed no note. The copilot reader record now names VS Code's Local sessions as a companion reader, data only and cited to that page, and the existing overlap note names 'VS Code (Local sessions) (~/.agents/skills, ~/.claude/skills)' once. The files written are unchanged, [claude, cursor] prints its note as before, and a single target prints none. The native scan never reads a companion's rows, so apm list is unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "outcome.diagnostics_once"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_a_two_target_install_names_the_reader_of_both_written_folders_once",
+    "tests/lifecycle/scenarios/test_user_skill_folders.py::test_no_overlap_line_prints_when_each_harness_reads_one_written_folder",
+    "tests/unit/install/test_skill_read_overlap.py::test_copilot_brings_vscode_local_sessions_reading_both_written_folders"
+  ],
+  "why_missed": "The overlap cells covered harnesses that are registry targets (Cursor, OpenCode) and the reader records hold only registry targets, so a reader that comes with a target but is not one, VS Code's Local sessions with copilot, had no row and no cell; the only claude+copilot cell was the four-target one, whose note named Cursor and OpenCode.",
+  "negative_control": "On main e843f17fd7 the claude+copilot cell fails: the install prints no overlap line (expected one naming 'VS Code (Local sessions)'). The claude+cursor cell and the single-target cells (claude, copilot) pass on main and on the fix, with the same note and no note."
+}

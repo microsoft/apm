@@ -1,0 +1,21 @@
+{
+  "issue": 7890,
+  "pr": 7920,
+  "fixed_in": "Unreleased",
+  "summary": "When two packages ship one identical hook and the ownership record .claude/apm-hooks.json holds an _apm_source that is not text for it (a list or an object, after a hand edit or damage), apm audit --ci, apm audit, apm install --frozen and apm install stopped with 'unhashable type': reinject_apm_source_from_sidecar passed the value to proving_owners, which looks owners up in a dict. A non-text owner now restores no marker, and the audit's hook state read (_merged_hook_states) treats that record as unreadable, as it does one that is not JSON, so apm audit --ci names it in the existing local-bundle-hooks line and exits 1; with one owner, or a number, it exited 1 without naming the record. Skipping the value alone would let apm install write a second copy of the hook, so the merge refuses the record by name through the existing refusal (_refuse_non_text_marker) and changes nothing; for a number, install exited 0 and wrote that copy.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_sidecar_marker_shape_lifecycle.py::test_audit_names_a_record_with_a_non_text_owner_once",
+    "tests/integration/test_hook_sidecar_marker_shape_lifecycle.py::test_no_command_prints_a_raw_error_for_a_non_text_owner",
+    "tests/integration/test_hook_sidecar_marker_shape_lifecycle.py::test_install_refuses_a_non_text_owner_by_name_and_changes_nothing",
+    "tests/unit/integration/test_hook_live_owners.py::test_a_record_with_a_non_text_owner_restores_no_marker"
+  ],
+  "why_missed": "The non-text marker cells (test_a_non_text_sidecar_marker_is_one_named_decision) ran uninstall and install only, on one package whose hook had gone, with a number as the owner: a number can be looked up, a single owner is never looked up, and no cell ran audit or merged a hook beside the damaged record.",
+  "negative_control": "On main e843f17f the six audit --ci cells, the audit and frozen cells and the four install cells fail: 'unhashable type' for a list or an object with two owners, no line naming the record for one owner or a number, and for a number an install that exits 0 with one more copy of the hook. Each audit cell first audits the intact record (exit 0, not named), which passes on main and with this change."
+}

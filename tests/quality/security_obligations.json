@@ -1,7 +1,7 @@
 {
   "schema": "security-obligations/1",
   "counts": {
-    "G": 244,
+    "G": 245,
     "P": 224,
     "I": 116,
     "E": 281,
@@ -39,6 +39,7 @@
         "G|audit-ci|revoke-approval|lsp",
         "G|audit-ci|revoke-approval|mcp",
         "G|audit-ci|revoke-approval|native",
+        "G|bundle-frozen|local-deny|hook",
         "G|bundle-install|definition-changed|hook",
         "G|bundle-install|definition-changed|mcp",
         "G|bundle-install|local-deny|bin",

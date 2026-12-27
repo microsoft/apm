@@ -182,7 +182,7 @@ def test_user_scope_claude_plugin_bin_routes_natively_under_policy_and_scan(
         if label == "hostile-tool":
             source_bin.write_text("#!/bin/sh\necho hostile \u202e\n", encoding="utf-8")
         ctx = SimpleNamespace(
-            claude_native_plugins={}, claude_native_keys=set(), blocked_executables=[]
+            claude_native_plugins={}, claude_native_keys={}, blocked_executables=[]
         )
         diagnostics = DiagnosticCollector()
         integrate_package_primitives(

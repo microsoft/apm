@@ -1,0 +1,21 @@
+{
+  "issue": 7754,
+  "pr": 7916,
+  "fixed_in": "Unreleased",
+  "summary": "With the persistent cache on, apm install --ssh --update for a GitLab, generic Git host or Azure DevOps Server shorthand ran git credential fill and cloned the cache's bare from https://<host>/<path> (git-remote-https, port 443) before the SSH fetch. deps/cache_remote.cache_contact now owns the URL the cache contacts: under an SSH preference these shorthands keep their canonical HTTPS cache key and contact their SSH URL for ref resolution, the bare clone and fetches, the bare keeps the key as its origin, and the cache env and the --update preflight resolve the SSH remote's policy, so no HTTPS credential is looked up. GitHub shorthands, Azure DevOps Services and explicit schemes keep main's transport.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.transport_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_ssh_cache_contact_lifecycle.py::test_ssh_update_through_the_cache_makes_no_https_contact",
+    "tests/unit/deps/test_cache_remote.py::test_ssh_contacts_the_ssh_url_and_keeps_the_key",
+    "tests/unit/deps/test_cache_remote.py::test_every_other_dependency_contacts_its_key",
+    "tests/unit/cache/test_git_cache_contact.py::test_the_bare_is_cloned_through_the_contact_and_keeps_the_key_as_origin",
+    "tests/unit/cache/test_git_cache_contact.py::test_a_fetch_goes_through_the_contact"
+  ],
+  "why_missed": "The SSH transport lifecycle cells ran with the persistent cache off (APM_NO_CACHE=1), and the non-ADO --ssh controls only pinned main's behaviour, so no cell updated a GitLab, generic or Azure DevOps Server shorthand through the cache under --ssh behind a recording HTTPS proxy with GIT_TRACE; the cache's HTTPS clone and the preflight's credential lookup went unobserved while the install exited 0 over the SSH fallback.",
+  "negative_control": "Red on main 91509238 (Linux, SSH shim serving a local origin, recording proxy, GIT_TRACE): all three test_ssh_update_through_the_cache_makes_no_https_contact cells fail, the trace showing git clone --template= --bare https://<host>/... via git-remote-https and then git credential fill from install/pipeline._preflight_auth_check; green with this change. Unit: cache_contact and GitCache(contact_url=) do not exist on main, so their tests fail there."
+}

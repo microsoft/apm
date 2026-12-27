@@ -646,6 +646,13 @@ def ledger_hashes(apm_dir: Path, *prior: bytes | None) -> dict[str, str | None]:
     return ledger
 
 
+def journal_vouched(rel: Any, kind: Any) -> bool:
+    """A deploy-root unit no ledger claims that replay restores on journal-only integrity."""
+    from apm_cli.install.local_bundle_pending import is_kept_sources_file
+
+    return isinstance(rel, str) and is_kept_sources_file(rel, kind)
+
+
 def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[Path]:
     """The deploy journals for *root* a killed install left, whatever their marks.
 

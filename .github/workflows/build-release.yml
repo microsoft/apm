@@ -946,7 +946,7 @@ jobs:
         run: |
           chmod +x scripts/test-integration.sh
           uv run ./scripts/test-integration.sh
-        timeout-minutes: 50
+        timeout-minutes: 58
 
       - name: Upload measured durations
         if: always()

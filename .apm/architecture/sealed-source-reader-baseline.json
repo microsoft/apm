@@ -16,7 +16,6 @@
     "src/apm_cli/install/local_bundle_handler.py": 2,
     "src/apm_cli/install/local_bundle_hooks.py": 4,
     "src/apm_cli/install/local_bundle_paths.py": 1,
-    "src/apm_cli/install/local_bundle_pending.py": 2,
     "src/apm_cli/install/local_bundle_renderings.py": 1,
     "src/apm_cli/install/local_plugin_image.py": 4,
     "src/apm_cli/install/local_plugin_replay.py": 1,

@@ -7,6 +7,8 @@ quoted (#4174, #4199).
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from apm_cli.core.auth_outcome import RepositoryNotFoundError
@@ -20,12 +22,16 @@ pytestmark = [
 ]
 
 
+# The shell that runs the retry: cmd.exe keeps single quotes literally, so it gets doubles.
+_QUOTED = '"acme/pkg#rel;echo"' if os.name == "nt" else "'acme/pkg#rel;echo'"
+
+
 @pytest.mark.parametrize(
     ("scope", "package", "retry"),
     [
         (InstallScope.PROJECT, "acme/pkg", "apm install --verbose acme/pkg"),
         (InstallScope.USER, "acme/pkg", "apm install -g --verbose acme/pkg"),
-        (None, "acme/pkg#rel;echo", "apm install --verbose 'acme/pkg#rel;echo'"),
+        (None, "acme/pkg#rel;echo", f"apm install --verbose {_QUOTED}"),
     ],
 )
 def test_inaccessible_retry_keeps_scope_and_quotes(scope, package: str, retry: str) -> None:

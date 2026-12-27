@@ -9,6 +9,7 @@ or a silent all-clear.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import TYPE_CHECKING
 from apm_cli.core.remediation import LOCKFILE_MISSING
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.cache_pin import MARKER_FILENAME
+from apm_cli.utils.console import ascii_safe
+from apm_cli.utils.diagnostics import terminal_safe_text
 
 if TYPE_CHECKING:
     from ..security.executables import ExecutableDeclaration
@@ -52,17 +55,31 @@ def unread_packages(manifest: Path, read: ReadPackage) -> list[str]:
     # A _local the scan cannot read as the path-dependency folder (5046359719).
     unread = [f"_local: {_UNCHECKED}"] if held and not expands_local(local) else []
     return unread + [
-        f"{folder.relative_to(apm_modules).as_posix()}: {found}"
+        f"{_shown(folder.relative_to(apm_modules).as_posix())}: {found}"
         for entry in entries
         if entry.is_dir() and (entry.name.startswith(".") or not is_known_package(entry, read))
         for folder, found in _unread_in(entry, read)
     ]
 
 
+def _shown(name: str) -> str:
+    """A folder name as printable ASCII on one line: a control character in it, a tab
+    included, prints as a ``\\xNN`` escape (#7898)."""
+    return ascii_safe(terminal_safe_text(name).replace("\t", "\\x09"))
+
+
 def expands_local(folder: Path) -> bool:
     """Whether ``apm_modules/_local`` reads as the folder of path dependencies: a folder in
-    place holding no package-root file of its own (5046359719)."""
-    return folder.is_dir() and not folder.is_symlink() and not _has_root_file(folder)
+    place holding no package-root file of its own (5046359719). One that cannot be read
+    is not: approve names it unread (#7912)."""
+    try:
+        if not folder.is_dir() or folder.is_symlink() or _has_root_file(folder):
+            return False
+        with os.scandir(folder) as listing:
+            next(listing, None)
+    except OSError:
+        return False
+    return True
 
 
 def unlocked_packages_remedy(install_command: str) -> str:

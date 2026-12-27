@@ -425,9 +425,10 @@ class TestMarketplaceCheckCommand:
                 ["marketplace", "check"],
                 catch_exceptions=False,
             )
-            # Check command executes; may report failures for missing remote refs
-            # but the command itself should work
-            assert "Entry Health Check" in result.output or result.exit_code in [0, 1]
+            assert result.exit_code == 0, result.output
+            assert "Entry Health Check" in result.output
+            assert "sample" in result.output
+            assert "All 1 entries OK" in result.output
 
     def test_marketplace_check_no_apm_yml_fails(self, runner: CliRunner, tmp_path: Path) -> None:
         """Test marketplace check fails without apm.yml."""
@@ -448,8 +449,10 @@ class TestMarketplaceCheckCommand:
                 ["marketplace", "check", "--verbose"],
                 catch_exceptions=False,
             )
-            # Should execute the check command
-            assert "Entry Health Check" in result.output or result.exit_code in [0, 1]
+            assert result.exit_code == 0, result.output
+            assert "Skipping sample -- local path, no network check" in result.output
+            assert "Entry Health Check" in result.output
+            assert "All 1 entries OK" in result.output
 
 
 class TestMarketplaceValidateCommand:
@@ -583,14 +586,27 @@ class TestIntegrationScenarios:
             )
             assert init_result.exit_code == 0, init_result.output
 
+            # Point the generated remote entry at a local path so the check is
+            # hermetic and never reaches the network.
+            manifest = Path("apm.yml")
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8").replace(
+                    "source: acme-org/example-package", "source: ./example-package"
+                ),
+                encoding="utf-8",
+            )
+            (Path.cwd() / "example-package").mkdir()
+
             # Check the created marketplace
             check_result = runner.invoke(
                 cli,
                 ["marketplace", "check"],
                 catch_exceptions=False,
             )
-            # Check should run; may report status failures but should execute
-            assert "Entry Health Check" in check_result.output or check_result.exit_code in [0, 1]
+            assert check_result.exit_code == 0, check_result.output
+            assert "Entry Health Check" in check_result.output
+            assert "example-package" in check_result.output
+            assert "All 1 entries OK" in check_result.output
 
 
 # ---------------------------------------------------------------------------

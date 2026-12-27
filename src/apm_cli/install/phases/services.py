@@ -24,10 +24,37 @@ def run(ctx: InstallContext) -> None:
     pipeline finishes (native registration included when the lockfile
     authority commits on that failure) and the caller raises it.
     """
-    reconcile = ctx.reconcile_services
+    _reconcile(ctx)  # an interrupt keeps the journal held: the rollback restores from it
+    held, ctx.journal_awaits_services = ctx.journal_awaits_services, None
+    if held is not None:  # the verdict is settled (a rollback already took the journal)
+        held.release_deploy_targets()
+    actions, ctx.verdict_actions = ctx.verdict_actions, []
+    if actions and native_registration_allowed(ctx):  # the verdict holds: no rollback ran
+        from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+        for action in actions:
+            after_lockfile_commit(action)
+
+
+def verdict_queue(ctx: InstallContext) -> list | None:
+    """Where personal-state actions wait for this run's services verdict, if they must.
+
+    With nothing staged they would run at once, before a verdict only the services
+    stage decides can refuse the run and roll it back (#7570). ``None``: they need not.
+    """
+    from apm_cli.deps.lockfile_write_authority import nothing_staged
+    from apm_cli.install.outcome import verdict_awaits_services
+
+    return ctx.verdict_actions if nothing_staged() and verdict_awaits_services(ctx) else None
+
+
+def _reconcile(ctx: InstallContext) -> None:
+    from apm_cli.install.outcome import pipeline_reconciler
+
+    reconcile = pipeline_reconciler(ctx)
     if reconcile is None:
         return
-    from apm_cli.install.outcome import result_from_install_context
+    from apm_cli.install.outcome import TARGET_EXCLUDED_REFUSAL, result_from_install_context
     from apm_cli.models.results import InstallDisposition
 
     from .finalize import kept_overwrites_fail_install
@@ -43,6 +70,28 @@ def run(ctx: InstallContext) -> None:
     except Exception as error:
         ctx.service_failure = error
         _restore_after_failed_write(ctx, error)
+        return
+    # The #2796 verdict now counts the servers the stage configured (#7559).
+    ctx.service_deploying_owners = getattr(reconcile, "deploying_owners", None)
+    if result_from_install_context(ctx).refusal_reason == TARGET_EXCLUDED_REFUSAL:
+        _refuse_without_deployment(ctx)  # only that refusal: other failures keep writes
+
+
+class NothingDeployedError(RuntimeError):
+    """No selected target received a package once services were reconciled (#7559)."""
+
+
+def _refuse_without_deployment(ctx: InstallContext) -> None:
+    """Fail the install the services stage left without a deployment (#2796, #7559).
+
+    The lockfile is still staged and the deploys still journaled, so the
+    transaction restores every write (the lockfile, .gitignore, MCP entries) as
+    for a failed MCP or LSP write (#4594); native registration, the lockfile
+    flush, then never runs.
+    """
+    error = NothingDeployedError("no selected target received a package")
+    ctx.service_failure = error
+    _restore_after_failed_write(ctx, error)
 
 
 def _restore_after_failed_write(ctx: InstallContext, error: Exception) -> None:

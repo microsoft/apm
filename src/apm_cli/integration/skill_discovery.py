@@ -294,16 +294,25 @@ class SkillDiscovery:
         """One line per unresolved same-name conflict, naming every path and a runnable selection.
 
         A group whose member *tokens* select by path is resolved and not reported.
+        With a selection, only a group the selection names is reported (#7728):
+        a conflict in a skill nobody selected is not the consumer's noise, and
+        removing a skill from the selection never adds a notice.
         """
         messages: list[str] = []
         if tokens is None and self.default is not None:
             return messages  # the default set is chosen before same-name handling
-        chosen = {skill.subpath for skill in self.resolve(tokens)} if tokens is not None else set()
+        resolved = self.resolve(tokens) if tokens is not None else ()
+        chosen = {skill.subpath for skill in resolved}
+        chosen_names = {skill.name.lower() for skill in resolved}
         for group in self.conflicts:
-            if tokens is not None and any(
-                skill.subpath in tokens or skill.subpath in chosen for skill in group
-            ):
-                continue  # resolved by the selection, or refused as ambiguous
+            if tokens is not None:
+                named = any(
+                    {skill.folder_name, skill.name, skill.subpath} & set(tokens) for skill in group
+                )
+                if not named or group[0].name.lower() in chosen_names:
+                    continue  # unselected, or resolved by the selection
+                if any(skill.subpath in chosen for skill in group):
+                    continue  # resolved by path, or refused as ambiguous
             paths = _shown(skill.subpath for skill in group)
             hint = self.add_hint(install_spec, tokens, group[0])
             messages.append(
@@ -333,7 +342,12 @@ class SkillDiscovery:
     def shadow_messages(
         self, install_spec: str | None = None, tokens: Collection[str] | None = None
     ) -> list[str]:
-        """One line per skill whose later copies differ: the first installs, the others are named."""
+        """One line per skill whose later copies differ: the first installs, the others are named.
+
+        With a selection, an unselected skill's differing copy is not reported
+        either (#7728): the kept copy installs, so this is de-duplication, and
+        shrinking the selection must not turn it into a warning.
+        """
         selected = set(tokens or ()) | (
             {skill.subpath for skill in self.resolve(tokens)} if tokens is not None else set()
         )
@@ -349,12 +363,78 @@ class SkillDiscovery:
             copies = [shadow.copy.subpath for shadow in shadows]
             if selected & {kept, *copies}:
                 continue
+            if tokens is not None and not (
+                {shadows[0].kept.folder_name, shadows[0].kept.name} & set(tokens)
+            ):
+                continue  # unselected: de-duplication, not a warning (#7728)
             hint = self.add_hint(install_spec, tokens, shadows[0].copy)
             shown = _shown([kept])
             messages.append(
                 f"Skill '{_shown([shadows[0].kept.name])}' at {_shown(copies)} differs from "
                 f"the one at {shown}; {shown} is installed. {hint}"
             )
+        return messages
+
+    def dedup_messages(
+        self,
+        install_spec: str | None = None,
+        tokens: Collection[str] | None = None,
+        *,
+        suppress_step: bool = False,
+    ) -> list[str]:
+        """One ``[i]`` line per extra copy of a selected skill (#7728).
+
+        Normal de-duplication is information, not a warning: an identical
+        second copy installs once, and a differing copy still leaves the
+        first copy installed. ``[!]`` is only for a selected skill that
+        cannot be installed at all. An unselected skill's copies stay
+        silent, and without a selection behaviour is unchanged. Under a
+        path pin covering the skill the line prints no ``--skill`` step,
+        because that step would add to the pin and be refused (#7802).
+        While ``--root`` redirects writes, or an explicit ``--target``
+        selects the tree, the line likewise prints no command
+        (``suppress_step``): the step carries neither flag, so running it
+        as printed would write a second tree.
+        """
+        if tokens is None:
+            return []
+        resolved = {skill.subpath for skill in self.resolve(tokens)}
+        grouped: dict[str, list[ShadowedSkill]] = {}
+        for shadow in self.shadowed:
+            grouped.setdefault(shadow.kept.subpath, []).append(shadow)
+        messages = []
+        for kept, shadows in grouped.items():
+            first = shadows[0]
+            if kept not in resolved:
+                continue  # unselected, or the copy itself was selected by path
+            identical = [s.copy.subpath for s in shadows if not s.differs]
+            differing = [s.copy.subpath for s in shadows if s.differs]
+            if identical:
+                messages.append(
+                    f"Skill '{_shown([first.kept.name])}' at {_shown(identical)} is "
+                    f"identical to the one at {_shown([kept])}; installed once."
+                )
+            if differing:
+                # A path pin covering this skill (the kept path or any copy,
+                # the shadow_messages test) leaves no runnable --skill step:
+                # --skill adds to the pinned selection, so the printed command
+                # would be refused (#7802). Keep the line, print no command.
+                pinned = any(
+                    _path_selected(path, tokens)
+                    for path in (kept, *(s.copy.subpath for s in shadows))
+                )
+                hint = (
+                    ""
+                    if pinned or suppress_step
+                    else " "
+                    + self.add_hint(
+                        install_spec, tokens, next(s for s in shadows if s.differs).copy
+                    )
+                )
+                messages.append(
+                    f"Skill '{_shown([first.kept.name])}' at {_shown(differing)} differs "
+                    f"from the one at {_shown([kept])}; {_shown([kept])} is installed.{hint}"
+                )
         return messages
 
     def left_out(self) -> tuple[DiscoveredSkill, ...]:
@@ -881,6 +961,7 @@ def report_skill_discovery(
     *,
     package: str,
     install_spec: str | None = None,
+    suppress_step: bool = False,
 ) -> bool:
     """Put discovery warnings in the install summary; refuse when conflicts leave nothing.
 
@@ -906,6 +987,8 @@ def report_skill_discovery(
     ):
         diagnostics.warn(message, package=package)
     for message in found.left_out_messages(install_spec) if tokens is None else ():
+        diagnostics.info(message, package=package)
+    for message in found.dedup_messages(install_spec, tokens, suppress_step=suppress_step):
         diagnostics.info(message, package=package)
     refusal = _selection_refusal(found, tokens, install_spec)
     if refusal is not None:

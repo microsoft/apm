@@ -315,6 +315,7 @@ class InstallTransaction:
         self._deploy_journal: DeployJournal | None = None
         self._journal_released = False
         self._journal_held_until_commit = False
+        self._install_ctx: Any = None  # the install whose deploys this journal records
         self._manifest_waits = False  # the manifest record settles after the deploy mark
         self._manifest_settle: Callable[[], None] | None = None
         self._created_target_roots: list[Path] = []
@@ -581,6 +582,7 @@ class InstallTransaction:
 
                 frozen = InstallService.frozen_disposition(ctx).withhold_lockfile_writes
                 self._journal_held_until_commit = frozen
+                self._install_ctx = ctx
             store_parent = get_apm_home() / "install-snapshots"
             # The pipeline's write root; replay matches it to the workspace root.
             root = getattr(ctx, "project_root", None) or _deploy_root_of(self.apm_modules_dir)
@@ -717,9 +719,19 @@ class InstallTransaction:
         return journal is not None and bool(journal.units)
 
     def release_deploy_targets(self) -> None:
-        """Every gate that scans deployed bytes passed: keep the journal until the lock commits."""
-        from apm_cli.deps import lockfile_write_authority as authority
+        """Every gate that scans deployed bytes passed: keep the journal until the lock commits.
 
+        With nothing staged that settlement would run at once, before the install's
+        services verdict can refuse and roll back: when only that verdict decides the
+        run, the journal waits for the services phase, which releases it (#7570).
+        """
+        from apm_cli.deps import lockfile_write_authority as authority
+        from apm_cli.install.outcome import verdict_awaits_services
+
+        ctx, self._install_ctx = self._install_ctx, None
+        if ctx is not None and authority.nothing_staged() and verdict_awaits_services(ctx):
+            ctx.journal_awaits_services = self
+            return
         with self._lock:
             journal = self._deploy_journal
             if journal is None or self._journal_released:

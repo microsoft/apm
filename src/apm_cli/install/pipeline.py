@@ -229,8 +229,6 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
             continue
         seen.add(key)
 
-        dep_ctx = auth_resolver.resolve_for_dep(dep)
-
         from ..deps.github_downloader import GitHubPackageDownloader
 
         _dl = GitHubPackageDownloader(
@@ -244,6 +242,17 @@ def _preflight_auth_check(ctx, auth_resolver, verbose: bool) -> None:
             dep.repo_url,
             use_ssh=_use_ssh,
             dep_ref=dep,
+        )
+        # An SSH probe resolves through the SSH remote's policy, which looks up no
+        # HTTPS credential (#7754); an HTTPS probe keeps the dependency's own chain.
+        from ..deps.host_backends import https_port_of
+
+        dep_ctx = (
+            auth_resolver.resolve_for_remote(
+                host, probe_url, org, port=https_port_of(dep), host_type=dep.host_type
+            )
+            if _use_ssh
+            else auth_resolver.resolve_for_dep(dep)
         )
         probe_env = auth_resolver.git_env_for_remote(
             dep_ctx,
@@ -929,7 +938,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             from .frozen_withdrawal import held_until_released
             from .phases import post_deps_local as _post_deps_local_phase
 
-            with held_until_released():  # personal state waits for the release gate
+            with held_until_released(ctx):  # personal state waits for the release gate
                 _run_phase("post_deps_local", _post_deps_local_phase, ctx)
                 ctx.final_lockfile = LockFile.read(get_lockfile_path(ctx.apm_dir))
                 check_before_release(ctx, ctx.final_lockfile)

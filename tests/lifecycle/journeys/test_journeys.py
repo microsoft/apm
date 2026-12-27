@@ -44,6 +44,7 @@ Journey YAML schema (``schema: 1``)
           - {released_record: user, text: <text>}  # the released-source record's bytes
                                          # (its roots list kept, or written empty)
           - {drop_receipts: true}        # remove $APM_HOME's deployment receipts
+          - {fifo: <path>}               # a named pipe replaces that file (posix_only journeys)
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
           - {rendered_by: 0.39.2, path: <path>, text: <text>}  # an older apm left
@@ -235,6 +236,11 @@ _KILL_AFTER_SEAL = (
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
 # the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
+    # The printed retry is bare apm update. Answer its real consent prompt
+    # without changing the command to include --yes.
+    "confirm-update": (
+        "import io, sys\nsys.stdin = io.StringIO('y\\n')\nsys.stdin.isatty = lambda: True\n"
+    ),
     # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
     # records its first write, as a SIGKILL there would leave it.
     "killed-before-deploy-record": (
@@ -319,7 +325,7 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
 # and an applied update refreshes the registered marketplace's metadata cache.
 _APM_HOME_WRITES_ON_SUCCESS: Mapping[str, tuple[str, ...]] = {
     "install": ("cache/marketplace/version-pins.json", "cache/marketplace/version-pins.lock"),
-    "update": ("cache/marketplace/lifecycle-market.meta.json",),
+    "update": ("cache/marketplace/lifecycle-market.meta.json", "install-snapshots"),
 }
 _UNTRACKED_ROOTS = frozenset({".git", ".apm-local"})
 _DECLARED_WRITES = ("apm.yml", "apm.lock.yaml", ".gitignore", "apm_modules/")
@@ -856,6 +862,11 @@ class JourneyRun:
                 continue
             if "rendered_by" in edit:
                 _rendered_by(self.world, edit)
+                continue
+            if "fifo" in edit:
+                pipe = _world_path(self.world, edit["fifo"])
+                pipe.unlink()
+                os.mkfifo(pipe)
                 continue
             path = _world_path(self.world, edit.get("append") or edit["replace"])
             if "append" in edit:
@@ -2587,6 +2598,8 @@ def _params() -> list:
         marks = [pytest.mark.lifecycle_smoke] if jid in golden else []
         if jid in _WINDOWS_KNOWN and os.name == "nt":
             marks.append(_WINDOWS_KNOWN[jid].mark())
+        if load_journey(path).get("posix_only"):
+            marks.append(pytest.mark.skipif(os.name == "nt", reason=f"{jid} is posix_only"))
         params.append(pytest.param(path, id=jid, marks=marks))
     return params
 

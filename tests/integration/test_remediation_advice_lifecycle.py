@@ -165,14 +165,20 @@ def _normalized(result) -> str:
     return " ".join((result.stdout + "\n" + result.stderr).split())
 
 
-def _printed_command(result, remediation_id: str) -> tuple[str, ...]:
+def _printed_command(
+    result, remediation_id: str, values: dict[str, str] | None = None
+) -> tuple[str, ...]:
+    """The advice's command: the catalog's, or (#7371) the same one with its <tokens>
+    already filled in from *values*, where the call site knows the concrete keys."""
     from apm_cli.core.remediation import catalog
 
     promise = catalog()[remediation_id].fixes_promise
     text = _normalized(result)
     match = re.search(rf"'(apm [^']+)' to {re.escape(promise)}", text)
     assert match, f"no advice for {remediation_id!r} in output:\n{_result_evidence(result)}"
-    assert match.group(1) == catalog()[remediation_id].command, match.group(1)
+    command = catalog()[remediation_id].command
+    bound = " ".join((values or {}).get(token, token) for token in shlex.split(command))
+    assert match.group(1) in (command, bound), match.group(1)
     return tuple(shlex.split(match.group(1)))
 
 
@@ -437,9 +443,9 @@ def test_command_remediation_clears_the_reported_state(
 
     reported = _run(world, proof.probe(world), "remediation-reported")
     assert reported.returncode == proof.reported_exit, _result_evidence(reported)
-    command = _printed_command(reported, proof.remediation_id)
-    assert command[0] == "apm"
     values = proof.values(world)
+    command = _printed_command(reported, proof.remediation_id, values)
+    assert command[0] == "apm"
     argv = tuple(values.get(token, token) for token in command[1:])
     assert not any(token.startswith("<") for token in argv), argv
 

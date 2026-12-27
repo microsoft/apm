@@ -220,6 +220,8 @@ def _available_components_next_step(
 
 def result_from_install_context(ctx: InstallContext) -> InstallResult:
     """Build and classify the canonical result carried by an install context."""
+    from apm_cli.native_plugins.scopes import native_routes
+
     complete_dep_keys = getattr(ctx, "update_plan_complete_dep_keys", None)
     return finalize_install_result(
         InstallResult(
@@ -234,10 +236,11 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             active_package_keys=(
                 frozenset(complete_dep_keys) if complete_dep_keys is not None else None
             ),
-            claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
+            claude_native_keys=native_routes(getattr(ctx, "claude_native_keys", None)),
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
             deploy_eligible_count=deploying_package_count(ctx),
+            service_pending_count=service_pending_count(ctx),
             disposition=(
                 InstallDisposition.FAILED
                 if remote_local_path_refused(ctx)
@@ -267,14 +270,79 @@ def deploying_package_count(ctx: Any) -> int:
     """Packages this run leaves deployed to a selected target (#2796, #7512).
 
     A package counts when it owns a deployed file, written now or already current
-    (a frozen install, a replay), or when its native deployment was admitted. A
+    (a frozen install, a replay), when its native deployment was admitted, when its
+    admitted hook entries are merged into a selected target's config, or when the
+    services stage reports it left an MCP or LSP server entry on a selected target. A
     target-excluded or parked plugin, a package its own ``targets:`` skips and a
     package with no deployable content own none, so they do not count.
     """
     files = getattr(ctx, "package_deployed_files", None) or {}
+    owning = {key for key, paths in files.items() if paths}
     native = len(getattr(ctx, "claude_native_plugins", None) or {})
     native += len(getattr(ctx, "codex_native_plugins", None) or {})
-    return sum(1 for paths in files.values() if paths) + native
+    native += len(getattr(ctx, "service_deploying_owners", None) or ())
+    # Merged hook entries, written now or already current, own no file (#7570).
+    native += len(set(getattr(ctx, "hook_deploying_keys", None) or ()) - owning)
+    return len(owning) + native
+
+
+def service_pending_count(ctx: Any) -> int:
+    """Packages declaring servers whose services-stage report is still to come (#7559).
+
+    Only a caller that hands the pipeline its reconciler settles the verdict after its
+    services stage, so only it defers: ``apm install``, whose stage runs it in the
+    pipeline, or after it under ``--frozen``. ``apm update``, ``deps update``, ``lock``
+    and a frozen ``InstallService.run`` with no reconciler judge as before (#7570).
+    """
+    candidates = getattr(ctx, "service_candidate_keys", None) or ()
+    if not candidates or getattr(ctx, "service_deploying_owners", None) is not None:
+        return 0
+    return len(candidates) if getattr(ctx, "reconcile_services", None) is not None else 0
+
+
+def pipeline_reconciler(ctx: Any) -> Any:
+    """The services reconciler the pipeline's own stage runs; ``None`` when there is
+    none or the command runs it once the pipeline returns (``--frozen``, #7570)."""
+    reconcile = getattr(ctx, "reconcile_services", None)
+    return None if getattr(reconcile, "after_pipeline", False) is True else reconcile
+
+
+def service_verdict_pending(result: InstallResult | None) -> bool:
+    """Whether the #2796 verdict waits on what the services stage configured (#7559).
+
+    Only a run that skipped a target-excluded plugin and holds a server declaration
+    does; any other run never reads the staged lockfile for it.
+    """
+    return bool(
+        result is not None
+        and result.service_pending_count
+        and agent_plugin_target_excluded_count(result.diagnostics)
+    )
+
+
+def verdict_awaits_services(ctx: Any) -> bool:
+    """Whether only this install's services stage can still settle its #2796 verdict (#7559).
+
+    The run skipped a target-excluded plugin, deploys no other package and holds a
+    server declaration: a refusal then rolls the whole install back, so its deploy
+    journal stays open until the verdict holds. Any other run never waits (#7570).
+    """
+    if ctx.lockfile_only or pipeline_reconciler(ctx) is None:
+        return False
+    result = result_from_install_context(ctx)
+    # A package a selected target receives settles it; a merely installed one does not.
+    return service_verdict_pending(result) and not result.deploy_eligible_count
+
+
+def settle_service_deployments(result: InstallResult, owners: frozenset[str]) -> None:
+    """Replace the pending server declarations with what the services stage configured.
+
+    A ``--frozen`` install reconciles services after the pipeline returned, so the
+    command classifies its result again once this settles (#7559).
+    """
+    if result.service_pending_count:
+        result.service_pending_count = 0
+        result.deploy_eligible_count += len(owners)
 
 
 def _only_target_excluded_plugins(result: InstallResult) -> bool:
@@ -283,11 +351,27 @@ def _only_target_excluded_plugins(result: InstallResult) -> bool:
     A package whose files are already current (a replay, a frozen install) installs
     none yet a selected target receives it, so it counts: ``install --frozen`` then
     agrees with the install that skipped the plugin. A package its own ``targets:``
-    skips does not count.
+    skips does not count. A package declaring servers holds the verdict until the
+    services stage reports whether it configured one (#7559).
     """
     if not agent_plugin_target_excluded_count(result.diagnostics):
         return False
-    return not (result.installed_count or result.deploy_eligible_count)
+    pending = result.service_pending_count
+    return not (result.installed_count or result.deploy_eligible_count or pending)
+
+
+TARGET_EXCLUDED_REFUSAL = (
+    "No selected target received a package: an Agent Plugin was skipped for the "
+    "selected targets and no other dependency deployed to them; run the step printed "
+    "for it above."
+)
+
+
+def report_refusal_reason(logger: Any, result: InstallResult) -> None:
+    """Name, once, the rule that failed the run (#2796, #7570); silent on success."""
+    reason = getattr(result, "refusal_reason", None)
+    if reason and result.disposition is InstallDisposition.FAILED and logger is not None:
+        logger.error(reason)
 
 
 def finalize_install_result(
@@ -307,10 +391,12 @@ def finalize_install_result(
     has_critical = bool(
         diagnostics is not None and getattr(diagnostics, "has_critical_security", False)
     )
+    if _only_target_excluded_plugins(result):
+        result.refusal_reason = TARGET_EXCLUDED_REFUSAL
+        result.disposition = InstallDisposition.FAILED
     if (
         result.disposition is InstallDisposition.FAILED
         or diagnostic_error_count(diagnostics) > 0
-        or _only_target_excluded_plugins(result)
         or (has_critical and not force)
     ):
         result.disposition = InstallDisposition.FAILED

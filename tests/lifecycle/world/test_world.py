@@ -1081,6 +1081,9 @@ _POLICY_EXIT = {
     "max-depth-1": 0,
     "max-depth-2": 0,
     "deny-marketplaces": 0,  # p-exec installs directly, from no marketplace
+    "deny-team-exact": 0,  # denies only acme/team
+    "deny-team-tree": 0,
+    "deny-team-namespace": 0,
 }
 _POLICY_ANNOUNCE = {
     "deny-pkg": "denied by pattern",

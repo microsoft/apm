@@ -1,0 +1,37 @@
+{
+  "issue": 7535,
+  "pr": 7547,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile for Codex (and every AGENTS.md compile Claude does not consume) left out an installed package's instruction that is a link resolving outside the package without saying so. Discovery (primitives/discovery.py) now records each dependency instruction file that is such a link, and each instruction root that links out of the package (.apm or .github only when its scan lists nothing, so a root linking elsewhere in the project compiles as before; instructions under them), without opening the target, judging containment with utils/path_security.py; the AGENTS.md compile prints one deduplicated, printable warning per link naming its package-relative path, on every compile call, and returns it as a warning when no logger is attached (the initial apm compile --watch run). Agent, context and memory links stay skipped and unnamed. Exit code, output files and every other line are unchanged; Claude's output, including its refusal of a package CLAUDE.md that links outside, is unchanged. A link to a sub-directory under a root is not named, since discovery reads one level.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once",
+    "links.scope_policy"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[codex-regular]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[codex-linked-inside]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[claude-regular]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_each_package_link_it_skips_and_changes_nothing_else[claude-linked-inside]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_link[codex]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_link[claude]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_claude_refusal_of_a_package_memory_link_is_unchanged",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_only_instruction_links_not_agent_or_context_links[codex]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_only_instruction_links_not_agent_or_context_links[claude]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_names_the_package_path_when_apm_links_inside_the_package",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_shows_a_skipped_link_name_with_control_characters_as_printable",
+    "tests/unit/compilation/test_outside_package_link_warnings_7535.py::test_each_compile_of_a_reused_compiler_names_the_skipped_link",
+    "tests/unit/compilation/test_outside_package_link_warnings_7535.py::test_compile_without_a_logger_returns_the_skipped_link_as_a_warning",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_skips_a_looping_package_link_unnamed_as_before[codex]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_skips_a_looping_package_link_unnamed_as_before[claude]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_a_package_root_linking_elsewhere_in_the_project_compiles_as_before",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_leaves_an_unsearchable_package_root_unread_as_before[codex-.apm]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_leaves_an_unsearchable_package_root_unread_as_before[codex-.github]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_leaves_an_unsearchable_package_root_unread_as_before[claude-.apm]",
+    "tests/integration/test_compile_outside_package_link_lifecycle.py::test_compile_leaves_an_unsearchable_package_root_unread_as_before[claude-.github]"
+  ],
+  "why_missed": "The link cells checked only that nothing outside a package was read or rendered (no-read oracle); no cell asserted that a skipped package primitive is named (law I7: nothing is skipped silently), so a silent drop passed every oracle.",
+  "negative_control": "On main 6f0a7b47 the codex cells fail: test_compile_names_each_package_link_it_skips_and_changes_nothing_else[codex-regular] and [codex-linked-inside] (no 'Skipped' line for either linked instruction) and test_compile_names_a_primitive_root_linked_out_once_and_not_a_sub_directory_link[codex] (the .github/instructions link is not named); the claude cells and the CLAUDE.md refusal control pass on main and head. Review folds, red on cf4fd52e merged with main 5921a30d and green on the fix: test_compile_names_only_instruction_links_not_agent_or_context_links[codex] (agent, context, memory and .github/agents links were named), test_compile_names_the_package_path_when_apm_links_inside_the_package (named shared/instructions/... instead of .apm/instructions/...), test_compile_shows_a_skipped_link_name_with_control_characters_as_printable (a newline in the name split the line), test_each_compile_of_a_reused_compiler_names_the_skipped_link (the second compile printed nothing) and test_compile_without_a_logger_returns_the_skipped_link_as_a_warning (no warning returned). Loop fold: test_compile_skips_a_looping_package_link_unnamed_as_before[codex|claude] is red on 54fe12e8 merged with main e843f17f (e00f4c6d: compile exits 1 with 'Symlink loop' from resolve_for_containment) and green on main e843f17f and on the fix. Review folds on dd6e4cae: test_a_package_root_linking_elsewhere_in_the_project_compiles_as_before is red on dd6e4cae (the .apm root was named and skipped) and green on main e843f17f and on the fix (compile output byte-identical to main for codex and claude); test_compile_leaves_an_unsearchable_package_root_unread_as_before needs a non-root user (Path.is_symlink raised PermissionError on Python 3.12/3.13 at dd6e4cae)."
+}

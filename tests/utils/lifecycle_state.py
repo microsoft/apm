@@ -30,7 +30,7 @@ from apm_cli.utils.paths import portable_relpath
 from apm_cli.utils.yaml_io import load_yaml_str
 from tests.lifecycle.snapshot import LifecycleSurfaceRoots, capture_surfaces
 
-LifecycleFileKind: TypeAlias = Literal["missing", "file", "directory", "symlink"]
+LifecycleFileKind: TypeAlias = Literal["missing", "file", "directory", "symlink", "fifo"]
 LifecycleFileRole: TypeAlias = Literal[
     "deployment",
     "config",
@@ -417,6 +417,16 @@ def _capture_file(
             root_path=root,
             relative_path=relative_path,
             kind="directory",
+            roles=roles,
+            content=None,
+            sha256=None,
+        )
+    if stat.S_ISFIFO(metadata.st_mode):  # never opened: a read would block
+        return LifecycleFileState(
+            root_id=root_id,
+            root_path=root,
+            relative_path=relative_path,
+            kind="fifo",
             roles=roles,
             content=None,
             sha256=None,

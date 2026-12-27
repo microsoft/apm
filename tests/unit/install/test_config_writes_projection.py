@@ -128,7 +128,7 @@ def test_the_pipeline_projects_no_loose_lsp_config_for_a_native_plugin_of_this_r
         f"name: native\nversion: 1.0.0\ndependencies:\n  lsp:\n  - {server}\n", encoding="utf-8"
     )
 
-    def projected(native_keys: set[str]) -> tuple[str, ...]:
+    def projected(native_keys: dict[str, frozenset[str]]) -> tuple[str, ...]:
         ctx = SimpleNamespace(
             lsp_preflight=LspPreflight(),
             target_decision=EffectiveTargetDecision(["claude", "copilot"], "--target"),
@@ -144,8 +144,8 @@ def test_the_pipeline_projects_no_loose_lsp_config_for_a_native_plugin_of_this_r
         )
         return pipeline_config_files(ctx)
 
-    assert projected(set()) == (
+    assert projected({}) == (
         ".github/lsp.json",
         ".claude/skills/apm-lsp/.claude-plugin/plugin.json",
     )
-    assert projected({dependency.get_unique_key()}) == ()
+    assert projected({dependency.get_unique_key(): frozenset({"claude", "copilot"})}) == ()

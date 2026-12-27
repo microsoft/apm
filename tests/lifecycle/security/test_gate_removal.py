@@ -36,7 +36,7 @@ import json
 import re
 import subprocess
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -122,6 +122,13 @@ _RECONCILING = frozenset({"install", "update"})
 _SCRIPT_LOG = "script-runs.log"
 # policy-dep-deny: the world policy variant that denies the package of a kind,
 # and the world packages each variant denies (world/services.py).
+# The executables grant for each world bundle: every kind it carries.
+_BUNDLE_GRANTS = {
+    "p-exec": {"hooks": True, "mcp": True, "bin": True},
+    "p-pack": {"hooks": True, "lsp": True, "canvas": True},
+}
+# Grant key -> model kind, where they differ.
+_GRANT_KIND = {"hooks": "hook"}
 _DEP_DENY = {"lsp": "deny-lsp", "native": "deny-native"}
 _DENIED: Mapping[str, frozenset[str]] = {
     "deny-pkg": frozenset({DENIED_PACKAGE}),
@@ -145,6 +152,8 @@ class GateReplay(RowReplay):
         self.at_change: Observation | None = None
         # (before, result, after) of the first removing step after the change.
         self.removal: tuple[Observation, CommandResult, Observation] | None = None
+        # (audit, frozen) of the first I3 pair after the change.
+        self.probe: tuple[CommandResult, CommandResult] | None = None
         self.bundle_key = ""
         self.gate_off = False
 
@@ -153,8 +162,10 @@ class GateReplay(RowReplay):
     def step(self, step: object) -> None:
         if isinstance(step, Mapping) and "edit" in step:
             self._edit(step)
-        else:
-            super().step(step)
+            return
+        super().step(step)
+        if isinstance(step, Mapping) and "pair" in step and self.ceiling is not None:
+            self.probe = self.probe or self.last_pair
 
     def _edit(self, step: Mapping[str, object]) -> None:
         edit = str(step["edit"])
@@ -197,7 +208,8 @@ class GateReplay(RowReplay):
             for name, kinds in self.kinds.items():
                 self.model = self.model.approve(name, kinds)
         elif edit in ("bundle-approve", "bundle-deny"):
-            self._bundle_decision(key, "allow" if edit == "bundle-approve" else "deny")
+            store = "allow" if edit == "bundle-approve" else "deny"
+            self._bundle_decision(key, store, step.get("kinds"))
         elif edit == "lifecycle":
             manifest = self.world.project / "apm.yml"
             data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
@@ -224,25 +236,35 @@ class GateReplay(RowReplay):
         self.at_change = observation
         self.ceiling = frozenset(s for s in observation.deployed if s.split("/")[1] in GATED_KINDS)
 
-    def _bundle_decision(self, key: str, store: str) -> None:
-        """Pin this exact bundle, as the install output tells the user to."""
+    def _bundle_decision(self, key: str, store: str, kinds: Sequence[str] | None) -> None:
+        """Pin this exact bundle, as the install output tells the user to.
+
+        *kinds* narrows a deny to those grant kinds; the rest stay allowed.
+        """
         if not self.bundle_key:
             assert self.last is not None
-            found = re.search(r'"(p-exec#[^"]+@sha256:[0-9a-f]+)"', self.last.stdout)
+            name = re.escape(self.world.packages[key].name)
+            found = re.search(rf'"({name}#[^"]+@sha256:[0-9a-f]+)"', self.last.stdout)
             assert found, f"bundle install printed no approval key:\n{self.last.stdout}"
             self.bundle_key = found.group(1)
-        entry = {"hooks": True, "mcp": True, "bin": True}
+        grant = _BUNDLE_GRANTS[self.world.packages[key].name]
+        picked = set(kinds or grant)
+        entry = {kind: True for kind in grant if kind in picked}
+        kept = {kind: True for kind in grant if kind not in picked}
 
         def decide(block: dict) -> None:
             for other in ("allow", "deny"):
                 (block.get(other) or {}).pop(self.bundle_key, None)
             block.setdefault(store, {})[self.bundle_key] = entry
+            if store == "deny" and kept:
+                block.setdefault("allow", {})[self.bundle_key] = kept
 
         self._edit_store(decide)
         if store == "allow":
             self.model = self.model.approve(key, self.kinds[key])
         else:
-            self.model = self.model.deny(key, self.kinds[key])
+            denied = {_GRANT_KIND.get(kind, kind) for kind in picked}
+            self.model = self.model.deny(key, [k for k in self.kinds[key] if k in denied])
 
     def _identities(self, key: str) -> tuple[str, ...]:
         ref = self.world.packages[key]
@@ -617,6 +639,17 @@ def test_gate_change_removes_on_the_next_mutating_command(
     if gate_row.ungoverned:
         _check_ungoverned(lifecycle_world, gate_row, scope, before, result, after)
         return
+    if PATHS[gate_row.parts[0]].pair_announces:
+        assert replay.probe is not None, f"{gate_row.id}: the act ran no I3 pair"
+    for probed in replay.probe if PATHS[gate_row.parts[0]].pair_announces else ():
+        # Each half of the I3 pair refuses on its own with the gate's verdict.
+        shown = f"{probed.stdout}\n{probed.stderr}"
+        assert probed.returncode == 1, (
+            f"{gate_row.id}: {probed.command} exited {probed.returncode}\n{shown}"
+        )
+        assert re.search(announce, shown), (
+            f"{gate_row.id}: {probed.command} lacks {announce!r}\n{shown}"
+        )
     # A removing step that succeeds deletes the surface files (or edits shared
     # ones); one that refuses or only plans keeps them byte for byte.
     removed = result.returncode == 0 and "--dry-run" not in result.command
