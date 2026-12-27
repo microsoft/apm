@@ -375,9 +375,15 @@ still cleans up its managed files, subject to the usual user-edit protections.
   every file the receipt records is still a regular file under the root with
   the recorded bytes, and every MCP entry it records still matches, in each
   profile it spans (for example each `COPILOT_HOME`), read in that tool's own
-  config format; otherwise it is rejected, naming the receipt.
+  config format.
+  If install names an edited file after a restore, save your edit elsewhere,
+  restore the original file from your backup, then retry the same install
+  command. Moving the file aside alone leaves a missing file that APM cannot
+  verify. Keep the receipt. If the evidence itself is invalid, for example
+  because the lockfile and receipt disagree, follow the separate instructions
+  for the named receipt.
   In containers, persist the home directory together with `~/.apm` and
-  `~/.apm-local`, or remove the receipt the error names and rerun.
+  `~/.apm-local`.
   Configured external skill roots use the same ownership and receipt checks.
   Switching targets that share a skill path refreshes valid same-writer evidence
   through a guarded copy, even when the source bytes are unchanged.

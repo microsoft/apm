@@ -852,7 +852,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
                             package="lockfile",
                         )
 
-        from .local_edits import hint_local_edits_before_install
+        from .local_edits import explain_restored_edit, hint_local_edits_before_install
 
         hint_local_edits_before_install(ctx, existing_lockfile)
 
@@ -887,7 +887,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             pin_recorded_user_links(ctx.project_root, existing_lockfile)
         transaction.journal_deploy_writes(ctx)
         empty_team.protect_preserved(ctx)  # req-mf-030 (c): prior team files stay as they are
-        materialization_session = _run_integration_phase(ctx)
+        with explain_restored_edit(ctx.project_root, existing_lockfile):
+            materialization_session = _run_integration_phase(ctx)
 
         # A direct dependency failing integration fails the install; transitive ones continue.
         if ctx.direct_dep_failed:

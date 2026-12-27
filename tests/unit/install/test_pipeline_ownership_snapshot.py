@@ -634,7 +634,7 @@ def test_install_after_device_only_root_change_succeeds_and_rebinds(
     deployed = Path(next(iter(data["destinations"].values())))
     original = deployed.read_bytes()
     deployed.write_bytes(original + b"\nlocal edit\n")
-    with pytest.raises(RuntimeError, match="appears to have been recreated"):
+    with pytest.raises(RuntimeError, match="differs from the recorded deployment"):
         _install(fixture)
     assert json.loads(receipt.read_text(encoding="utf-8")) == data
     assert deployed.read_bytes() == original + b"\nlocal edit\n"

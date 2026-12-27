@@ -264,6 +264,7 @@ class DeploymentMaterializationSession:
         # A frozen replay verifies; it never migrates pre-0.37 renders (#4398).
         self.verify_only = False
         self._legacy_hashes = legacy_lock_hashes(lockfile)
+        self._file_mismatch: tuple[Path, str] | None = None
         self._load()
 
     def _validate_paths(self) -> None:

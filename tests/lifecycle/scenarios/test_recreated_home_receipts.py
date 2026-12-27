@@ -3,7 +3,7 @@
 PROMISE: P-LAW-transaction.failed_command_preserves_state -- a refused
 user-scope command leaves HOME (deployed files, receipts, the user lock and
 the installation identity) byte-identical.
-PROMISE: P-INV-I8 -- a refusal exits 1 and names the receipt and its remedy.
+PROMISE: P-INV-I8 -- a refusal exits 1 and names the affected file or receipt and its remedy.
 
 CELL: SCOPE=user OP=install -g | update -g after HOME is recreated (another
 inode, same path, same contents: a container started from a rebuilt image
@@ -122,7 +122,8 @@ def test_recreated_home_without_proof_is_refused_and_untouched(lifecycle_world, 
     _recreate_home(world)
     if change == "edited-file":
         edited = Path(next(iter(data["destinations"].values())))
-        edited.write_bytes(edited.read_bytes() + b"\nlocal edit\n")
+        original = edited.read_bytes()
+        edited.write_bytes(original + b"\nlocal edit\n")
     elif change == "altered-receipt":
         altered = json.loads(receipt.read_text(encoding="utf-8"))
         altered["records"][0]["content_hash"] = "sha256:" + "0" * 64
@@ -134,8 +135,11 @@ def test_recreated_home_without_proof_is_refused_and_untouched(lifecycle_world, 
     refused = _install(world)
 
     assert refused.returncode == 1, _out(refused)
-    assert str(receipt) in _out(refused)
-    if change == "other-installation":
+    if change == "edited-file":
+        assert str(edited) in _out(refused)
+        assert str(receipt) not in _out(refused)
+    elif change == "other-installation":
+        assert str(receipt) in _out(refused)
         assert "installation binding does not match" in _out(refused)
     else:
         assert "appears to have been recreated" in _out(refused)
@@ -143,10 +147,10 @@ def test_recreated_home_without_proof_is_refused_and_untouched(lifecycle_world, 
     assert _tree(world.home) == state
 
     if change == "edited-file":
-        # The remedy: move the edit aside, remove the named receipt, rerun.
+        # Preserve the edit and restore the original bytes before retrying.
         kept = world.root / "kept-edit.md"
         edited.rename(kept)
-        receipt.unlink()
+        edited.write_bytes(original)
         recovered = _install(world)
         assert recovered.returncode == 0, _out(recovered)
         assert kept.read_bytes().endswith(b"\nlocal edit\n")
@@ -170,8 +174,8 @@ def test_recreated_home_update_with_an_edited_file_is_refused(lifecycle_world) -
     refused = driver.run(world, ["update", "--yes", "--target", "copilot"], scope="user")
 
     assert refused.returncode == 1, _out(refused)
-    assert str(receipt) in _out(refused)
-    assert "appears to have been recreated" in _out(refused)
+    assert str(edited) in _out(refused)
+    assert str(receipt) not in _out(refused)
     assert _tree(world.home) == state
 
 
@@ -307,7 +311,7 @@ def test_recreated_home_with_two_untouched_profiles_keeps_working(lifecycle_worl
 def test_recreated_home_with_an_edited_file_in_either_profile_is_refused(
     lifecycle_world, profile
 ) -> None:
-    """One recorded file edited in either profile: exit 1 naming the receipt, HOME unchanged."""
+    """One recorded file edited in either profile: exit 1 naming the file, HOME unchanged."""
     world = lifecycle_world
     profiles, receipt, _ = _two_profiles(world)
     _recreate_home(world)
@@ -318,9 +322,9 @@ def test_recreated_home_with_an_edited_file_in_either_profile_is_refused(
     refused = _install(world)
 
     assert refused.returncode == 1, _out(refused)
-    assert str(receipt) in _out(refused)
-    assert "appears to have been recreated" in _out(refused)
-    assert "run 'apm install -g' to write new receipts for this root" in _out(refused)
+    assert str(edited) in _out(refused)
+    assert str(receipt) not in _out(refused)
+    assert "restore the original" in _out(refused)
     assert _tree(world.home) == state
 
 
@@ -435,3 +439,41 @@ def test_recreated_home_with_a_value_only_hermes_edit_rebinds_silently(lifecycle
     rebound = json.loads(evidence.read_text("utf-8"))
     assert rebound["root_identity"][1] == world.home.stat().st_ino
     assert {name: _tree(home) for name, home in profiles.items()} == state
+
+
+@pytest.mark.parametrize("mode", ["project", "user", "root"])
+def test_restored_skill_edit_names_file_and_recovers(lifecycle_world, mode):
+    """#7698: preserve the edit, restore the deployed copy, then retry the same install."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    scope = "user" if mode == "user" else "project"
+    root = {"project": world.project, "user": world.home, "root": world.root / "deploy"}[mode]
+    flags = ["--root", str(root)] if mode == "root" else []
+    args = ["install", "--target", "claude", *flags]
+    first = driver.run(world, [*args, world.packages["p-skill:git"].spec], scope=scope)
+    assert first.returncode == 0, _out(first)
+    backup = root.with_name(root.name + "-backup")
+    root.rename(backup)
+    shutil.copytree(backup, root, symlinks=True)
+    (skill,) = (root / ".claude/skills").glob("*/SKILL.md")
+    original = skill.read_bytes()
+    edited = original + b"\nmy edit\n"
+    skill.write_bytes(edited)
+    retry = [*args, "--no-frozen"]
+    refused = driver.run(world, retry, scope=scope)
+    output = _out(refused)
+    assert refused.returncode == 1, output
+    assert skill.read_bytes() == edited
+    assert str(skill) in output, output
+    assert "recreated" not in output
+    assert "deployment-receipts" not in output
+    assert "restore the original" in output
+    assert output.split("Kept ", 1)[1].splitlines()[0].isascii()
+
+    saved = world.root / "saved-edit.md"
+    skill.rename(saved)
+    shutil.copyfile(backup / skill.relative_to(root), skill)
+    recovered = driver.run(world, retry, scope=scope)
+    assert recovered.returncode == 0, _out(recovered)
+    assert saved.read_bytes() == edited
+    assert skill.read_bytes() == original

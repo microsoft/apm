@@ -10,7 +10,8 @@ APM version renders them differently).
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -246,6 +247,44 @@ def count_local_edits(
 ) -> int:
     """Count managed files of upstream *dependency_keys* edited since deployment."""
     return len(local_edit_paths(project_root, lockfile, dependency_keys))
+
+
+@contextmanager
+def explain_restored_edit(root: Path, lockfile: LockFile | None) -> Iterator[None]:
+    """Explain a failed content proof without extending the receipt's authority."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.receipt_root import RecreatedRootError
+    from apm_cli.core.remediation import kept_note
+
+    try:
+        yield
+    except ValueError as exc:
+        reason = exc.__cause__
+        if (
+            lockfile is None
+            or not isinstance(reason, RecreatedRootError)
+            or not reason.file_mismatch
+        ):
+            raise
+        path, expected = reason.file_mismatch
+        relative = path.relative_to(root.resolve()).as_posix()
+        snapshot = DeploymentLedgerCodec.cleanup_snapshot(lockfile, lockfile.dependencies.keys())
+        # Personal targets may have no team lock row. A conflicting row, on
+        # the other hand, could indicate an altered receipt rather than an edit.
+        recorded = snapshot.hashes.get(relative)
+        if recorded is None:
+            # Root-local and bundle writes have no dependency cleanup row.
+            recorded = DeploymentLedgerCodec.deployed_file_hashes(lockfile).get(relative)
+        if recorded is not None and recorded != expected:
+            raise
+        raise ValueError(
+            kept_note(
+                str(path),
+                "it differs from the recorded deployment",
+                "Move your edit aside, restore the original file from the backup, "
+                "then run the same install command again.",
+            )
+        ) from exc
 
 
 def hint_local_edits_before_install(ctx: InstallContext, lockfile: LockFile | None) -> None:

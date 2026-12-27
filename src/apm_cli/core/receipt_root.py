@@ -33,6 +33,8 @@ _RECEIPT_SLOT = "<receipt-file>"
 class RecreatedRootError(ValueError):
     """A receipt of this root path, scope and installation whose root inode changed."""
 
+    file_mismatch: tuple[Path, str] | None = None
+
     def __init__(self, message: str, remedy: str) -> None:
         super().__init__(message)
         self.remedy = remedy
@@ -64,7 +66,7 @@ def inode_changed(session: Any, data: Mapping[str, Any]) -> bool:
 
 
 def memoized_proof(
-    session: Any, data: Mapping[str, Any], kind: str, prove: Callable[[], bool]
+    session: Any, data: Mapping[str, Any], kind: str, prove: Callable[[], bool | tuple[Path, str]]
 ) -> bool:
     """*prove* (a *kind* of proof) once per command for the same receipt bytes and root inode.
 
@@ -86,14 +88,19 @@ def memoized_proof(
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
     key = (kind, session.root.as_posix(), session.scope.value, digest, session._root_stat().st_ino)
     if memo is not None and key in memo:
-        return memo[key]
-    try:
-        proven = prove()
-    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
-        proven = False
-    if memo is not None:
-        memo[key] = proven
-    return proven
+        result = memo[key]
+    else:
+        try:
+            result = prove()
+        except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+            result = False
+        if memo is not None:
+            memo[key] = result
+    # Keep the first mismatch for diagnostics on cache hits too. Only a
+    # positive proof can authorize rebinding, never the diagnostic itself.
+    if isinstance(result, tuple):
+        session._file_mismatch = result
+    return result is True
 
 
 def proof_file_ok(root: Path, path: Path) -> bool:
@@ -161,8 +168,8 @@ def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
 
-def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
-    """Whether every file the receipt records holds its recorded bytes under the root."""
+def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool | tuple[Path, str]:
+    """Return True for a full proof, the first content mismatch, or False for invalid evidence."""
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.deployment_state import LocatorKind
     from apm_cli.core.receipt_history import is_canonical_bundle_hash
@@ -186,7 +193,10 @@ def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
         ):
             return False
         checked.append((Path(physical), record.content_hash))
-    return all(recorded_bytes_hash(path) == expected for path, expected in checked)
+    for path, expected in checked:
+        if recorded_bytes_hash(path) != expected:
+            return path, expected
+    return True
 
 
 _CHUNK = 1024 * 1024
@@ -308,13 +318,16 @@ def unbound_receipt_error(
     remedy = RECEIPT_ROOT_RECREATED.bind(receipt=_RECEIPT_SLOT)
     if scope == "user":
         remedy = remedy.with_command(f"{remedy.command} -g")
-    return RecreatedRootError(
+    error = RecreatedRootError(
         f"the {where} {root} appears to have been recreated (for example a container "
         "started from a rebuilt image): its inode or creation time changed while its "
         "path, scope and installation identity still match, and not every file it "
         "records still holds the bytes APM wrote there, so this receipt no longer binds",
         remedy.sentence().replace(_RECEIPT_SLOT, str(receipt or session.state_path)),
     )
+    if receipt is None:
+        error.file_mismatch = session._file_mismatch
+    return error
 
 
 def _birth_changed(session: Any, data: Mapping[str, Any]) -> bool:
