@@ -254,6 +254,7 @@ def explain_restored_edit(root: Path, lockfile: LockFile | None) -> Iterator[Non
     """Explain a failed content proof without extending the receipt's authority."""
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.receipt_root import RecreatedRootError
+    from apm_cli.core.remediation import kept_note
 
     try:
         yield
@@ -274,9 +275,12 @@ def explain_restored_edit(root: Path, lockfile: LockFile | None) -> Iterator[Non
         if recorded is not None and recorded != expected:
             raise
         raise ValueError(
-            f"Kept {path}: it differs from the recorded deployment. "
-            "Move your edit aside, restore the original file from the backup, "
-            "then run the same install command again."
+            kept_note(
+                str(path),
+                "it differs from the recorded deployment",
+                "Move your edit aside, restore the original file from the backup, "
+                "then run the same install command again.",
+            )
         ) from exc
 
 

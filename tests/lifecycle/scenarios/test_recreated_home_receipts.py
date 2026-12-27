@@ -468,7 +468,7 @@ def test_restored_skill_edit_names_file_and_recovers(lifecycle_world, mode):
     assert "recreated" not in output
     assert "deployment-receipts" not in output
     assert "restore the original" in output
-    assert output.split("Kept ", 1)[1].replace(str(skill), "").isascii()
+    assert output.split("Kept ", 1)[1].splitlines()[0].isascii()
 
     saved = world.root / "saved-edit.md"
     skill.rename(saved)

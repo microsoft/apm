@@ -1,0 +1,13 @@
+{
+  "issue": 7698,
+  "pr": 8094,
+  "fixed_in": "Unreleased",
+  "summary": "After a restore, install names the edited file and preserves the edit without suggesting receipt deletion.",
+  "failure_modes": ["outcome", "ownership"],
+  "properties": ["outcome.status_matches_state", "ownership.preserve_unowned"],
+  "why_missed": "The recreated-home refusal test checked that edits survived, but followed advice to delete the receipt and never required the diagnostic to name the file.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_restored_skill_edit_names_file_and_recovers"
+  ],
+  "negative_control": "On v1.0.1 the project, global and alternate-root cases all fail at the filename assertion because only the receipt and deployment root are named."
+}
