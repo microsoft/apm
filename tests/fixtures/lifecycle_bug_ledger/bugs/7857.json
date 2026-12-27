@@ -1,0 +1,18 @@
+{
+  "issue": 7857,
+  "pr": 8095,
+  "fixed_in": "Unreleased",
+  "summary": "After a user restored a registry id that an earlier version had rewritten as a shorter id plus a path, apm update called the entry unchanged when the version was the same, and kept the other package locked and installed. The update plan now also compares how the id is split.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_an_update_moves_to_the_other_split_of_the_same_version",
+    "tests/integration/test_registry_declared_id_lifecycle.py::test_control_an_update_reports_an_unchanged_entry_as_unchanged"
+  ],
+  "why_missed": "The restore tests of #7758 followed the printed step, which runs apm install; no test restored the id and then ran apm update at the same version.",
+  "negative_control": "On main c4c9fcdd19 both cases of the first test fail: update --dry-run reports all dependencies as already at their latest matching refs. The unchanged-entry control passes with and without the fix."
+}
