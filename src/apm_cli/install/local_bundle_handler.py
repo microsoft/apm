@@ -188,7 +188,6 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_policy_subjects,
             filter_bundle_services,
             plugin_bundle_integrity,
-            refuse_unmanaged_bundle_files,
             warn_all,
             with_path_subject,
         )
@@ -301,23 +300,22 @@ def install_local_bundle(  # noqa: PLR0913
             allow_executables=allow_executables,
             approval_key=bundle_approval_key,
         )
-        refuse_unmanaged_bundle_files(
-            bundle_policy,
-            deploy,
-            user_scope=global_,
-            logger=logger,
+        result = _deploy_with_personal_scope(
+            bundle_policy=bundle_policy,
+            bundle_info=bundle_info,
+            deploy=deploy,
+            target_state=(targets, explicit, explicit if target else None),
+            source_root=source_root,
+            project_root=project_root,
             dry_run=dry_run,
+            global_=global_,
+            logger=logger,
+            create_config=create_config,
+            before_deploy=before_deploy,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
-        if dry_run and refused_preview(logger):
+        if result is None:
             return  # under a block verdict the dry run shows only the refusal (#7426)
-        # Only after admission may the scope recheck write (#7229).
-        result = _deploy_with_hook_summary(
-            before_deploy,
-            lambda: deploy_with_selected_roots(
-                deploy, targets, project_root, explicit, dry_run, logger, create_config
-            ),
-        )
 
         deployed, deployed_hashes = (
             result.get("deployed_files", []),
@@ -486,6 +484,56 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _deploy_with_personal_scope(
+    *,
+    bundle_policy,
+    bundle_info,
+    deploy,
+    target_state,
+    source_root: Path,
+    project_root: Path,
+    dry_run: bool,
+    global_: bool,
+    logger,
+    create_config: bool,
+    before_deploy,
+    service_writes,
+):
+    """Run unmanaged-file preflight and deploy inside the personal-target scope."""
+    from .bundle_admission import refuse_unmanaged_bundle_files
+    from .local_bundle_paths import targets_needing_bundle_roots
+    from .overlay_withhold import personal_bundle_scope, personal_bundle_targets
+
+    targets, explicit, explicit_flag = target_state
+    # Under --root, the project manifest lives at source_root, not project_root.
+    personal = personal_bundle_targets(source_root, explicit_flag, user_scope=global_)
+    root_targets = targets_needing_bundle_roots(targets, bundle_info, personal)
+    with personal_bundle_scope(personal):
+        refuse_unmanaged_bundle_files(
+            bundle_policy,
+            deploy,
+            user_scope=global_,
+            logger=logger,
+            dry_run=dry_run,
+            service_writes=service_writes,
+        )
+        if dry_run and refused_preview(logger):
+            return None
+        # Only after admission may the scope recheck write (#7229).
+        return _deploy_with_hook_summary(
+            before_deploy,
+            lambda: deploy_with_selected_roots(
+                deploy,
+                root_targets,
+                project_root,
+                explicit,
+                dry_run,
+                logger,
+                create_config,
+            ),
+        )
 
 
 def _commit_bundle_record(bundle_record, logger, *, user_scope: bool) -> None:

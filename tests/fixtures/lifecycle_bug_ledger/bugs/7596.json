@@ -1,0 +1,31 @@
+{
+  "issue": 7596,
+  "pr": 7695,
+  "fixed_in": "Unreleased",
+  "summary": "Installing a local bundle with --target codex and the executables gate off deployed a hook script referenced from hooks/hooks.json at bundle root scripts/start.sh while printing a false 'Skipped packed bundle path' warning, and local bundle installs bypassed the personal-overlay shared-settings rule so --target codex in a project whose apm.yml excludes codex overwrote .codex/hooks.json. Skip warnings now flush after hook integration against outcome.target_paths, and personal merged-hook targets are withheld before approval and retirement.",
+  "failure_modes": [
+    "observation",
+    "outcome"
+  ],
+  "properties": [
+    "hooks.translatable_guard_kept"
+  ],
+  "why_missed": "Existing bundle hook tests only packed scripts under hooks/scripts/ (covered by is_plugin_hook_path), never at bundle-root scripts/ referenced via CLAUDE_PLUGIN_ROOT; and local_bundle_handler.py bypassed team_split/overlay_withhold with no test running a personal --target codex bundle install against a project whose apm.yml excludes codex.",
+  "negative_control": "Red-first on origin/main (66fd590384): test_codex_bundle_hook_skip_lifecycle.py failed 7/8 cells. Both without-codex and with-codex cells printed \"Skipped packed bundle path 'scripts/start.sh' for target codex\" while deploying the script; the personal-codex cells overwrote .codex/hooks.json with gate_off and gate_on_approved, parked with 'Skipped 1 bundle hook file(s)' on gate_on_unapproved, and created .codex/ when absent; test_declared_codex_target_still_deploys_bundle_hook printed the same false skip line. test_codex_bundle_hook_parks_when_gate_is_on stayed green on both main and the fix.",
+  "regression_tests": [
+    "tests/integration/test_codex_bundle_hook_skip_lifecycle.py::test_codex_bundle_hook_script_deploys_without_false_skip_warning",
+    "tests/integration/test_codex_bundle_hook_skip_lifecycle.py::test_codex_bundle_hook_parks_when_gate_is_on",
+    "tests/integration/test_codex_bundle_hook_skip_lifecycle.py::test_personal_codex_bundle_install_never_edits_shared_hooks_json",
+    "tests/integration/test_codex_bundle_hook_skip_lifecycle.py::test_personal_codex_hooks_only_bundle_does_not_create_missing_codex_dir",
+    "tests/integration/test_codex_bundle_hook_skip_lifecycle.py::test_declared_codex_target_still_deploys_bundle_hook",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_shared_settings_hook_warning_reuses_share_remedy",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_personal_bundle_targets_matrix",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_personal_bundle_scope_nests_and_resets",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_deployed_hook_source_paths_requires_actual_target_path",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_flush_bundle_skips_suppresses_only_deployed_target_sources",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_filter_personal_merge_hook_targets_warns_sorted",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_targets_needing_bundle_roots_omits_hooks_only_personal_target",
+    "tests/unit/install/test_codex_bundle_hook_skip.py::test_integrate_local_bundle_hooks_withholds_personal_before_approval",
+    "tests/integration/test_local_bundle_hooks_lifecycle.py::test_uninstall_bundle_refuses_a_linked_hook_config_root"
+  ]
+}
