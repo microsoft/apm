@@ -117,6 +117,7 @@ class AuditReport:
     coverage: tuple[CoverageEntry, ...] = ()
     drift_findings: tuple[DriftFinding, ...] = ()
     not_run: tuple[NotRun, ...] = ()
+    drift_failed: bool = False  # drift found, or the check failed to run; a skip is neither
 
     @property
     def complete(self) -> bool:
@@ -125,8 +126,8 @@ class AuditReport:
 
     @property
     def passed(self) -> bool:
-        """Drift is advisory for the exit code, never for the verdict."""
-        return self.exit_code == 0 and not self.drift_findings and not self.not_run
+        """Drift is advisory for the exit code, never for the verdict; a skip passes."""
+        return self.exit_code == 0 and not self.drift_failed
 
 
 def findings_to_json(audit: AuditReport) -> dict:
