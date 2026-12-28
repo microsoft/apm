@@ -1016,7 +1016,7 @@ def _canvas_denied(dep: LockedDependency, install_path: Path) -> bool | None:
     return True if declared <= {EXEC_TYPE_CANVAS} else None
 
 
-def _cache_config_kinds(install_path: Path) -> tuple[str, ...]:
+def _cache_config_kinds(install_path: Path, logger=None) -> tuple[str, ...]:
     """Return the config kinds (``hooks``, ``MCP``) the unattested cache holds.
 
     Hooks/MCP *configuration* (``.apm/hooks/*.json``, root ``hooks.json`` /
@@ -1031,7 +1031,7 @@ def _cache_config_kinds(install_path: Path) -> tuple[str, ...]:
     if _collect_hooks_from_apm(install_path / ".apm") or _collect_hooks_from_root(install_path):
         kinds.append("hooks")
     # A dependency's own .mcp.json is authored by that package, not rendered by APM.
-    if _collect_mcp(install_path, exclude_apm_managed=False):
+    if _collect_mcp(install_path, exclude_apm_managed=False, logger=logger):
         kinds.append("MCP")
     return tuple(kinds)
 
@@ -1073,7 +1073,7 @@ def _warn_unpacked_dependency_config(
         return
     kinds = [
         kind
-        for kind in _cache_config_kinds(install_path)
+        for kind in _cache_config_kinds(install_path, logger)
         if kind != "hooks" or not _packs_hook_config(dep_components)
     ]
     if kinds:
