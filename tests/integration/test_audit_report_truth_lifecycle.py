@@ -2,8 +2,10 @@
 
 PROMISE: I8 -- ``apm audit -f json`` lists the drift that text and ``apm audit
 --ci`` report, and a drift check that did not run makes ``coverage.complete``
-false with a named reason; ``passed`` is true in neither case. The exit code of
-bare ``apm audit`` stays 0 while drift is advisory (source:
+false with a named reason. ``passed`` is false when drift is found or the check
+failed to run, true when it was skipped by design, and matches ``apm audit --ci``
+in every cell here. The exit code of bare ``apm audit`` stays 0 while drift is
+advisory (source:
 docs/src/content/docs/reference/cli/audit.md, "Output formats").
 CELL: OP=audit SRC=git PRIM=plugin(native) SCOPE=project TGT=claude+cursor
 DEPLOYED=clean|cursor-command-edited|native-root-edited|cache-removed
@@ -53,7 +55,7 @@ class _AuditWorld:
     def __init__(self, runner: ApmLifecycleRunner, project: Path, env: dict[str, str]) -> None:
         self.runner, self.project, self.env = runner, project, env
 
-    def apm(self, *args: str, expected: int = 0) -> CommandResult:
+    def apm(self, *args: str, expected: int | tuple[int, ...] = 0) -> CommandResult:
         step = "-".join(args)
         return run_step(
             self.runner, args, cwd=self.project, env=self.env, step=step, expected=expected
@@ -66,6 +68,10 @@ class _AuditWorld:
         assert result.stdout.isascii(), output(result)
         assert tree_snapshot(self.project) == before, "audit must not write"
         return json.loads(result.stdout)
+
+    def ci_passes(self) -> bool:
+        """The verdict of ``apm audit --ci`` on the same project."""
+        return self.apm("audit", "--ci", expected=(0, 1)).returncode == 0
 
     def edit(self, relative: str) -> None:
         deployed = self.project / relative
@@ -109,6 +115,7 @@ def test_a_clean_project_passes_with_no_new_keys(audit_world: _AuditWorld) -> No
     assert report["coverage"]["complete"] is True
     assert set(report["coverage"]) == {"complete", "primitives"}
     assert "drift" not in report
+    assert audit_world.ci_passes()
     assert _CLEAN_SUMMARY in audit_world.apm("audit").stdout
 
 
@@ -131,9 +138,8 @@ def test_json_lists_the_drift_that_text_and_ci_report(audit_world: _AuditWorld) 
 
 
 @pytest.mark.parametrize("cause", ["native-root-edited", "cache-removed"])
-def test_a_drift_check_that_did_not_run_is_named_and_never_passes(
-    audit_world: _AuditWorld, cause: str
-) -> None:
+def test_a_drift_check_that_did_not_run_is_named(audit_world: _AuditWorld, cause: str) -> None:
+    """A failed check fails the verdict; one skipped by design does not. Both are named."""
     if cause == "native-root-edited":
         audit_world.edit(_NATIVE_COMMAND)
         named = f"Native plugin '{_PLUGIN}' deployed copy differs"
@@ -144,7 +150,8 @@ def test_a_drift_check_that_did_not_run_is_named_and_never_passes(
     report = audit_world.audit_json()
     text = audit_world.apm("audit")
 
-    assert report["passed"] is False
+    assert report["passed"] is (cause == "cache-removed")
+    assert report["passed"] is audit_world.ci_passes()
     assert report["exit_code"] == 0
     assert report["coverage"]["complete"] is False
     (gap,) = report["coverage"]["not_run"]
