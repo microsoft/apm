@@ -58,6 +58,11 @@ class _DependencyPolicySubject(Protocol):
         """Return the lockfile key of this dependency."""
         ...
 
+    @property
+    def resolved_commit(self) -> str | None:
+        """Return the resolved Git commit when available."""
+        ...
+
 
 @dataclass(frozen=True)
 class RequiredPackageMatch:
@@ -316,6 +321,15 @@ def _first_matching_dependency_pattern(
         pattern_host, path_pattern = split_policy_pattern_host(pattern)
         if pattern_host is not None and pattern_host != dependency_host:
             continue
+        if not deny and "#" in path_pattern:
+            path_pattern, approved_commit = path_pattern.rsplit("#", 1)
+            if (
+                not re.fullmatch(r"[0-9a-fA-F]{40}", approved_commit)
+                or any(char in path_pattern for char in "*?[]")
+                or (getattr(dependency, "resolved_commit", None) or "").lower()
+                != approved_commit.lower()
+            ):
+                continue
         for prefix, canonical_ref in canonical_refs:
             normalized_pattern = normalize_package_policy_identity(
                 path_pattern, case_insensitive_prefix_segments=prefix

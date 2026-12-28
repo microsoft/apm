@@ -148,6 +148,53 @@ class TestCheckDependencyAllowed(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertIn("not in allowed sources", reason)
 
+    def test_allow_entry_matches_only_its_resolved_commit(self):
+        class ResolvedDependency:
+            def __init__(self, reference, commit):
+                self.reference = reference
+                self.resolved_commit = commit
+
+            def __getattr__(self, name):
+                return getattr(self.reference, name)
+
+        pin_a = "a" * 40
+        policy = DependencyPolicy(allow=(f"contoso/lib#{pin_a}",))
+        for commit, expected in ((pin_a, True), ("b" * 40, False), (None, False)):
+            dependency = ResolvedDependency(DependencyReference.parse("contoso/lib"), commit)
+            allowed, _reason = check_dependency_allowed(dependency, policy)
+            self.assertEqual(allowed, expected)
+
+    def test_multiple_allow_pins_accept_any_listed_commit(self):
+        class ResolvedDependency:
+            def __init__(self, reference, commit):
+                self.reference = reference
+                self.resolved_commit = commit
+
+            def __getattr__(self, name):
+                return getattr(self.reference, name)
+
+        pin_a, pin_b = "a" * 40, "b" * 40
+        policy = DependencyPolicy(allow=(f"contoso/lib#{pin_a}", f"contoso/lib#{pin_b}"))
+        for commit, expected in ((pin_a, True), (pin_b, True), ("c" * 40, False)):
+            dependency = ResolvedDependency(DependencyReference.parse("contoso/lib"), commit)
+            allowed, _reason = check_dependency_allowed(dependency, policy)
+            self.assertEqual(allowed, expected)
+
+    def test_unpinned_allow_entry_still_matches(self):
+        class ResolvedDependency:
+            def __init__(self, reference):
+                self.reference = reference
+                self.resolved_commit = "b" * 40
+
+            def __getattr__(self, name):
+                return getattr(self.reference, name)
+
+        allowed, _reason = check_dependency_allowed(
+            ResolvedDependency(DependencyReference.parse("contoso/lib")),
+            DependencyPolicy(allow=("contoso/lib",)),
+        )
+        self.assertTrue(allowed)
+
     def test_no_rules_everything_allowed(self):
         policy = DependencyPolicy()
         allowed, reason = check_dependency_allowed(
