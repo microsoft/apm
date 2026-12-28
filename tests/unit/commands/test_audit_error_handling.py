@@ -32,6 +32,7 @@ from apm_cli.commands.audit import (
     _scan_single_file,
 )
 from apm_cli.core.command_logger import CommandLogger
+from apm_cli.security.audit_report import AuditReport
 from apm_cli.security.content_scanner import ScanFinding
 from apm_cli.security.file_scanner import FileScanResult
 
@@ -262,14 +263,14 @@ class TestRenderFindingsTable:
 
 class TestRenderSummary:
     def test_no_findings_logs_success(self, capsys: pytest.CaptureFixture[str]) -> None:
-        _render_summary({}, files_scanned=5, logger=CommandLogger("audit"))
+        _render_summary(AuditReport({}, 5, exit_code=0), logger=CommandLogger("audit"))
         assert "[*] 5 file(s) scanned -- no issues found" in "".join(capsys.readouterr())
 
     def test_critical_findings_logs_error(self, capsys: pytest.CaptureFixture[str]) -> None:
         findings = {"file.md": [_make_finding("critical")]}
         with patch("apm_cli.commands.audit.ContentScanner") as mock_cs:
             mock_cs.summarize.return_value = {"critical": 1, "warning": 0, "info": 0}
-            _render_summary(findings, files_scanned=1, logger=CommandLogger("audit"))
+            _render_summary(AuditReport(findings, 1, exit_code=0), logger=CommandLogger("audit"))
         out = "".join(capsys.readouterr())
         assert (
             out.count("[x] 1 critical finding(s) in 1 file(s) -- hidden characters detected") == 1
@@ -279,7 +280,7 @@ class TestRenderSummary:
         findings = {"file.md": [_make_finding("warning")]}
         with patch("apm_cli.commands.audit.ContentScanner") as mock_cs:
             mock_cs.summarize.return_value = {"critical": 0, "warning": 2, "info": 0}
-            _render_summary(findings, files_scanned=1, logger=CommandLogger("audit"))
+            _render_summary(AuditReport(findings, 1, exit_code=0), logger=CommandLogger("audit"))
         out = "".join(capsys.readouterr())
         assert out.count("[!] 2 warning(s) in 1 file(s) -- hidden characters detected") == 1
 
@@ -287,7 +288,7 @@ class TestRenderSummary:
         findings = {"file.md": [_make_finding("info")]}
         with patch("apm_cli.commands.audit.ContentScanner") as mock_cs:
             mock_cs.summarize.return_value = {"critical": 0, "warning": 0, "info": 3}
-            _render_summary(findings, files_scanned=1, logger=CommandLogger("audit"))
+            _render_summary(AuditReport(findings, 1, exit_code=0), logger=CommandLogger("audit"))
         out = " ".join("".join(capsys.readouterr()).split())
         assert "3 info-level finding(s) in 1 file(s) -- unusual characters" in out
 
@@ -297,7 +298,7 @@ class TestRenderSummary:
         findings = {"file.md": [_make_finding("critical"), _make_finding("info")]}
         with patch("apm_cli.commands.audit.ContentScanner") as mock_cs:
             mock_cs.summarize.return_value = {"critical": 1, "warning": 0, "info": 1}
-            _render_summary(findings, files_scanned=1, logger=CommandLogger("audit"))
+            _render_summary(AuditReport(findings, 1, exit_code=0), logger=CommandLogger("audit"))
         out = "".join(capsys.readouterr())
         assert "1 critical finding(s) in 1 file(s)" in out
         assert "These characters may embed invisible instructions" in out

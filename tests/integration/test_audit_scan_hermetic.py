@@ -32,6 +32,7 @@ from apm_cli.commands.audit import (
     _render_summary,
     _scan_single_file,
 )
+from apm_cli.security.audit_report import AuditReport
 from apm_cli.security.content_scanner import ScanFinding
 
 # ---------------------------------------------------------------------------
@@ -202,7 +203,7 @@ class TestRenderSummary:
 
     def test_success_when_no_findings(self):
         logger = MagicMock()
-        _render_summary({}, files_scanned=5, logger=logger)
+        _render_summary(AuditReport({}, 5, exit_code=0), logger=logger)
         logger.success.assert_called_once()
 
     def test_error_when_critical_findings(self):
@@ -211,7 +212,7 @@ class TestRenderSummary:
 
         with patch("apm_cli.security.content_scanner.ContentScanner.summarize") as mock_summarize:
             mock_summarize.return_value = {"critical": 1, "warning": 0, "info": 0}
-            _render_summary({"file.txt": [f]}, files_scanned=1, logger=logger)
+            _render_summary(AuditReport({"file.txt": [f]}, 1, exit_code=0), logger=logger)
 
         logger.error.assert_called_once()
 
@@ -221,7 +222,7 @@ class TestRenderSummary:
 
         with patch("apm_cli.security.content_scanner.ContentScanner.summarize") as mock_summarize:
             mock_summarize.return_value = {"critical": 0, "warning": 1, "info": 0}
-            _render_summary({"file.txt": [f]}, files_scanned=1, logger=logger)
+            _render_summary(AuditReport({"file.txt": [f]}, 1, exit_code=0), logger=logger)
 
         logger.warning.assert_called_once()
 
@@ -231,7 +232,7 @@ class TestRenderSummary:
 
         with patch("apm_cli.security.content_scanner.ContentScanner.summarize") as mock_summarize:
             mock_summarize.return_value = {"critical": 0, "warning": 0, "info": 1}
-            _render_summary({"file.txt": [f]}, files_scanned=1, logger=logger)
+            _render_summary(AuditReport({"file.txt": [f]}, 1, exit_code=0), logger=logger)
 
         logger.progress.assert_called()
 
@@ -242,7 +243,9 @@ class TestRenderSummary:
 
         with patch("apm_cli.security.content_scanner.ContentScanner.summarize") as mock_summarize:
             mock_summarize.return_value = {"critical": 1, "warning": 0, "info": 1}
-            _render_summary({"file.txt": [f_crit, f_info]}, files_scanned=1, logger=logger)
+            _render_summary(
+                AuditReport({"file.txt": [f_crit, f_info]}, 1, exit_code=0), logger=logger
+            )
 
         # Both error and plus-info-level progress should be called
         logger.error.assert_called_once()
