@@ -31,6 +31,11 @@ from ..core.target_detection import TargetParamType, merge_repeated_target_optio
 from ..deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from ..install.locking import serialized_lifecycle_unless
 from ..utils.json_output import with_schema_version
+from .pack_local_publication import (
+    local_drift_gate,
+    local_publication_mode,
+    render_local_publication,
+)
 
 MARKETPLACE_DOCS_URL = (
     "https://microsoft.github.io/apm/consumer/installing-from-marketplaces/#install-patterns"
@@ -79,7 +84,7 @@ Exit codes:
   1  Build or runtime error (including apm.yml parse or schema errors)
   2  Usage error (invalid flags or arguments)
   3  Version alignment check failed (--check-versions)
-  4  Marketplace working-tree drift detected (--check-clean)
+  4  Marketplace or local plugin file drift detected (--check-clean)
   5  Strict marketplace metadata check failed (--strict-metadata)
   6  Strict lockfile commit check failed (--strict-lock)
 """
@@ -278,7 +283,9 @@ def _parse_marketplace_filter(
     help=(
         "Release gate: regenerate every configured marketplace output to a "
         "temp representation and diff against the effective on-disk path, "
-        "including --marketplace-path overrides. This check is always read-only. "
+        "including --marketplace-path overrides. With an explicit --marketplace it "
+        "also compares the plugin files pack writes into local plugin folders. "
+        "This check is always read-only. "
         "Exits 4 for drift or uncertifiable remote metadata."
     ),
 )
@@ -311,7 +318,9 @@ def _parse_marketplace_filter(
     help=(
         "Comma-separated marketplace outputs to build (e.g. 'claude,codex'). "
         "Use 'all' for every configured output, 'none' to skip marketplace. "
-        "Default: build all configured outputs."
+        "Default: build all configured outputs. A value given here (other than "
+        "'none') also writes each local entry's generated plugin files into its "
+        "folder, and refuses to overwrite a file that differs."
     ),
 )
 @click.option(
@@ -452,6 +461,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
         marketplace_strict_lock=strict_lock,
         marketplace_formats=marketplace_formats,
         marketplace_path_overrides=path_overrides if path_overrides else None,
+        local_publication=local_publication_mode(ctx, marketplace_formats, check_clean, dry_run),
         dry_run=effective_dry_run,
         verbose=verbose,
     )
@@ -663,6 +673,10 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                             {"code": code, "message": message} for message in messages
                         )
 
+    local_drifted, local_drift_errors = local_drift_gate(result)
+    drift_gate_failed = drift_gate_failed or local_drifted
+    gate_errors.extend(local_drift_errors)
+
     # -- JSON output mode: consistent envelope --
     if json_output:
         envelope = {
@@ -746,6 +760,10 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                 logger, sub.payload, effective_dry_run, sub.warnings, sub.outputs
             )
             _render_lock_check(logger, lock_check)
+
+    # Under the implicit --check-clean dry run the loop above skips every producer, yet an
+    # entry's warnings still print: a lock row it lacks changes the bytes, so it explains a drift.
+    render_local_publication(logger, result)
 
     # Gate exit codes (after non-JSON rendering above): 3 wins over 4.
     if version_gate_failed:

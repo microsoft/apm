@@ -27,6 +27,11 @@ RULE_ID = "marketplace-integrations-pack-plugin-manifests"
 _OWNER = "src/apm_cli/core/plugin_manifest.py"
 _PACK_SURFACE_PREFIXES = ("src/apm_cli/core/", "src/apm_cli/bundle/", "src/apm_cli/codex_plugins/")
 _PACK_COMMAND = "src/apm_cli/commands/pack.py"
+# The local entry publication (#2432) writes plugin files; it must not re-declare host paths.
+_LOCAL_PUBLICATION = (
+    "src/apm_cli/marketplace/local_publication.py",
+    "src/apm_cli/commands/pack_local_publication.py",
+)
 _OWNER_DEFINITIONS = (
     (re.compile(r"^PLUGIN_ECOSYSTEM_PATHS\b"), "PLUGIN_ECOSYSTEM_PATHS"),
     (re.compile(r"^def build_plugin_manifest\("), "build_plugin_manifest"),
@@ -69,6 +74,7 @@ def _check(provider: FactsProvider) -> tuple[Violation, ...]:
         if path != _OWNER
     ]
     surface.append(_PACK_COMMAND)
+    surface.extend(_LOCAL_PUBLICATION)
     findings.extend(
         _forbid_scan(
             provider,

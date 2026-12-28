@@ -15,6 +15,7 @@ def export_claude_plugin_bundle(
     dry_run: bool = False,
     force: bool = False,
     logger=None,
+    read_only_lockfile: bool = False,
 ) -> PackResult:
     """Export the historical Claude plugin layout without changing its behavior."""
     return export_plugin_bundle(
@@ -26,6 +27,7 @@ def export_claude_plugin_bundle(
         dry_run=dry_run,
         force=force,
         logger=logger,
+        read_only_lockfile=read_only_lockfile,
     )
 
 

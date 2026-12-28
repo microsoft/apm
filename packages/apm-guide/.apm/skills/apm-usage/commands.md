@@ -859,6 +859,15 @@ or review it, point the `apm.yml` dependency at it and run `apm install`); local
 rows, and archive-hash rows are listed as not verified. `--json` reports this
 under `lock_check`.
 
+An explicit `--marketplace=FORMATS` (not `none`) also writes `plugin.json`,
+`hooks.json` and `.mcp.json` into each local marketplace entry folder, with the
+bytes `--format plugin` generates; bare `apm pack` never does. Missing files are
+created and identical ones left alone. A differing file refuses the run (exit 1,
+nothing written, every file named): move it aside or delete it, then pack again.
+Pack never deletes or overwrites; `--dry-run` refuses a differing file too (exit 1).
+`--check-clean` compares them (read-only) only with an explicit `--marketplace`: a
+differing file exits 4, a missing one does not fail.
+
 For marketplace publishing, `--strict-metadata` preflights every selected
 marketplace output before any artifact write and exits `5` if remote metadata
 is unavailable. `--check-clean` also exits `4` without comparing bytes when

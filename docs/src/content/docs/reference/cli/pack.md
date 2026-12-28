@@ -24,6 +24,8 @@ The bundle is built from `apm.lock.yaml`. An enriched copy of the lockfile (per-
 
 Bundles are target-agnostic. The consumer's project decides where files land at install time -- the bundle carries no harness binding. Flags whose scope does not match the detected outputs are silent no-ops, not errors, so the same `apm pack` invocation works in CI across projects that produce only a bundle, only a marketplace, or both.
 
+An explicit `--marketplace=<formats>` also writes each local marketplace entry's native plugin files into its folder; see [Local entry publication](#local-entry-publication). Bare `apm pack` never does.
+
 ## Options
 
 | Flag | Default | Description |
@@ -38,12 +40,12 @@ Bundles are target-agnostic. The consumer's project decides where files land at 
 | `--verbose`, `-v` | off | Show per-file paths and detailed packer output. |
 | `--offline` | off | Marketplace: resolve version ranges from cached refs only; skip `git ls-remote`. |
 | `--include-prerelease` | off | Marketplace: allow pre-release tags to satisfy version ranges. |
-| `-m`, `--marketplace FORMATS` | all configured | Comma-separated list of marketplace formats to build. Sentinels: `all` (every configured format), `none` (skip marketplace entirely). |
+| `-m`, `--marketplace FORMATS` | all configured | Comma-separated list of marketplace formats to build. Sentinels: `all` (every configured format), `none` (skip marketplace entirely). Given on the command line, anything but `none` also writes native plugin files into local entry folders; see [Local entry publication](#local-entry-publication). |
 | `--marketplace-path FORMAT=PATH` | manifest default | Override the output path for a specific format. Repeatable. Example: `--marketplace-path codex=./dist/codex.json`. |
 | `--json` | off | Emit machine-readable JSON to stdout. All logs move to stderr. Includes `schema_version` (`1`), `metadata_enrichment.certifiable`, per-package outcomes, and `bundle` (`path` and `files` of the built bundle; `null` when no bundle was built). The missing-`license:` warning is reported in `warnings`. |
 | `--legacy-skill-paths` | off | Bundle skills under per-client paths (e.g. `.cursor/skills/`) instead of the converged `.agents/skills/`. Compatibility flag. |
 | `--check-versions` | off | Release gate: verify per-package versions agree with the configured `marketplace.versioning.strategy` (`lockstep`, `tag_pattern`, or `per_package`). Exits `3` on misalignment. Composes with `--check-clean` and `--dry-run`. |
-| `--check-clean` | off | Read-only release gate: regenerate every configured marketplace output in memory and diff against the same effective path used by `apm pack`, including `--marketplace-path` overrides. Exits `4` for drift or uncertifiable remote Claude metadata. It automatically suppresses normal pack writes. |
+| `--check-clean` | off | Read-only release gate: regenerate every configured marketplace output in memory and diff against the same effective path used by `apm pack`, including `--marketplace-path` overrides. With an explicit `--marketplace`, it also compares the local plugin files (see [Local entry publication](#local-entry-publication)). Exits `4` for drift or uncertifiable remote Claude metadata. It automatically suppresses normal pack writes. |
 | `--strict-metadata` | off | Claude marketplace: fail before writing when remote package metadata cannot be fetched. Use it in publishing CI to require those fetches to succeed. Exits `5` before `--check-clean` runs when both flags are present. |
 | `--strict-lock` | off | Marketplace: fail before writing when a remote Git catalog commit differs from `apm.lock.yaml`, or has no single lock row to compare. Local and archive-only entries never fail. Exits `6`; see [Lockfile commit check](#lockfile-commit-check). |
 | `--target`, `-t VALUE` | auto-detect | **Deprecated.** Recorded as informational `pack.target` metadata only; ignored by `apm install`. Will be removed in a future release. |
@@ -132,6 +134,10 @@ apm pack --marketplace-path codex=./dist/codex-marketplace.json
 
 # Build all formats, preview paths:
 apm pack --marketplace=all --json | jq -r '.marketplace.outputs[].path'
+
+# Also write plugin.json, .mcp.json and hooks.json into local entry folders
+# (an explicit --marketplace does this, the --json line above included):
+apm pack --marketplace=all
 ```
 
 ### Both artifacts in one run
@@ -284,6 +290,24 @@ entry or retry with network access. Use `--strict-metadata` in publishing CI to
 fail before writing with uncertifiable remote metadata. `--check-clean` also fails with exit
 `4` rather than certifying a regeneration whose metadata could not be fetched.
 
+### Local entry publication
+
+A marketplace entry whose `source` starts with `./` points harnesses at that folder, and they install it as it is, so the folder must hold the plugin's native files. An explicit `--marketplace=<formats>` (anything but `none`) writes the files `apm pack --format plugin` generates -- `plugin.json`, `.mcp.json` (from `dependencies.mcp`) and `hooks.json` (when the plugin has hooks) -- into each such folder that has an `apm.yml`, with the same bytes. A missing folder, or one without an `apm.yml`, is skipped. Bare `apm pack`, `--marketplace none`, remote entries, `-o`, `--format` and the `<name>-<version>/` bundle are unchanged.
+
+Each file is compared with what pack would generate now:
+
+- Missing: created.
+- Same bytes (line endings aside): left alone, so a re-run changes nothing.
+- Different bytes: pack refuses the run with exit `1`, names every such file and writes nothing, not even the bundle or the catalogs. It keeps no record of what it wrote, so it cannot tell a hand-written file from a stale one (for example after a version bump). Move the file aside or delete it, then run `apm pack` again.
+
+Pack never deletes a file and never writes through a link or junction. Files are created last, after the bundle and the catalogs.
+
+- **Inputs.** Pack reads the folder as `apm pack --format plugin` does there, so a `plugin.json`, `hooks.json` or `.mcp.json` already in it is read as authored input, and a `description` edited in `apm.yml` later does not reach an existing `plugin.json`; delete the file to regenerate it. A file that differs from what pack would generate is refused, and the comparison is byte-exact apart from line endings, so a final newline counts. An entry that declares APM dependencies needs its own `apm.lock.yaml`; without it pack refuses the run and names the entry. A dependency that lock does not record is named in a warning under the entry's path (in `--json`, in `warnings`), and what it would contribute is missing from the generated files. So is any other warning, such as credentials withheld from an MCP server.
+- **Other files.** Pack writes only these three files and relocates nothing: skills, agents, commands and hook scripts must already sit in the folder at their native paths.
+- **`--dry-run`.** Lists each file pack would create and writes nothing. A differing file is refused with exit `1`, as in a real run.
+- **`--check-clean`.** With an explicit `--marketplace`, compares each existing local plugin file with the regenerated bytes and writes nothing. A differing file is drift and exits `4`; a missing file is noted and never fails. Without an explicit `--marketplace` it ignores local plugin files.
+- **`--json`.** A refusal is one `build_error`; a `--check-clean` drift is one `local_plugin_drift` error per file.
+
 ### Plugin manifests
 
 Ship one APM package; consumers get a native plugin for their tool of choice. When `apm.yml` declares a [`targets:`](../../manifest-schema/#36-target-and-targets) (or deprecated singular `target:`) field containing `claude`, `copilot`, or `codex`, `apm pack` generates an ecosystem-specific `plugin.json` so the same source tree drops into a Claude Code plugin directory, a Copilot plugin path, or a Codex marketplace entry with no hand-editing.
@@ -363,10 +387,10 @@ Plugin manifest generation runs after BUNDLE and MARKETPLACE phases so the gener
 | Code | Meaning |
 |---|---|
 | `0` | Success. Requested artifacts written, planned with `--dry-run`, or validated without writes by `--check-clean`. |
-| `1` | Build or runtime error: invalid or unparseable `apm.yml` (including marketplace config and `target:` / `targets:` conflicts), network failure, ref not found, no tag matches a marketplace range, lockfile read error, a dependency the org policy refuses, or unhandled packer exception. |
+| `1` | Build or runtime error: invalid or unparseable `apm.yml` (including marketplace config and `target:` / `targets:` conflicts), network failure, ref not found, no tag matches a marketplace range, lockfile read error, a dependency the org policy refuses, a local plugin file pack refuses to overwrite (see [Local entry publication](#local-entry-publication)), or unhandled packer exception. |
 | `2` | Usage error: unknown option or conflicting flags (for example two bundle format selectors, or `--archive-format` without `--archive`). |
 | `3` | `--check-versions` failed: per-package versions disagree with the configured marketplace versioning strategy. |
-| `4` | `--check-clean` failed: marketplace working tree is dirty (regenerated output differs from on-disk file), or remote Claude metadata could not be fetched to certify the comparison. |
+| `4` | `--check-clean` failed: marketplace working tree is dirty (regenerated output differs from on-disk file), a local plugin file differs from what pack would generate (with an explicit `--marketplace`), or remote Claude metadata could not be fetched to certify the comparison. |
 | `5` | `--strict-metadata` failed: remote marketplace metadata was unavailable, so APM did not write the artifact. |
 | `6` | `--strict-lock` failed: a remote Git catalog commit differs from `apm.lock.yaml` or has no single lock row to compare, so APM wrote nothing. |
 

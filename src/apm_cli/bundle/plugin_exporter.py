@@ -477,11 +477,11 @@ def _collect_hooks_from_root(
     return hooks
 
 
-def _collect_mcp(package_root: Path, *, exclude_apm_managed: bool = True) -> dict:
+def _collect_mcp(package_root: Path, *, exclude_apm_managed: bool = True, logger=None) -> dict:
     """Return ``mcpServers`` dict from ``.mcp.json``."""
     from ..core.plugin_manifest import collect_mcp_servers
 
-    return collect_mcp_servers(package_root, exclude_apm_managed=exclude_apm_managed)
+    return collect_mcp_servers(package_root, logger=logger, exclude_apm_managed=exclude_apm_managed)
 
 
 # ---------------------------------------------------------------------------
@@ -1016,7 +1016,7 @@ def _canvas_denied(dep: LockedDependency, install_path: Path) -> bool | None:
     return True if declared <= {EXEC_TYPE_CANVAS} else None
 
 
-def _cache_config_kinds(install_path: Path) -> tuple[str, ...]:
+def _cache_config_kinds(install_path: Path, logger=None) -> tuple[str, ...]:
     """Return the config kinds (``hooks``, ``MCP``) the unattested cache holds.
 
     Hooks/MCP *configuration* (``.apm/hooks/*.json``, root ``hooks.json`` /
@@ -1031,7 +1031,7 @@ def _cache_config_kinds(install_path: Path) -> tuple[str, ...]:
     if _collect_hooks_from_apm(install_path / ".apm") or _collect_hooks_from_root(install_path):
         kinds.append("hooks")
     # A dependency's own .mcp.json is authored by that package, not rendered by APM.
-    if _collect_mcp(install_path, exclude_apm_managed=False):
+    if _collect_mcp(install_path, exclude_apm_managed=False, logger=logger):
         kinds.append("MCP")
     return tuple(kinds)
 
@@ -1073,7 +1073,7 @@ def _warn_unpacked_dependency_config(
         return
     kinds = [
         kind
-        for kind in _cache_config_kinds(install_path)
+        for kind in _cache_config_kinds(install_path, logger)
         if kind != "hooks" or not _packs_hook_config(dep_components)
     ]
     if kinds:
@@ -1194,6 +1194,7 @@ def export_plugin_bundle(
     dry_run: bool = False,
     force: bool = False,
     logger=None,
+    read_only_lockfile: bool = False,
 ) -> PackResult:
     """Export the project as a plugin-native directory.
 
@@ -1208,6 +1209,8 @@ def export_plugin_bundle(
         archive_format: Archive format when *archive* is True -- ``"zip"`` (default) or ``"tar.gz"``.
         dry_run: If True, resolve the file list without writing to disk.
         force: On collision, last writer wins instead of first.
+        read_only_lockfile: Read the lockfile without renaming a legacy ``apm.lock``,
+            as a dry run does, while still writing the bundle.
 
     Returns:
         :class:`PackResult` describing what was produced.
@@ -1230,7 +1233,10 @@ def export_plugin_bundle(
             )
 
     lockfile = read_pack_lockfile(
-        project_root, package, dry_run=dry_run, servers_from_manifest=True
+        project_root,
+        package,
+        dry_run=dry_run or read_only_lockfile,
+        servers_from_manifest=True,
     )
     lock_warnings = unlocked_dependency_warnings(package, lockfile)
 
@@ -1398,7 +1404,7 @@ def export_plugin_bundle(
     _deep_merge(merged_hooks, root_hooks, overwrite=True)
 
     # MCP -- root package wins on server-name collision
-    root_mcp = _collect_mcp(project_root)
+    root_mcp = _collect_mcp(project_root, logger=logger)
     _deep_merge(merged_mcp, root_mcp, overwrite=True)
 
     # 6b. LSP -- Claude plugins carry LSP servers in a root .lsp.json; name

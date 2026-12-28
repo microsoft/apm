@@ -72,6 +72,7 @@ def pack_bundle(
     dry_run: bool = False,
     force: bool = False,
     logger=None,
+    read_only_lockfile: bool = False,
 ) -> PackResult:
     """Create a self-contained bundle from installed APM dependencies.
 
@@ -90,6 +91,8 @@ def pack_bundle(
         archive_format: Archive format when *archive* is True -- ``"zip"`` (default) or ``"tar.gz"``.
         dry_run: If *True*, resolve the file list but write nothing to disk.
         force: On collision (plugin format), last writer wins.
+        read_only_lockfile: Claude plugin format only: read the lockfile without
+            renaming a legacy ``apm.lock``, while still writing the bundle.
 
     Returns:
         :class:`PackResult` describing what was (or would be) produced.
@@ -135,6 +138,7 @@ def pack_bundle(
                 dry_run=dry_run,
                 force=force,
                 logger=logger,
+                read_only_lockfile=read_only_lockfile,
             ),
         )
 

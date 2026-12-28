@@ -154,6 +154,18 @@ class TestCollectMcp:
         result = _collect_mcp(tmp_path)
         assert result == {}
 
+    def test_a_dependency_probe_reports_withheld_credentials_to_the_given_logger(self, tmp_path):
+        from apm_cli.bundle.plugin_exporter import _cache_config_kinds
+
+        servers = {"dep-srv": {"command": "x", "env": {"API_KEY": "sk-live-abcdef0123456789"}}}
+        (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+        logger = MagicMock()
+
+        assert _cache_config_kinds(tmp_path, logger) == ("MCP",)
+
+        logger.warning.assert_called_once()
+        assert "dep-srv.env" in logger.warning.call_args.args[0]
+
 
 # ---------------------------------------------------------------------------
 # _get_dev_dependency_urls

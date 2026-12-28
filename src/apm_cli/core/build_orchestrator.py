@@ -5,6 +5,8 @@ producers are applicable:
 
 * ``dependencies:`` block (including ``{}``) -> :class:`BundleProducer`  -> ``./build/<name>/``
 * ``marketplace:`` block   -> :class:`MarketplaceProducer` -> ``.claude-plugin/marketplace.json``
+* explicit ``--marketplace`` -> :class:`LocalPublicationProducer` -> native plugin files in each
+  local marketplace entry folder
 
 Producers are thin adapters around the existing
 :func:`apm_cli.bundle.packer.pack_bundle` and
@@ -15,10 +17,11 @@ adds no new build logic, only routing.
 from __future__ import annotations
 
 import enum
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
@@ -28,6 +31,9 @@ from ..bundle.formats import BundleFormat
 from ..utils.yaml_io import load_yaml
 from .remediation import CLAUDE_PLUGIN_LAYOUT
 
+if TYPE_CHECKING:
+    from ..marketplace.local_publication import StagedEntry
+
 
 class OutputKind(enum.Enum):
     """Kinds of artifacts that ``apm pack`` can produce."""
@@ -35,6 +41,7 @@ class OutputKind(enum.Enum):
     BUNDLE = "bundle"
     MARKETPLACE = "marketplace"
     PLUGIN_MANIFEST = "plugin_manifest"
+    LOCAL_PUBLICATION = "local_publication"
 
 
 @dataclass
@@ -57,6 +64,8 @@ class BuildOptions:
     marketplace_strict_lock: bool = False
     marketplace_formats: tuple[str, ...] | None = None
     marketplace_path_overrides: dict[str, str] | None = None
+    # Local plugin publication: the run mode of an explicit --marketplace, else None
+    local_publication: str | None = None
     # Common options
     dry_run: bool = False
     verbose: bool = False
@@ -357,6 +366,109 @@ class _MarketplaceBuildPlan:
 
 
 # ---------------------------------------------------------------------------
+# Local publication producer -- native plugin files in each local entry folder
+# ---------------------------------------------------------------------------
+
+
+class _EntryLogger:
+    """The logger the exporter gets for a local entry: it keeps warnings, drops the rest.
+
+    The bundle producer packs the project root, never an entry, so an entry's
+    warnings are reported by the publication run, under the entry's path.
+    """
+
+    verbose = False
+    dry_run = False
+
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warning(self, message: str, *_args: Any, **_kwargs: Any) -> None:
+        self.warnings.append(str(message))
+
+    def __getattr__(self, _name: str) -> Callable[..., None]:
+        return lambda *_args, **_kwargs: None
+
+
+def _stage_native_files(folder: Path) -> StagedEntry:
+    """The native files ``apm pack --format plugin`` generates for *folder*, from private storage."""
+    from ..bundle.packer import pack_bundle
+    from ..marketplace.local_publication import NATIVE_FILES, StagedEntry
+    from .plugin_manifest import plugin_manifest_notes_once
+
+    with tempfile.TemporaryDirectory(prefix="apm-local-publication-") as scratch:
+        logger = _EntryLogger()
+        # One note scope per entry: a shared one shows an identical warning for the first entry only.
+        with plugin_manifest_notes_once():
+            staged = pack_bundle(
+                folder,
+                Path(scratch),
+                fmt=BundleFormat.CLAUDE_PLUGIN,
+                logger=logger,
+                read_only_lockfile=True,
+            )
+        bundle = Path(staged.bundle_path)
+        return StagedEntry(
+            files={
+                name: (bundle / name).read_bytes()
+                for name in NATIVE_FILES
+                if (bundle / name).is_file()
+            },
+            warnings=tuple(dict.fromkeys([*logger.warnings, *staged.warnings])),
+        )
+
+
+class LocalPublicationProducer:
+    """Publish the native plugin files into each local marketplace entry folder.
+
+    :meth:`prepare` compares every destination before any producer writes;
+    :meth:`produce_prepared` runs after the others and only creates missing files.
+    """
+
+    kind = OutputKind.LOCAL_PUBLICATION
+
+    def prepare(self, options: BuildOptions) -> Any:
+        """Compare every destination; raise :class:`BuildError` naming each refused file."""
+        from ..marketplace.local_publication import LocalPublicationError, plan_local_publication
+        from ..marketplace.migration import load_marketplace_config
+        from ..marketplace.yml_schema import MarketplaceYmlError
+
+        try:
+            config = load_marketplace_config(
+                options.project_root, warn_callback=lambda _message: None
+            )
+            return plan_local_publication(
+                options.project_root,
+                config.packages,
+                options.local_publication,
+                stage=_stage_native_files,
+            )
+        except MarketplaceYmlError as exc:
+            raise BuildError(f"marketplace config error: {exc}") from exc
+        except LocalPublicationError as exc:
+            raise BuildError(str(exc)) from exc
+
+    def produce_prepared(self, plan: Any, options: BuildOptions) -> ProducerResult:
+        """Create the files the plan found missing, then report the run."""
+        from ..marketplace.local_publication import LocalPublicationError, publish
+
+        try:
+            created = publish(options.project_root, plan)
+        except LocalPublicationError as exc:
+            raise BuildError(str(exc)) from exc
+        return ProducerResult(
+            kind=OutputKind.LOCAL_PUBLICATION,
+            outputs=[options.project_root.joinpath(*path.split("/")) for path in created],
+            warnings=list(plan.warnings),
+            payload=plan,
+        )
+
+    def produce(self, options: BuildOptions, logger: Any) -> ProducerResult:
+        """Prepare, then publish (for a custom producer list)."""
+        return self.produce_prepared(self.prepare(options), options)
+
+
+# ---------------------------------------------------------------------------
 # Plugin manifest producer -- generates plugin.json for each target ecosystem
 # ---------------------------------------------------------------------------
 
@@ -528,7 +640,12 @@ class BuildOrchestrator:
         self._producers: list[ArtifactProducer] = (
             list(producers)
             if producers is not None
-            else [BundleProducer(), MarketplaceProducer(), PluginManifestProducer()]
+            else [
+                BundleProducer(),
+                MarketplaceProducer(),
+                PluginManifestProducer(),
+                LocalPublicationProducer(),
+            ]
         )
 
     def run(self, options: BuildOptions, logger: Any = None) -> BuildResult:
@@ -546,6 +663,8 @@ class BuildOrchestrator:
                 "ecosystems to 'targets:'. See "
                 "https://microsoft.github.io/apm/reference/cli/pack/."
             )
+        if options.local_publication and OutputKind.MARKETPLACE in outputs_needed:
+            outputs_needed.add(OutputKind.LOCAL_PUBLICATION)
 
         result = BuildResult()
         marketplace_plans: dict[MarketplaceProducer, _MarketplaceBuildPlan] = {}
@@ -560,12 +679,20 @@ class BuildOrchestrator:
                     if options.marketplace_strict_lock:
                         producer.validate_strict_lock(plan)
                     marketplace_plans[producer] = plan
+        # A refused local file stops the run before any producer writes.
+        local_plans = {
+            producer: producer.prepare(options)
+            for producer in self._producers
+            if isinstance(producer, LocalPublicationProducer) and producer.kind in outputs_needed
+        }
 
         for producer in self._producers:
             if producer.kind not in outputs_needed:
                 continue
             if isinstance(producer, MarketplaceProducer) and producer in marketplace_plans:
                 sub = producer.produce_prepared(marketplace_plans[producer], options)
+            elif isinstance(producer, LocalPublicationProducer):
+                sub = producer.produce_prepared(local_plans[producer], options)
             else:
                 sub = producer.produce(options, logger)
             result.outputs.extend(sub.outputs)
