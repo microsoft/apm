@@ -77,6 +77,43 @@ def _make_lockfile(deps_data: list[dict]):
     return lock
 
 
+def test_audit_source_dependencies_carries_locked_commits_for_direct_and_transitive(tmp_path):
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.policy_checks import _audit_source_dependencies
+
+    manifest = APMPackage.from_mapping(
+        {
+            "name": "root",
+            "version": "1.0.0",
+            "dependencies": {"apm": ["owner/direct"]},
+        },
+        package_path=tmp_path,
+    )
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(repo_url="owner/direct", resolved_commit="a" * 40, depth=1)
+    )
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="owner/transitive", resolved_commit="b" * 40, depth=2, resolved_by="owner/direct"
+        )
+    )
+
+    deps = _audit_source_dependencies(manifest, lock)
+    commits = {dep.repo_url: dep.resolved_commit for dep in deps}
+    assert commits["owner/direct"] == "a" * 40
+    assert commits["owner/transitive"] == "b" * 40
+    result = _check_dependency_allowlist(
+        deps,
+        DependencyPolicy(
+            allow=(f"owner/direct#{'a' * 40}", f"owner/transitive#{'a' * 40}")
+        ),
+    )
+    assert not result.passed
+    assert "owner/transitive" in result.details[0]
+
+
 # -- Fixtures -------------------------------------------------------
 
 

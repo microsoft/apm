@@ -2480,3 +2480,13 @@ per the merge table in Section 6.4" reads "audit result remains governed by the 
 | Version | Date | Change |
 |---------|------|--------|
 | 0.1.108 | 2026-12-18 | Amendment for issue #7084 (maintainer decision, option B). Revised the [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) `unmanaged_files.exclude` merge row and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) clauses (a) and (c) (Section 6.3.5, governance MUST) in place, and clarified [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) clause (a): every layer of the policy chain, an explicit policy source included, is also evaluated under its own effective unmanaged policy (action stricter-wins, directories and exclusions unioned over itself and the layers it extends); a path is excluded only when every covering layer with a non-`ignore` action excludes it, and its result is the most severe action among the layers that surface it. A child's exclusions never suppress an ancestor's finding; a single-layer policy is unchanged. Adopted into OpenAPM 1.0.0 on 2026-12-18 (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
+
+## Proposed amendment for accepted issue #7667
+
+Scope approval: https://github.com/microsoft/apm/issues/7667#issuecomment-8027781793. Pending OpenAPM editor decision.
+
+**Section 6.3.1, [req-pl-018](/apm/specs/openapm-v01/#req-pl-018)** is amended to define commit-pinned `dependencies.allow` entries. An allow entry ending in `#` and a full 40-character hexadecimal Git commit SHA matches only the literal package named before `#` when that package's resolved commit is exactly the SHA. A package without a resolved commit does not match. Multiple entries for one package allow any listed commit. Entries without a SHA keep their existing behavior. Any other suffix, including a tag, branch, short SHA, or range, and any wildcard package entry with a SHA, matches nothing and MUST produce a warning naming the entry.
+
+Under `enforcement: block`, install, update, and frozen install MUST check direct and transitive dependencies before writing files. `apm audit --ci` MUST check each lockfile `resolved_commit`. `apm policy status` MUST list valid pinned allow entries. An implementation without this support MUST block a package whose only matching allow entries are pinned. A policy with no SHA-suffixed entries keeps its existing behavior and output.
+
+The amendment changes no schema fields and does not add a requirement ID or statement. The OpenAPM editor must decide the revision number and adoption status.
