@@ -13,6 +13,7 @@ import click
 from ..core.build_orchestrator import BuildResult, OutputKind
 from ..marketplace.local_publication import (
     CHECK,
+    DIFFERS_MESSAGE,
     DRIFT_CODE,
     DRY_RUN,
     PUBLISH,
@@ -55,8 +56,7 @@ def local_drift_gate(result: BuildResult) -> tuple[bool, list[dict[str, str]]]:
     if plan is None or plan.mode != CHECK:
         return False, []
     errors = [
-        {"code": DRIFT_CODE, "message": f"{path}: differs from what pack would generate"}
-        for path in plan.drifted()
+        {"code": DRIFT_CODE, "message": f"{path}: {DIFFERS_MESSAGE}"} for path in plan.drifted()
     ]
     return bool(errors), errors
 
@@ -66,12 +66,14 @@ def render_local_publication(logger, result: BuildResult) -> None:
     plan = _plan(result)
     if plan is None:
         return
+    for warning in plan.warnings:
+        logger.warning(warning)
     rows = plan.rows()
     if plan.mode == CHECK:
         drifted = plan.drifted()
         if drifted:
             logger.error(f"Local plugin files drifted [{', '.join(drifted)}]")
-            logger.error(
+            logger.info(
                 "Pack never overwrites a file: move a drifted file aside or delete it, "
                 "then run pack again."
             )
@@ -79,7 +81,7 @@ def render_local_publication(logger, result: BuildResult) -> None:
             logger.success("Local plugin files match regenerated output")
         for row in rows:
             if row["status"] == "missing":
-                logger.info(f"    {row['path']}  [missing on disk; pack would create it]")
+                logger.info(f"    {row['path']}  [missing on disk; would be created]")
     elif plan.mode == DRY_RUN:
         for row in rows:
             if row["status"] == "would_create":

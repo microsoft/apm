@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
     evidence,
@@ -36,7 +36,7 @@ NATIVE = ("plugin.json", ".mcp.json", "hooks.json")
 PUBLISHED = tuple(f"plugins/plugin-a/{name}" for name in NATIVE)
 PUBLISH = ("pack", "--marketplace=claude")
 REMOTE_DIR = "acme/rawplug-{name}"
-LEGACY_LOCK = 'lockfile_version: "1"\ndependencies: []\n'
+EMPTY_LOCK = 'lockfile_version: "1"\ndependencies: []\n'
 HOOK = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "echo guard"}]}]}}
 
 
@@ -107,6 +107,15 @@ def _world(tmp_path: Path, binary: Path) -> MarketplacePackWorld:
     return MarketplacePackWorld.create(tmp_path, binary)
 
 
+def _reference_bundle(world: MarketplacePackWorld, tmp_path: Path, plugin: Path) -> Path:
+    """The bundle ``apm pack --format plugin`` builds for a copy of *plugin*: what pack must publish."""
+    reference = tmp_path / "reference"
+    shutil.copytree(plugin, reference / "plugin-a")
+    world.apm(reference / "plugin-a", "pack", "--format", "plugin", "-o", str(reference / "out"))
+    (bundle,) = (reference / "out").iterdir()
+    return bundle
+
+
 def test_published_files_equal_what_format_plugin_generates_and_nothing_else_changes(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -114,10 +123,7 @@ def test_published_files_equal_what_format_plugin_generates_and_nothing_else_cha
     root = _market(world, "publish")
     control = tmp_path / "control"
     shutil.copytree(root, control)
-    reference = tmp_path / "reference"
-    shutil.copytree(root / "plugins" / "plugin-a", reference / "plugin-a")
-    world.apm(reference / "plugin-a", "pack", "--format", "plugin", "-o", str(reference / "out"))
-    (bundle,) = (reference / "out").iterdir()
+    bundle = _reference_bundle(world, tmp_path, root / "plugins" / "plugin-a")
 
     world.apm(control, "pack")
     result = world.apm(root, *PUBLISH)
@@ -187,7 +193,7 @@ def test_check_clean_fails_on_a_drifted_file_and_only_notes_a_missing_one(
 
     (plugin / ".mcp.json").unlink()
     missing = world.apm(root, *PUBLISH, "--check-clean")
-    assert "plugins/plugin-a/.mcp.json [missing on disk; pack would create it]" in output(missing)
+    assert "plugins/plugin-a/.mcp.json [missing on disk; would be created]" in output(missing)
     assert not (plugin / ".mcp.json").exists()
 
     write(plugin / "plugin.json", '{"name": "edited"}\n')
@@ -236,10 +242,7 @@ def test_a_stale_file_is_refused_then_the_printed_remedy_regenerates_it_and_noth
     assert _snapshot(root) == before, evidence(refused)
 
     (plugin / "plugin.json").unlink()
-    reference = tmp_path / "reference"
-    shutil.copytree(plugin, reference / "plugin-a")
-    world.apm(reference / "plugin-a", "pack", "--format", "plugin", "-o", str(reference / "out"))
-    (bundle,) = (reference / "out").iterdir()
+    bundle = _reference_bundle(world, tmp_path, plugin)
 
     regenerated = world.apm(root, *PUBLISH)
 
@@ -270,10 +273,7 @@ def test_a_description_edited_after_publish_does_not_reach_the_published_plugin_
     published = (plugin / "plugin.json").read_bytes()
     manifest = plugin / "apm.yml"
     manifest.write_text(manifest.read_text().replace("Plugin a", "Totally different"))
-    reference = tmp_path / "reference"
-    shutil.copytree(plugin, reference / "plugin-a")
-    world.apm(reference / "plugin-a", "pack", "--format", "plugin", "-o", str(reference / "out"))
-    (bundle,) = (reference / "out").iterdir()
+    bundle = _reference_bundle(world, tmp_path, plugin)
 
     republished = world.apm(root, *PUBLISH)
 
@@ -289,16 +289,39 @@ def test_staging_never_renames_an_entry_legacy_lockfile(
     world = _world(tmp_path, apm_binary_path)
     root = _market(world, "legacy")
     plugin = root / "plugins" / "plugin-a"
-    write(plugin / "apm.lock", LEGACY_LOCK)
+    write(plugin / "apm.lock", EMPTY_LOCK)
 
     published = world.apm(root, *PUBLISH)
 
-    assert (plugin / "apm.lock").read_text() == LEGACY_LOCK, evidence(published)
+    assert (plugin / "apm.lock").read_text() == EMPTY_LOCK, evidence(published)
     assert not (plugin / "apm.lock.yaml").exists(), evidence(published)
     settled = _snapshot(root)
     for extra in ("--check-clean", "--dry-run"):
         result = world.apm(root, *PUBLISH, extra)
         assert _snapshot(root) == settled, evidence(result)
+
+
+def test_an_entry_warning_is_reported_with_its_path_in_text_and_in_json(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    root = _market(world, "warn")
+    plugin = root / "plugins" / "plugin-a"
+    manifest = load_yaml(plugin / "apm.yml")
+    manifest["dependencies"]["apm"] = ["acme/ghost-dep"]
+    dump_yaml(manifest, plugin / "apm.yml")
+    write(plugin / "apm.lock.yaml", EMPTY_LOCK)
+    expected = "plugins/plugin-a: Not packed: github.com/acme/ghost-dep"
+
+    published = world.apm(root, *PUBLISH)
+    reported = json.loads(world.apm(root, *PUBLISH, "--json").stdout)
+
+    assert output(published).count(expected) == 1, evidence(published)
+    assert len([w for w in reported["warnings"] if w.startswith(expected)]) == 1, reported
+    assert (plugin / "plugin.json").is_file(), evidence(published)
+    for extra in ("--dry-run", "--check-clean"):
+        result = world.apm(root, *PUBLISH, extra)
+        assert output(result).count(expected) == 1, evidence(result)
 
 
 def test_a_dry_run_writes_no_plugin_file(tmp_path: Path, apm_binary_path: Path) -> None:

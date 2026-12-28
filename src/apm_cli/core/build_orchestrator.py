@@ -21,7 +21,7 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
@@ -30,6 +30,9 @@ from apm_cli.core.scope import manifest_file
 from ..bundle.formats import BundleFormat
 from ..utils.yaml_io import load_yaml
 from .remediation import CLAUDE_PLUGIN_LAYOUT
+
+if TYPE_CHECKING:
+    from ..marketplace.local_publication import StagedEntry
 
 
 class OutputKind(enum.Enum):
@@ -367,29 +370,49 @@ class _MarketplaceBuildPlan:
 # ---------------------------------------------------------------------------
 
 
-class _SilentLogger:
-    """Swallows the exporter's warnings: the bundle producer already reports its own."""
+class _EntryLogger:
+    """The logger the exporter gets for a local entry: it keeps warnings, drops the rest.
+
+    The bundle producer packs the project root, never an entry, so an entry's
+    warnings are reported by the publication run, under the entry's path.
+    """
 
     verbose = False
     dry_run = False
+
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warning(self, message: str, *_args: Any, **_kwargs: Any) -> None:
+        self.warnings.append(str(message))
 
     def __getattr__(self, _name: str) -> Callable[..., None]:
         return lambda *_args, **_kwargs: None
 
 
-def _stage_native_files(folder: Path) -> dict[str, bytes]:
+def _stage_native_files(folder: Path) -> StagedEntry:
     """The native files ``apm pack --format plugin`` generates for *folder*, from private storage."""
     from ..bundle.packer import pack_bundle
-    from ..marketplace.local_publication import NATIVE_FILES
+    from ..marketplace.local_publication import NATIVE_FILES, StagedEntry
 
     with tempfile.TemporaryDirectory(prefix="apm-local-publication-") as scratch:
+        logger = _EntryLogger()
         staged = pack_bundle(
-            folder, Path(scratch), fmt="plugin", logger=_SilentLogger(), read_only_lockfile=True
+            folder,
+            Path(scratch),
+            fmt=BundleFormat.CLAUDE_PLUGIN,
+            logger=logger,
+            read_only_lockfile=True,
         )
         bundle = Path(staged.bundle_path)
-        return {
-            name: (bundle / name).read_bytes() for name in NATIVE_FILES if (bundle / name).is_file()
-        }
+        return StagedEntry(
+            files={
+                name: (bundle / name).read_bytes()
+                for name in NATIVE_FILES
+                if (bundle / name).is_file()
+            },
+            warnings=tuple(dict.fromkeys([*logger.warnings, *staged.warnings])),
+        )
 
 
 class LocalPublicationProducer:
@@ -433,6 +456,7 @@ class LocalPublicationProducer:
         return ProducerResult(
             kind=OutputKind.LOCAL_PUBLICATION,
             outputs=[options.project_root.joinpath(*path.split("/")) for path in created],
+            warnings=list(plan.warnings),
             payload=plan,
         )
 

@@ -7760,6 +7760,19 @@ HOOK_SOURCE_MARKER_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# Local entry publication (#2432) extends the pack-plugin-manifests owner; this edge covers its
+# own modules and allocates no competing guard.
+LOCAL_PUBLICATION_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="marketplace-integrations-pack-plugin-manifests",
+        rule_id="marketplace-integrations-pack-plugin-manifests",
+        path="src/apm_cli/marketplace/local_publication.py",
+        old='NATIVE_FILES = ("plugin.json", ".mcp.json", "hooks.json")',
+        new='NATIVE_FILES = (".claude-plugin/plugin.json", ".mcp.json", "hooks.json")',
+        intent="Local entry publication re-declares a host manifest path outside the owner.",
+    ),
+)
+
 _EDGE_MUTATIONS = (
     USER_ROOT_ROUTING_MUTATIONS
     + REMEDIATION_PROSE_EDGE_MUTATIONS
@@ -7773,6 +7786,7 @@ _EDGE_MUTATIONS = (
     + SKILL_ADOPTION_TRUST_EDGE_MUTATIONS
     + LOCAL_BUNDLE_NAME_RULE_EDGE_MUTATIONS
     + HOOK_SOURCE_MARKER_EDGE_MUTATIONS
+    + LOCAL_PUBLICATION_EDGE_MUTATIONS
 )
 EXECUTABLE_MUTATIONS = MUTATIONS + _EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(case.intent.rstrip(".") for case in _EDGE_MUTATIONS)

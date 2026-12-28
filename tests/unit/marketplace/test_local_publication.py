@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,8 @@ from apm_cli.marketplace.local_publication import (
     DRY_RUN,
     PUBLISH,
     LocalPublicationError,
+    LocalPublicationPlan,
+    StagedEntry,
     plan_local_publication,
     publish,
 )
@@ -34,10 +37,11 @@ def _plugin(root: Path, name: str = "a") -> Path:
 
 
 def _plan(root: Path, packages, mode: str = PUBLISH, generated=None, staged=None):
-    def stage(folder: Path) -> dict[str, bytes]:
+    def stage(folder: Path) -> StagedEntry:
         if staged is not None:
             staged.append(folder.name)
-        return {"plugin.json": GENERATED} if generated is None else dict(generated)
+        files = {"plugin.json": GENERATED} if generated is None else dict(generated)
+        return StagedEntry(files)
 
     return plan_local_publication(root, packages, mode, stage=stage)
 
@@ -153,7 +157,7 @@ def test_a_linked_destination_or_entry_folder_is_refused_by_name(tmp_path: Path)
 def test_an_exporter_failure_names_the_entry_folder(tmp_path: Path) -> None:
     _plugin(tmp_path)
 
-    def stage(_folder: Path) -> dict[str, bytes]:
+    def stage(_folder: Path) -> StagedEntry:
         raise ValueError("apm.yml is not valid\nsecond line")
 
     with pytest.raises(LocalPublicationError) as refused:
@@ -161,6 +165,33 @@ def test_an_exporter_failure_names_the_entry_folder(tmp_path: Path) -> None:
 
     assert "plugins/a [apm.yml is not valid]." in str(refused.value)
     assert "hand-written" not in str(refused.value)
+
+
+def test_each_entry_warning_is_kept_under_its_entry_path_and_does_not_stop_the_publication(
+    tmp_path: Path,
+) -> None:
+    for name in ("a", "b", "quiet"):
+        _plugin(tmp_path, name)
+    raised = {"a": ("Not packed: acme/x",), "b": ("hidden characters", "Not packed: acme/y")}
+
+    def stage(folder: Path) -> StagedEntry:
+        return StagedEntry({"plugin.json": GENERATED}, raised.get(folder.name, ()))
+
+    plan = plan_local_publication(
+        tmp_path,
+        [_entry("./plugins/a"), _entry("./plugins/quiet"), _entry("./plugins/b")],
+        PUBLISH,
+        stage=stage,
+    )
+    created = publish(tmp_path, plan)
+
+    assert plan.warnings == (
+        "plugins/a: Not packed: acme/x",
+        "plugins/b: hidden characters",
+        "plugins/b: Not packed: acme/y",
+    )
+    assert created == [f"plugins/{name}/plugin.json" for name in ("a", "quiet", "b")]
+    assert all((tmp_path / path).is_file() for path in created)
 
 
 @pytest.mark.windows_compat
@@ -186,6 +217,56 @@ def test_publish_never_replaces_a_file_that_appeared_after_the_plan(tmp_path: Pa
         publish(tmp_path, plan)
 
     assert (folder / "plugin.json").read_bytes() == b"appeared\n"
+
+
+@pytest.mark.parametrize("swapped", ["entry-folder", "ancestor"])
+def test_publish_never_writes_through_a_folder_swapped_for_a_link_after_the_plan(
+    tmp_path: Path, swapped: str
+) -> None:
+    folder = _plugin(tmp_path)
+    plan = _plan(tmp_path, [_entry("./plugins/a")])
+    outside = tmp_path / "outside"
+    (outside / "a").mkdir(parents=True)
+    if swapped == "entry-folder":
+        folder.rename(tmp_path / "moved")
+        _symlink(folder, outside / "a")
+    else:
+        folder.parent.rename(tmp_path / "moved")
+        _symlink(tmp_path / "plugins", outside)
+
+    with pytest.raises(
+        LocalPublicationError,
+        match=r"plugins/a/plugin\.json \[cannot be created: a link or junction appeared",
+    ):
+        publish(tmp_path, plan)
+
+    assert list(outside.rglob("*")) == [outside / "a"]
+
+
+def test_publish_discards_a_staged_file_when_the_folder_is_swapped_while_it_is_written(
+    tmp_path: Path,
+) -> None:
+    folder = _plugin(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    class SwapsTheFolderWhenDecoded(bytes):
+        """Decoding is the step between the route check and the write."""
+
+        def decode(self, *args: object, **kwargs: object) -> str:
+            folder.rename(tmp_path / "moved")
+            _symlink(folder, outside)
+            return super().decode(*args, **kwargs)
+
+    (planned,) = _plan(tmp_path, [_entry("./plugins/a")]).files
+    plan = LocalPublicationPlan(
+        PUBLISH, (replace(planned, content=SwapsTheFolderWhenDecoded(planned.content)),)
+    )
+
+    with pytest.raises(LocalPublicationError, match=r"a link or junction appeared"):
+        publish(tmp_path, plan)
+
+    assert list(outside.iterdir()) == []
 
 
 @pytest.mark.parametrize("mode", [DRY_RUN, CHECK])

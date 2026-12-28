@@ -9,17 +9,23 @@ replaced and nothing is ever deleted.
 
 from __future__ import annotations
 
-import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from ..core.scope import manifest_file
 from ..utils.atomic_io import atomic_write_text, umask_file_mode
-from ..utils.path_security import has_symlink_component
+from ..utils.normalization import _normalize_line_endings
+from ..utils.path_security import NotRegularFileError, has_symlink_component, read_regular_or_none
+from ..utils.paths import relative_posix
+from .errors import MarketplaceError
 
-# The files published into a local entry folder, each only when the exporter generates it.
+if TYPE_CHECKING:
+    from .yml_schema import PackageEntry
+
+# The three files the approved scope names (#2432), each published only when the exporter
+# generates it. The exporter's ``.lsp.json`` is not published.
 NATIVE_FILES = ("plugin.json", ".mcp.json", "hooks.json")
 
 # How a run treats its plan: write the missing files, preview them, or only compare.
@@ -32,6 +38,9 @@ UNCHANGED = "unchanged"
 DIFFERS = "differs"
 
 DRIFT_CODE = "local_plugin_drift"
+DIFFERS_MESSAGE = "differs from what pack would generate"
+
+_LINK_APPEARED = "a link or junction appeared on its path since the plan was made"
 
 # What each file reads as in a run's report; ``unchanged`` reads as itself.
 _ROW_STATUS = {
@@ -42,8 +51,16 @@ _ROW_STATUS = {
 }
 
 
-class LocalPublicationError(Exception):
+class LocalPublicationError(MarketplaceError):
     """A local publication that must not proceed; every refused path is named."""
+
+
+@dataclass(frozen=True)
+class StagedEntry:
+    """What the plugin exporter produced for one entry folder: its native files and warnings."""
+
+    files: dict[str, bytes]
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,10 +74,15 @@ class PlannedFile:
 
 @dataclass(frozen=True)
 class LocalPublicationPlan:
-    """Every destination of a run, compared before anything is written."""
+    """Every destination of a run, compared before anything is written.
+
+    *warnings* are the exporter's own, one entry at a time and named by its folder:
+    the bundle producer packs the project root, so it cannot report them.
+    """
 
     mode: str
     files: tuple[PlannedFile, ...] = ()
+    warnings: tuple[str, ...] = ()
 
     def rows(self) -> list[dict[str, str]]:
         return [
@@ -75,10 +97,10 @@ class LocalPublicationPlan:
 
 def _shown(root: Path, path: Path) -> str:
     """*path* relative to *root* as written, links unresolved: the name a refusal gives."""
-    return path.relative_to(root).as_posix()
+    return relative_posix(path, root) or "."
 
 
-def _entry_folders(root: Path, packages: Iterable[Any]) -> list[Path]:
+def _entry_folders(root: Path, packages: Iterable[PackageEntry]) -> list[Path]:
     """The folder of each local entry, once; a ``./`` source is local, a remote ``subdir`` never."""
     return list(
         dict.fromkeys(root / str(package.source) for package in packages if package.is_local)
@@ -87,28 +109,29 @@ def _entry_folders(root: Path, packages: Iterable[Any]) -> list[Path]:
 
 def _compare(destination: Path, expected: bytes) -> tuple[str, str | None]:
     """How *destination* compares with *expected* (CRLF read as LF), and why it is unsafe, if so."""
-    if not destination.exists() and not destination.is_symlink():
-        return CREATE, None
-    if not stat.S_ISREG(destination.lstat().st_mode):
-        return DIFFERS, "not a regular file"
     try:
-        current = destination.read_bytes()
+        current = read_regular_or_none(destination)
+    except NotRegularFileError:
+        return DIFFERS, "not a regular file"
     except OSError as exc:
         return DIFFERS, f"cannot be read: {exc.strerror or exc}"
-    return (UNCHANGED if current.replace(b"\r\n", b"\n") == expected else DIFFERS), None
+    if current is None:
+        return CREATE, None
+    return (UNCHANGED if _normalize_line_endings(current) == expected else DIFFERS), None
 
 
 def plan_local_publication(
     root: Path,
-    packages: Iterable[Any],
+    packages: Iterable[PackageEntry],
     mode: str,
     *,
-    stage: Callable[[Path], dict[str, bytes]],
+    stage: Callable[[Path], StagedEntry],
 ) -> LocalPublicationPlan:
     """Compare the generated native files of every local entry with what is on disk.
 
     *stage* returns the files (name to bytes, limited to :data:`NATIVE_FILES`) the
-    exporter generates for an entry folder. An entry folder without an ``apm.yml``
+    exporter generates for an entry folder, with the warnings it raised; the plan
+    keeps each warning under its entry folder. An entry folder without an ``apm.yml``
     has nothing to generate and is skipped. Outside a ``--check-clean`` run an
     existing file that differs from what pack generates is refused, because
     nothing records whether pack or a person wrote it; so is a link, a junction or
@@ -117,6 +140,7 @@ def plan_local_publication(
     """
     files: list[PlannedFile] = []
     refused: list[str] = []
+    warnings: list[str] = []
     differing = False
     for folder in _entry_folders(root, packages):
         shown = _shown(root, folder)
@@ -126,11 +150,12 @@ def plan_local_publication(
         if not manifest_file(folder).is_file():
             continue
         try:
-            generated = stage(folder)
+            staged = stage(folder)
         except (ValueError, OSError) as exc:
             refused.append(f"{shown} [{(str(exc).splitlines() or [type(exc).__name__])[0]}]")
             continue
-        for name, content in generated.items():
+        warnings.extend(f"{shown}: {warning}" for warning in staged.warnings)
+        for name, content in staged.files.items():
             destination = folder / name
             path = _shown(root, destination)
             if has_symlink_component(root, destination):
@@ -141,7 +166,7 @@ def plan_local_publication(
                 refused.append(f"{path} [{unsafe}]")
             elif status == DIFFERS and mode != CHECK:
                 differing = True
-                refused.append(f"{path} [differs from what pack would generate]")
+                refused.append(f"{path} [{DIFFERS_MESSAGE}]")
             else:
                 files.append(PlannedFile(path, status, content))
     if refused:
@@ -158,14 +183,40 @@ def plan_local_publication(
             + "."
             + hint
         )
-    return LocalPublicationPlan(mode, tuple(files))
+    return LocalPublicationPlan(mode, tuple(files), tuple(warnings))
+
+
+def _create(root: Path, file: PlannedFile) -> None:
+    """Create *file* exclusively, refusing when a link has appeared on its route since the plan.
+
+    The route is checked before anything is staged, so a swapped folder is never
+    written through, and again right before the staged file is published.
+    """
+    destination = root.joinpath(*file.path.split("/"))
+
+    def unlinked() -> bool:
+        return not has_symlink_component(root, destination)
+
+    if not unlinked():
+        raise OSError(_LINK_APPEARED)
+    published = atomic_write_text(
+        destination,
+        file.content.decode("utf-8"),
+        create_only=True,
+        new_file_mode=umask_file_mode(destination),
+        normalize_line_endings=False,
+        before_publish=unlinked,
+    )
+    if not published:
+        raise OSError(_LINK_APPEARED)
 
 
 def publish(root: Path, plan: LocalPublicationPlan) -> list[str]:
     """Create every missing file of a publish plan and return the paths created.
 
     Each file is created exclusively, so one that appeared since the plan was made
-    stops the run instead of being replaced.
+    stops the run instead of being replaced; so does a link or junction that
+    appeared on its route.
     """
     created: list[str] = []
     if plan.mode != PUBLISH:
@@ -173,15 +224,8 @@ def publish(root: Path, plan: LocalPublicationPlan) -> list[str]:
     for file in plan.files:
         if file.status != CREATE:
             continue
-        destination = root.joinpath(*file.path.split("/"))
         try:
-            atomic_write_text(
-                destination,
-                file.content.decode("utf-8"),
-                create_only=True,
-                new_file_mode=umask_file_mode(destination),
-                normalize_line_endings=False,
-            )
+            _create(root, file)
         except OSError as exc:
             written = f" Already written: {', '.join(created)}." if created else ""
             raise LocalPublicationError(

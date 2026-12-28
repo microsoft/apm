@@ -761,6 +761,8 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
             )
             _render_lock_check(logger, lock_check)
 
+    # Under the implicit --check-clean dry run the loop above skips every producer, yet an
+    # entry's warnings still print: a lock row it lacks changes the bytes, so it explains a drift.
     render_local_publication(logger, result)
 
     # Gate exit codes (after non-JSON rendering above): 3 wins over 4.
