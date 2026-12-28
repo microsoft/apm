@@ -57,14 +57,23 @@ _SESSION_HOOK = {
 }
 
 
-def _hook_only_bundle(world: World) -> str:
+# A skill whose frontmatter declares the same hook (#7761).
+_HOOKED_SKILL = (
+    "---\nname: hs\ndescription: Skill hs\nhooks:\n  SessionStart:\n    - hooks:\n"
+    "        - type: command\n          command: echo p-hook\n---\n# hs\n"
+)
+
+
+def _hook_only_bundle(
+    world: World,
+    rel: str = "hooks/session.json",
+    text: str = json.dumps(_SESSION_HOOK, indent=2) + "\n",
+) -> str:
     """Pack a local package whose only executable is one hook; return the archive."""
     root = world.root / "authored" / "p-hook"
-    (root / ".apm" / "hooks").mkdir(parents=True)
+    (root / ".apm" / rel).parent.mkdir(parents=True)
     (root / "apm.yml").write_text(yaml.safe_dump(_HOOK_MANIFEST), encoding="utf-8")
-    (root / ".apm" / "hooks" / "session.json").write_text(
-        json.dumps(_SESSION_HOOK, indent=2) + "\n", encoding="ascii"
-    )
+    (root / ".apm" / rel).write_text(text, encoding="ascii")
     out = world.root / "dist-p-hook"
     packed = subprocess.run(
         [*driver.driver_command("binary"), "pack", "--archive", "-o", str(out)],
@@ -391,3 +400,110 @@ def test_frozen_refuses_a_denied_bundle_that_claims_no_file(
     assert "approval no longer granted" in text, _evidence(frozen)
     assert "hooks stay deployed and active until the install named above" in text, _evidence(frozen)
     assert "echo p-hook" in settings.read_text(encoding="utf-8")
+
+
+# How a bundle carries its hook: the target it installs for, the packed file that
+# declares it (the hook config unless named), what the shared verdict calls it and how
+# the verdict names the bundle.
+_CARRIERS = {
+    # Claude merges the hook into settings.json; the bundle claims no file in the lock.
+    "merged-settings": ("claude", (), "hooks", "p-hook: "),
+    # Copilot keeps one hook file per bundle, admitted by its apm-hooks.json sidecar.
+    "sidecar": ("copilot", (), "hooks", "p-hook: "),
+    "markdown-frontmatter": (
+        "claude",
+        ("skills/hs/SKILL.md", _HOOKED_SKILL),
+        "Markdown files with frontmatter hooks",
+        "p-hook: .claude/skills/hs/SKILL.md: ",
+    ),
+}
+_COMMANDS = {"frozen": ("install", "--frozen"), "audit": ("audit", "--ci")}
+
+
+def _cell(world: World, scope: str, args: tuple[str, ...]) -> CommandResult:
+    return _apm(world, *args, scope=_audit_scope(scope) if args[0] == "audit" else scope)
+
+
+def _install_approved(world: World, scope: str, carrier: str) -> str:
+    """Install *carrier*'s bundle for its target with its hook approved; return its key.
+
+    A plain local package is locked first, so every carrier has a lockfile.
+    """
+    target, packed, _kind, _named = _CARRIERS[carrier]
+    plain = world.root / "authored" / "p-plain"
+    (plain / ".apm" / "skills" / "plain").mkdir(parents=True)
+    (plain / "apm.yml").write_text(
+        yaml.safe_dump({**_HOOK_MANIFEST, "name": "p-plain"}), encoding="utf-8"
+    )
+    (plain / ".apm" / "skills" / "plain" / "SKILL.md").write_text(
+        "---\nname: plain\ndescription: plain\n---\nPlain.\n", encoding="ascii"
+    )
+    manifest = _manifest(world, scope)
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = [target]
+    data.setdefault("dependencies", {})["apm"] = [str(plain)]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _ok(world, "install", scope=scope)
+    spec = _hook_only_bundle(world, *packed)
+    _ok(world, "install", spec, scope=scope)
+    pending = _ok(world, "approve", "--pending", scope=scope)
+    key = re.search(r"apm approve (?:-g )?'(p-hook#[^']+)'", pending.stdout)
+    assert key, _evidence(pending)
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data.setdefault("executables", {}).setdefault("allow", {})[key.group(1)] = {"hooks": True}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _ok(world, "install", spec, scope=scope)
+    return key.group(1)
+
+
+@pytest.mark.parametrize("command", sorted(_COMMANDS))
+@pytest.mark.parametrize("scope", ["project", "user"])
+@pytest.mark.parametrize("carrier", sorted(_CARRIERS))
+def test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks(
+    lifecycle_world: World,  # noqa: F811
+    carrier: str,
+    scope: str,
+    command: str,
+) -> None:
+    """One admission verdict for every hook carrier, scope and command (#7761).
+
+    While the bundle is approved the command passes and writes nothing. Once it
+    is denied the command fails with the shared verdict and every file, the
+    lockfile included, keeps its bytes; the plain install the verdict names
+    retires the hook, after which the command passes.
+    """
+    world = lifecycle_world
+    target, _packed, kind, named = _CARRIERS[carrier]
+    key = _install_approved(world, scope, carrier)
+    args = _COMMANDS[command]
+    ran = "apm " + " ".join(args)
+    home, copilot = (world.project, ".github") if scope == "project" else (world.home, ".copilot")
+    harness = home / (".claude" if target == "claude" else copilot)
+    # The manifest's folder holds apm.lock.yaml; the harness root holds the deployed hook.
+    roots = (_manifest(world, scope).parent, harness)
+    assert (roots[0] / "apm.lock.yaml").is_file(), "the install wrote no lockfile"
+    assert _hook_live(harness), "the approved hook was never deployed"
+
+    admitted = _state(*roots)
+    allowed = _cell(world, scope, args)
+    assert allowed.returncode == 0, "an approved bundle was refused\n" + _evidence(allowed)
+    assert _state(*roots) == admitted, f"{ran} wrote bytes for an approved bundle"
+
+    _ok(world, "deny", key, scope=scope)
+    before = _state(*roots)
+    refused = _cell(world, scope, args)
+    assert refused.returncode == 1, f"I3: {ran} passed a denied bundle\n" + _evidence(refused)
+    assert _state(*roots) == before, f"I7: a refused {ran} changed durable state"
+    text = _text(refused)
+    assert text.isascii(), text
+    verdict = f"1 local bundle(s) have {kind} the current executables trust does not admit"
+    assert verdict in text, _evidence(refused)
+    assert f"- {named}approval no longer granted" in text, _evidence(refused)
+    remedy = re.search(r"run '(apm install[^'<]*)' to retire", text)
+    assert remedy, _evidence(refused)
+
+    # The printed remedy, run exactly as printed, converges.
+    _ok(world, *shlex.split(remedy.group(1))[1:], scope=scope)
+    assert not _hook_live(harness), f"{remedy.group(1)!r} left the denied hook live"
+    settled = _cell(world, scope, args)
+    assert settled.returncode == 0, _evidence(settled)

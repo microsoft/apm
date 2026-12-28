@@ -279,8 +279,10 @@ the [policy schema](../policy-schema/).
 
 ### `local-bundle-hooks`
 
-Fails when a local bundle's deployed hooks (or canvas extensions) are no longer
-admitted by the current executables trust, and when a bundle hook entry in a
+Fails when a local bundle's deployed hooks, canvas extensions or Markdown files
+whose frontmatter declares `hooks` are no longer admitted by the current
+executables trust (or the `apm-bundle-markdown-hooks.json` record of that
+Markdown is unreadable), and when a bundle hook entry in a
 merged hook config was changed outside APM (for example a new `matcher`), or
 its ownership record (`apm-hooks.json` beside the config) is unreadable or
 missing: APM can no longer match the entry to its recorded content, so the check

@@ -10746,6 +10746,13 @@ def test_every_stale_deleter_consumes_the_skip_set(
         ),
         pytest.param(
             "install-deployment-local-bundle-hook-trust",
+            "src/apm_cli/policy/ci_checks.py",
+            "        markdown = unadmitted_bundle_markdown(\n",
+            "        markdown = (lambda *a, **k: [])(\n",
+            id="audit-skips-bundle-markdown",
+        ),
+        pytest.param(
+            "install-deployment-local-bundle-hook-trust",
             "src/apm_cli/install/local_bundle_canvas.py",
             "holding = found.setdefault((slug, True), BundleCanvas(slug, True))",
             "holding = found.setdefault((slug, False), BundleCanvas(slug, False))",

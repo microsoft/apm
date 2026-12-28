@@ -31,6 +31,15 @@ class _Holding:
     files: set[str] = field(default_factory=set)
 
 
+@dataclass(frozen=True)
+class UnadmittedBundleMarkdown:
+    """One local bundle's deployed hooked Markdown current trust does not admit."""
+
+    slug: str
+    reason: str
+    files: tuple[str, ...] = ()
+
+
 @dataclass
 class _Record:
     """One record entry: a bundle's key, its files and their admitted content hashes."""
@@ -347,6 +356,45 @@ def _unadmitted(
             reason = REASON_NOT_GRANTED
         holdings.setdefault((slug, reason), _Holding(slug, reason)).files.add(row)
     return list(holdings.values())
+
+
+def unadmitted_bundle_markdown(
+    project_root: Path,
+    targets: Any,
+    allow_executables: Callable[[], dict[str, dict[str, bool]]],
+    lockfile: Any,
+    *,
+    user_scope: bool,
+) -> list[UnadmittedBundleMarkdown]:
+    """Return the hooked bundle Markdown current trust does not admit; nothing is changed.
+
+    The retirement's own rule, asked by ``apm audit --ci`` and ``apm install
+    --frozen`` (#7761) over every known target root of the scope. Raises
+    :class:`BundleMarkdownRecordUnreadable` for a record that cannot be read.
+    """
+    from ..core.deployment_ledger import DeploymentLedgerCodec as Ledger
+    from .local_bundle_hook_trust import _relative_value
+
+    root = Path(project_root)
+    recorded = {
+        _relative_value(value, root): digest
+        for value, digest in lockfile.local_deployed_file_hashes.items()
+    }
+    holdings = _unadmitted(
+        root,
+        _scan_targets(targets, user_scope=user_scope),
+        allow_executables,
+        Ledger.local_bundle_values(Ledger.from_lockfile(lockfile)),
+        recorded,
+    )
+    return [
+        UnadmittedBundleMarkdown(
+            holding.slug or "a local bundle",
+            holding.reason,
+            tuple(sorted(holding.files)),
+        )
+        for holding in holdings
+    ]
 
 
 def _remove_exact(

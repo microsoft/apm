@@ -622,7 +622,8 @@ approved. The approval is recorded in `apm-bundle-markdown-hooks.json` at the
 target root (commit it with the deployed files). When it is later revoked or
 denied, or no record names a deployed file, the next `apm install`, `apm update`
 or `apm prune` retires the file (one you edited, or without a lockfile hash, is
-kept and named); `apm audit --ci` does not report them yet. Canvas extensions a
+kept and named); `apm audit --ci` reports them first, and `apm install --frozen`
+refuses before it changes anything. A kept file is reported until you remove it. Canvas extensions a
 bundle deploys (with the `canvas` experimental flag) follow the same approval, re-check and retirement; a reinstall retires
 the extensions the new bundle content no longer ships. Retiring one bundle's
 extensions never removes another bundle's or anything outside the target's

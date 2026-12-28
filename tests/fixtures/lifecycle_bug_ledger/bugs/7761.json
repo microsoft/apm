@@ -1,0 +1,27 @@
+{
+  "issue": 7761,
+  "fixed_in": "Unreleased",
+  "summary": "After a local bundle whose only hooks are in Markdown frontmatter (a SKILL.md or command with hooks:) was denied, apm audit --ci passed and apm install --frozen passed its pre-write check, removed the hooked Markdown and its approval record, then exited 1 with apm.lock.yaml still claiming the removed file. The shared admission verdict (policy/ci_checks._check_local_bundle_hooks) now also asks install/local_bundle_markdown_hooks.unadmitted_bundle_markdown, a read-only query over the rule the retirement applies, so both commands refuse with one verdict for hooks in merged settings, in a hook file admitted by the sidecar and in Markdown frontmatter, at project scope and with -g, before any file changes; the plain apm install the verdict names retires the files and both commands pass again.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.policy_refusal_parity"
+  ],
+  "regression_tests": [
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[markdown-frontmatter-project-audit]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[markdown-frontmatter-project-frozen]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[markdown-frontmatter-user-audit]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[markdown-frontmatter-user-frozen]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[merged-settings-project-audit]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[merged-settings-project-frozen]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[merged-settings-user-audit]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[merged-settings-user-frozen]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[sidecar-project-audit]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[sidecar-project-frozen]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[sidecar-user-audit]",
+    "tests/integration/test_frozen_after_bundle_deny_lifecycle.py::test_frozen_and_audit_refuse_a_denied_bundle_whatever_carries_its_hooks[sidecar-user-frozen]"
+  ],
+  "why_missed": "The frozen-versus-audit cells (#7605) used bundles whose hooks sit in a hook config, and the frontmatter cells (#5254) ran a plain apm install after the withdrawal, which is allowed to retire the files; no cell ran --frozen or audit --ci against a denied bundle whose only hooks are in Markdown frontmatter. The shared verdict asked the hook and canvas owners but never the Markdown owner, which had a retirement and no read-only query.",
+  "negative_control": "At cb4c64bc src the four markdown-frontmatter cells fail: audit --ci exits 0 for the denied bundle, and install --frozen passes its pre-write check, removes .claude/skills/hs/SKILL.md and its approval record while apm.lock.yaml keeps the row, and exits 1. The eight merged-settings and sidecar cells pass there and at the fix. Replacing the unadmitted_bundle_markdown call in _check_local_bundle_hooks with an empty result fails the local-bundle hook trust guard (mutation audit-skips-bundle-markdown)."
+}
