@@ -66,8 +66,9 @@ _SKIPPED_TOP = frozenset({".git", "apm_modules", ".apm-local"})
 _SKIPPED_HOME = _SKIPPED_TOP | {".apm", ".cache", ".npm"}
 _OWN_FILES = frozenset({"apm.lock.yaml", "apm.lock", "apm.yml"})
 # Contract exemption: APM's own bookkeeping sidecars, by name, in any harness root
-# (the hook sidecar a local-bundle install parks or retires; #6999 fallout, H1).
-_SIDECARS = frozenset({"apm-hooks.json"})
+# (the hook sidecar a local-bundle install parks or retires; #6999 fallout, H1; the
+# record of a bundle's Markdown with frontmatter hooks, retired with it, #7761).
+_SIDECARS = frozenset({"apm-hooks.json", "apm-bundle-markdown-hooks.json"})
 # Shared configs several writers merge into: judged per entry (step 2), not as files.
 _MERGED_CONFIGS = frozenset(
     {

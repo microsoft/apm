@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _bundle_hook_ownership_result,
     _check_removed_mcp_placeholders,
     _filter_gitignored,
     _PolicyRouteBlocks,
@@ -1589,20 +1590,6 @@ def _check_drift(
 # -- Aggregate runner ----------------------------------------------
 
 
-def _bundle_hook_ownership_result(problems: Sequence[str]) -> CheckResult:
-    """Bundle hook entries APM can no longer attribute are named, never dropped (#5078)."""
-    return CheckResult(
-        name="local-bundle-hooks",
-        passed=False,
-        message=(
-            f"{len(problems)} local bundle hook ownership problem(s); restore each recorded "
-            "entry and ownership record first (uninstall refuses while an edited entry still "
-            "runs the bundle's script), and keep your own changes in a separate hook entry"
-        ),
-        details=list(problems),
-    )
-
-
 def _check_local_bundle_hooks(
     deployment_root: Path,
     lock: LockFile,
@@ -1613,7 +1600,7 @@ def _check_local_bundle_hooks(
     no_policy: bool,
     ownership: bool = True,
 ) -> CheckResult:
-    """Fail when a deployed local-bundle hook or canvas extension's approval no longer holds."""
+    """Fail when a deployed local-bundle hook, canvas or hooked Markdown is no longer approved."""
     from ..core.deployment_ledger import DeploymentLedgerCodec as Ledger
     from ..install.errors import PolicyViolationError
     from ..install.local_bundle_canvas import unadmitted_bundle_canvas
@@ -1623,6 +1610,10 @@ def _check_local_bundle_hooks(
         bundle_hook_recheck_targets,
         read_bundle_hook_states,
         unadmitted_bundle_hooks,
+    )
+    from ..install.local_bundle_markdown_hooks import (
+        BundleMarkdownRecordUnreadable,
+        unadmitted_bundle_markdown,
     )
     from ..security.executables import resolve_project_exec_allow_map
 
@@ -1651,15 +1642,24 @@ def _check_local_bundle_hooks(
         canvas = unadmitted_bundle_canvas(
             deployment_root, targets, allow_provider, bundle_paths, states.read
         )
-    except PolicyViolationError as exc:
+        markdown = unadmitted_bundle_markdown(
+            deployment_root, targets, allow_provider, lock, user_scope=user_scope
+        )
+    except (PolicyViolationError, BundleMarkdownRecordUnreadable) as exc:
+        if not ownership and isinstance(exc, BundleMarkdownRecordUnreadable):
+            raise  # install --frozen stops on the record's own error: no install repairs it
         return CheckResult(name="local-bundle-hooks", passed=False, message=str(exc))
     if problems:
         return _bundle_hook_ownership_result(problems)
-    if not unadmitted and not canvas:
+    if not (unadmitted or canvas or markdown):
         return approved
     counts = [
         f"{len(items)} local bundle(s) have {kind} the current executables trust does not admit"
-        for kind, items in (("hooks", unadmitted), ("canvas extensions", canvas))
+        for kind, items in (
+            ("hooks", unadmitted),
+            ("canvas extensions", canvas),
+            ("Markdown files with frontmatter hooks", markdown),
+        )
         if items
     ]
     return CheckResult(
@@ -1672,6 +1672,7 @@ def _check_local_bundle_hooks(
         details=[
             *(f"{item.slug}: {item.reason}" for item in unadmitted),
             *(f"{item.slug}: canvas: {item.reason}" for item in canvas),
+            *(f"{item.slug}: {', '.join(item.files)}: {item.reason}" for item in markdown),
         ],
     )
 

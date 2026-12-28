@@ -291,6 +291,22 @@ def _audit_trust_provider(
     return provide
 
 
+def _bundle_hook_ownership_result(problems: Sequence[str]) -> Any:
+    """Bundle hook entries APM can no longer attribute are named, never dropped (#5078)."""
+    from .models import CheckResult
+
+    return CheckResult(
+        name="local-bundle-hooks",
+        passed=False,
+        message=(
+            f"{len(problems)} local bundle hook ownership problem(s); restore each recorded "
+            "entry and ownership record first (uninstall refuses while an edited entry still "
+            "runs the bundle's script), and keep your own changes in a separate hook entry"
+        ),
+        details=list(problems),
+    )
+
+
 def _check_removed_mcp_placeholders(apm_yml_path: Path, *, user_scope: bool) -> Any:
     """``removed-mcp-placeholders``: fails on each ``<VAR>`` MCP server apm.yml authors,
     with install's own refusal lines (one rule, ``install/removed_placeholders.py``);

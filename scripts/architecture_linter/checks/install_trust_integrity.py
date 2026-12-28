@@ -549,6 +549,8 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
         "unadmitted = unadmitted_bundle_hooks(",
         "canvas = unadmitted_bundle_canvas(",
         "deployment_root, targets, allow_provider, bundle_paths, states.read",
+        # Hooked bundle Markdown is judged by the same verdict as the other carriers (#7761).
+        "markdown = unadmitted_bundle_markdown(",
     ),
     "src/apm_cli/install/local_bundle_hooks.py": (
         "package_info.local_bundle_approval = approval_key",
