@@ -249,8 +249,9 @@ class TestUpdateLockfile:
         from apm_cli.integration.mcp_integrator import MCPIntegrator
 
         lock_path = tmp_path / "apm.lock.yaml"
-        # Does not exist -- should silently return
-        MCPIntegrator.update_lockfile({"server-a"}, lock_path=lock_path)
+        # Empty state with no existing lockfile must not create one
+        MCPIntegrator.update_lockfile(set(), lock_path=lock_path)
+        assert not lock_path.exists()
 
     def test_updates_mcp_servers_in_lockfile(self, tmp_path):
         from apm_cli.deps.lockfile import LockFile
@@ -272,8 +273,9 @@ class TestUpdateLockfile:
         lock_path.write_text("", encoding="utf-8")
 
         with patch("apm_cli.deps.lockfile.LockFile.read", return_value=None):
-            # Should not raise
             MCPIntegrator.update_lockfile({"srv"}, lock_path=lock_path)
+
+        assert lock_path.read_text(encoding="utf-8") == ""
 
     def test_mcp_configs_written_when_provided(self, tmp_path):
         from apm_cli.deps.lockfile import LockFile
