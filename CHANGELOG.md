@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-26
+
+1.0.2 is a fixes-only update to 1.0.1. See [all changes](https://github.com/microsoft/apm/compare/v1.0.1...v1.0.2).
+
+Thanks to @zhaozhan110527-commits, @inverteum, @YuvrajVerma09arch, @DarkRiddle1212, @bodapatisaikrishna, @titas-mahato, @amkkoussay, @tatsat3mutee, @badrisatyam1-ctrl, @AndresDvst, @fatihuzuntas, @sergio-sisternes-epam, @akysil, @kamalmosadegh, @nadav-y, @Shizoqua, @saaga112, @ADAMAMZAR, @hoodies-gent, @ahmadmustafa02, @kishorekaarthik, @aksbhaskar, @Lambert-Jin, @samuelkahessay, @mwill0, @Hung1510, @cemyildizcy, @Vidit-lab, @Adityaada0 and @cyber-nexus-75 for contributions to this release. Thanks also to @avesh-pathak, @Spacexcx, @leduc2404, @merterbak, @v0ropaev, @anish1314313, @Abhishek-M-2004 and @simon-vasconcelos-lee for tests, CI and docs work.
+
+### Highlights
+
+- If installing a local bundle fails, APM puts everything back as it was.
+- `apm install -g` works when your home or tool folders are links, for example to a dotfiles folder.
+
+### Fixed
+
+- **Bundles:** installing an unchanged bundle again rewrites nothing, and `--dry-run` writes nothing.
+- **Hooks:** APM no longer adds an identical hook twice, and hooks run from folders with spaces in their name. For the second fix, run `apm install -g` once after updating.
+- **Git and registries:** `--ssh` stays on SSH, and your Git mirrors are respected. If you install only part of a registry package with `path:`, run `apm update` once to remove extra files.
+- **Policy:** a `deny` on a repository such as `acme/team` also covers packages taken from a folder inside it.
+- **CI:** `apm install --frozen` and `apm audit --ci` stop when `apm.yml` and `apm.lock.yaml` name different registry packages. Run `apm install` to fix it.
+- **Compile:** links with parentheses work, and `apm compile --watch` keeps running when you move `apm.yml`.
+- **Messages:** printed commands stay on one line and are quoted for your shell, so they are easier to copy.
+
+### Security
+
+- General security improvements.
+
 ## [1.0.1] - 2026-12-23
 
 1.0.1 is a fixes-only update to 1.0. `apm audit --ci`, and `apm install --frozen` even when nothing changed, can now fail when `apm.lock.yaml` lacks a dependency's deployed file or skill folder: run `apm install --no-frozen`, keeping `-g`/`--root`.

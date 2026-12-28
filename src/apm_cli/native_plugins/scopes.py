@@ -90,13 +90,18 @@ def planned_native_routes(write_plan: Any, targets: Any) -> dict[str, frozenset[
     }
 
 
-def withheld_service_harnesses(routed: Collection[str], targets: Any) -> frozenset[str]:
+def withheld_service_harnesses(
+    routed: Collection[str], targets: Any, *, refused: bool = False
+) -> frozenset[str]:
     """The harnesses a natively routed plugin's MCP and LSP servers stay out of (#7465).
 
     Those that load it natively (*routed*), and those its effective *targets* leave
     out, where it deploys nothing loose: its servers reach exactly the harnesses that
-    get its skills and hooks loose. Install and update both judge it here.
+    get its skills and hooks loose. Install and update both judge it here. A
+    *refused* (parked) plugin is deployed nowhere, so its servers stay out of both.
     """
+    if refused:
+        return frozenset({CLAUDE, COPILOT})
     names = {getattr(target, "name", target) for target in targets or ()}
     return frozenset(routed) | (frozenset({CLAUDE, COPILOT}) - names)
 
@@ -237,6 +242,8 @@ def locked_native_keys(
         except (OSError, ValueError):  # AgentPluginError is a ValueError
             continue
         if routed:  # any native route, as install's claude_native_keys records it
+            # A recordless routed row is a parked plugin: deployed nowhere (as in 1.0.1).
+            routed = frozenset({CLAUDE, COPILOT})
             keys[key] = withheld_service_harnesses(routed, effective)
     return native_routes(keys)
 
