@@ -11,6 +11,7 @@ extends: values:
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from .attribution import with_floors, with_origin
@@ -224,7 +225,7 @@ def _merge_cache(parent: PolicyCache, child: PolicyCache) -> PolicyCache:
 def _merge_dependencies(parent: DependencyPolicy, child: DependencyPolicy) -> DependencyPolicy:
     return DependencyPolicy(
         deny=_merge_list_field(parent.deny, child.deny),
-        allow=_intersect_allow(parent.allow, child.allow),
+        allow=_intersect_dependency_allow(parent.allow, child.allow),
         require=_merge_list_field(parent.require, child.require),
         require_resolution=_escalate(
             _RESOLUTION_LEVELS, parent.require_resolution, child.require_resolution
@@ -490,6 +491,47 @@ def _intersect_allow(
         return parent
     child_set = set(child)
     return tuple(item for item in parent if item in child_set)
+
+
+def _intersect_dependency_allow(
+    parent: tuple[str, ...] | None,
+    child: tuple[str, ...] | None,
+) -> tuple[str, ...] | None:
+    """Intersect dependency allow entries while preserving exact commit pins."""
+    if parent is None or child is None:
+        return _intersect_allow(parent, child)
+
+    def pin(entry: str) -> tuple[str, str] | None:
+        package, marker, commit = entry.rpartition("#")
+        if (
+            not marker
+            or entry.count("#") != 1
+            or not package
+            or any(char in package for char in "*?[]")
+            or not re.fullmatch(r"[0-9a-fA-F]{40}", commit)
+        ):
+            return None
+        return package, commit.lower()
+
+    parent_pins = {entry: pin(entry) for entry in parent}
+    child_pins = {entry: pin(entry) for entry in child}
+    parent_by_package: dict[str, list[str]] = {}
+    child_by_package: dict[str, list[str]] = {}
+    for entry, value in parent_pins.items():
+        if value:
+            parent_by_package.setdefault(value[0], []).append(entry)
+    for entry, value in child_pins.items():
+        if value:
+            child_by_package.setdefault(value[0], []).append(entry)
+
+    result = list(_intersect_allow(parent, child) or ())
+    for package, entries in child_by_package.items():
+        if package in parent and not parent_by_package.get(package):
+            result.extend(entries)
+    for package, entries in parent_by_package.items():
+        if package in child and not child_by_package.get(package):
+            result.extend(entries)
+    return tuple(dict.fromkeys(result))
 
 
 def _extract_ct_allow(content_types: dict | None) -> tuple[str, ...] | None:

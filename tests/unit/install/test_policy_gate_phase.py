@@ -372,6 +372,63 @@ class TestEnforcementBlock:
             call_kwargs[1]["severity"] == "block" or call_kwargs.kwargs.get("severity") == "block"
         )
 
+    def test_commit_pin_blocks_mismatched_transitive_before_phase_writes(self, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+
+        from apm_cli.models.dependency import DependencyReference
+
+        pin = "a" * 40
+        direct = DependencyReference.parse("owner/direct")
+        direct.resolved_reference = SimpleNamespace(resolved_commit=pin)
+        transitive = DependencyReference.parse("owner/transitive")
+        transitive.resolved_reference = SimpleNamespace(resolved_commit="b" * 40)
+        policy = ApmPolicy(
+            enforcement="block",
+            dependencies=DependencyPolicy(
+                allow=(f"owner/direct#{pin}", f"owner/transitive#{pin}")
+            ),
+        )
+        monkeypatch.setattr(
+            "apm_cli.install.phases.policy_gate._discover_with_chain",
+            lambda _ctx: _make_fetch_result("found", policy=policy),
+        )
+        ctx = _make_ctx(deps=[direct, transitive])
+        ctx.project_root = tmp_path
+        ctx.apm_dir = tmp_path / ".apm"
+
+        with pytest.raises(PolicyViolationError, match="blocked by org policy"):
+            run(ctx)
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_commit_pins_allow_matching_direct_and_transitive_before_install(self, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+
+        from apm_cli.models.dependency import DependencyReference
+
+        pin_a, pin_b = "a" * 40, "b" * 40
+        direct = DependencyReference.parse("owner/direct")
+        direct.resolved_reference = SimpleNamespace(resolved_commit=pin_a)
+        transitive = DependencyReference.parse("owner/transitive")
+        transitive.resolved_reference = SimpleNamespace(resolved_commit=pin_b)
+        policy = ApmPolicy(
+            enforcement="block",
+            dependencies=DependencyPolicy(
+                allow=(f"owner/direct#{pin_a}", f"owner/transitive#{pin_b}")
+            ),
+        )
+        monkeypatch.setattr(
+            "apm_cli.install.phases.policy_gate._discover_with_chain",
+            lambda _ctx: _make_fetch_result("found", policy=policy),
+        )
+        ctx = _make_ctx(deps=[direct, transitive])
+        ctx.project_root = tmp_path
+        ctx.apm_dir = tmp_path / ".apm"
+
+        run(ctx)
+
+        assert list(tmp_path.iterdir()) == []
+
 
 class TestViolationNamesDependency:
     """#3835: each violation names the offending dependency, not the check."""

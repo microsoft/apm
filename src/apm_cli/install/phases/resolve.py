@@ -321,6 +321,26 @@ def _annotate_registry_dep_ref(dep_ref, registry_resolver) -> None:
     )
 
 
+def _annotate_policy_commits(deps, pending_downloads, existing_lockfile) -> None:
+    """Carry resolved commits onto graph refs before dependency policy checks."""
+    commits = {
+        dep_key: sha
+        for dep_key, sha in pending_downloads.values()
+        if sha is not None
+    }
+    for dep_ref in deps:
+        commit = getattr(
+            getattr(dep_ref, "resolved_reference", None), "resolved_commit", None
+        )
+        if commit is None:
+            commit = commits.get(dep_ref.get_unique_key())
+        if commit is None and existing_lockfile is not None:
+            locked = existing_lockfile.get_dependency(dep_ref.get_unique_key())
+            commit = getattr(locked, "resolved_commit", None)
+        if commit is not None:
+            dep_ref.resolved_commit = commit
+
+
 def _fail_on_resolution_errors(ctx: InstallContext, dependency_graph, failures=()) -> None:
     """Raise on fatal resolution errors; show the download *failures* behind them once."""
     if ctx.dry_run:
@@ -382,7 +402,7 @@ def _build_dependency_graph(ctx: InstallContext, resolver, *pass_failures):
     return dependency_graph
 
 
-def _resolve_dependencies(
+def _resolve_dependencies(  # noqa: PLR0915 -- all resolution data must reach the pre-write policy gate.
     ctx: InstallContext,
     staging_session: ResolutionStagingSession,
     materialization_reader: _materialization.MaterializationPathReader,
@@ -809,6 +829,7 @@ def _resolve_dependencies(
 
     flat_deps = dependency_graph.flattened_dependencies
     deps_to_install = flat_deps.get_installation_list()
+    _annotate_policy_commits(deps_to_install, pending_callback_downloads, existing_lockfile)
     report_resolved_dependencies(ctx, resolver, deps_to_install, dependency_graph.dependency_tree)
 
     _check_insecure_dependencies(

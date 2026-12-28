@@ -176,6 +176,16 @@ When a dependency matches `deny`, `apm install` will **not download or deploy th
 | `max_depth`          | integer               | `50`             | Maximum depth in the resolved dependency graph. Canonical source identities are ref-insensitive and first-wins: later edges reuse the same dependency at its existing depth, even with a different ref, while a different origin remains distinct. Must be `> 0`. Under `enforcement: block`, `apm install` stops resolving at the limit and refuses the deeper chain before fetching past it; under `warn` it warns. |
 | `require_pinned_constraint` | boolean        | `false`          | When `true`, every direct APM dep declared in `apm.yml` must use a bounded constraint (exact, `^`/`~`/bounded range, literal tag such as `v1.2.3` or `pkg-a-v1.2.3` for a package named `pkg-a`, exact package release tag such as `name@1.2.3` or `@scope/name@1.2.3`, or SHA). The declared constraint is judged, not the tag a range resolved to; transitive deps are not evaluated. Unbounded refs (missing ref, `*`, bare branch, bare `>=X.Y`) are routed through `policy.enforcement` (`warn` / `block`). **Enabling on existing projects will likely surface violations; roll out with `enforcement: warn` first.** |
 
+An `allow` entry may pin one reviewed commit with a full 40-character Git SHA:
+
+```yaml
+dependencies:
+  allow:
+    - owner/repo#1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064
+```
+
+The package matches only when its resolved commit is exactly that SHA. A package with no resolved commit does not match. Multiple entries for one package allow any listed commit. Entries without a SHA keep their existing package matching behavior. Tags, branches, short SHAs, ranges, and wildcard package entries with a SHA match nothing and produce a warning naming the entry. `apm install`, update, `apm install --frozen`, and `apm audit --ci` check direct and transitive dependencies. With `enforcement: block`, install refuses a mismatched commit before writing project files. `apm policy status` lists valid pinned entries. APM versions without commit-pin support block packages whose only matching allow entries are pinned.
+
 ### `require_pinned_constraint` reference
 
 Examples (with `require_pinned_constraint: true` and `enforcement: block`):

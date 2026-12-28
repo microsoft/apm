@@ -84,6 +84,41 @@ def test_intersected_allow_is_joint_when_no_list_alone_rejects() -> None:
 
 
 @pytest.mark.req("req-pl-006")
+@pytest.mark.parametrize(
+    ("parent_allow", "child_allow", "expected"),
+    [
+        pytest.param(
+            "owner/repo",
+            f"owner/repo#{'a' * 40}",
+            (f"owner/repo#{'a' * 40}",),
+            id="child-pin-narrows",
+        ),
+        pytest.param(
+            f"owner/repo#{'a' * 40}",
+            "owner/repo",
+            (f"owner/repo#{'a' * 40}",),
+            id="parent-pin-holds",
+        ),
+        pytest.param(
+            f"owner/repo#{'a' * 40}",
+            f"owner/repo#{'b' * 40}",
+            (),
+            id="different-pins-block",
+        ),
+    ],
+)
+def test_dependency_allow_commit_pins_intersect_across_policy_layers(
+    parent_allow: str, child_allow: str, expected: tuple[str, ...]
+) -> None:
+    merged, _origins = _chain(
+        f"name: org\ndependencies:\n  allow: [{parent_allow}]\n",
+        f"name: team\ndependencies:\n  allow: [{child_allow}]\n",
+    )
+
+    assert merged.dependencies.allow == expected
+
+
+@pytest.mark.req("req-pl-006")
 def test_minimum_limit_names_the_stricter_author() -> None:
     merged, origins = _chain(
         "name: org\ndependencies:\n  max_depth: 4\n",
