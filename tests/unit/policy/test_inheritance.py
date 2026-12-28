@@ -124,6 +124,38 @@ class TestDependencyAllowMerge(unittest.TestCase):
         )
         self.assertEqual(result.dependencies.allow, ("contoso/*",))
 
+    def test_unpinned_parent_and_pinned_child_keeps_child_pin(self):
+        package, commit = "owner/repo", "a" * 40
+        result = merge_policies(
+            ApmPolicy(dependencies=DependencyPolicy(allow=[package])),
+            ApmPolicy(dependencies=DependencyPolicy(allow=[f"{package}#{commit}"])),
+        )
+        self.assertEqual(result.dependencies.allow, (f"{package}#{commit}",))
+
+    def test_pinned_parent_and_unpinned_child_keeps_parent_pin(self):
+        package, commit = "owner/repo", "a" * 40
+        result = merge_policies(
+            ApmPolicy(dependencies=DependencyPolicy(allow=[f"{package}#{commit}"])),
+            ApmPolicy(dependencies=DependencyPolicy(allow=[package])),
+        )
+        self.assertEqual(result.dependencies.allow, (f"{package}#{commit}",))
+
+    def test_different_parent_and_child_pins_leave_package_blocked(self):
+        package = "owner/repo"
+        result = merge_policies(
+            ApmPolicy(dependencies=DependencyPolicy(allow=[f"{package}#{'a' * 40}"])),
+            ApmPolicy(dependencies=DependencyPolicy(allow=[f"{package}#{'b' * 40}"])),
+        )
+        self.assertEqual(result.dependencies.allow, ())
+
+    def test_multiple_pins_intersect_at_shared_commit(self):
+        package, pin_a, pin_b, pin_c = "owner/repo", "a" * 40, "b" * 40, "c" * 40
+        result = merge_policies(
+            ApmPolicy(dependencies=DependencyPolicy(allow=[f"{package}#{pin_a}", f"{package}#{pin_b}"])),
+            ApmPolicy(dependencies=DependencyPolicy(allow=[f"{package}#{pin_b}", f"{package}#{pin_c}"])),
+        )
+        self.assertEqual(result.dependencies.allow, (f"{package}#{pin_b}",))
+
     def test_parent_empty_child_adds(self):
         """Parent empty (deny-only mode) -> child can introduce allow-list."""
         result = merge_policies(

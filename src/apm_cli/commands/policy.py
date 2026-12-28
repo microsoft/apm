@@ -13,6 +13,7 @@ for CI / SIEM ingestion.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,21 @@ def _count_rules(policy: ApmPolicy | None) -> dict[str, int]:
         "manifest_required_fields": len(policy.manifest.required_fields),
         "unmanaged_files_directories": len(policy.unmanaged_files.directories or ()),
     }
+
+
+def _pinned_allow_entries(policy: ApmPolicy | None) -> list[str]:
+    """Return literal dependency allow entries carrying a full commit SHA."""
+    if policy is None:
+        return []
+    return [
+        entry
+        for entry in (policy.dependencies.allow or ())
+        if (
+            entry.count("#") == 1
+            and not any(char in entry.rsplit("#", 1)[0] for char in "*?[]")
+            and re.fullmatch(r"[0-9a-fA-F]{40}", entry.rsplit("#", 1)[1])
+        )
+    ]
 
 
 def _summarize_rules(counts: dict[str, int], policy: ApmPolicy | None = None) -> list[str]:
@@ -235,6 +251,12 @@ def _build_report(
         "rule_counts": counts,
         "rule_summary": _summarize_rules(counts, result.policy),
     }
+    pinned_entries = _pinned_allow_entries(result.policy)
+    if pinned_entries:
+        report["pinned_dependency_allow_entries"] = pinned_entries
+        report["rule_summary"].append(
+            "pinned dependency allow entries: " + ", ".join(pinned_entries)
+        )
     pin = policy_schema_pin(result.policy)
     if pin is not None:
         # Only a pinned policy carries the key: unpinned reports stay as before (#6626).

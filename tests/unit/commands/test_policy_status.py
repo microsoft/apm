@@ -16,6 +16,7 @@ from apm_cli.commands.policy import (
     _build_report,
     _count_rules,
     _format_age,
+    _pinned_allow_entries,
     _resolve_chain_refs,
 )
 from apm_cli.commands.policy import (
@@ -177,6 +178,13 @@ class TestCountRules:
     def test_none(self):
         assert _count_rules(None) == {}
 
+    def test_pinned_allow_entries_are_listed(self):
+        policy = _make_policy(
+            "dependencies:\n  allow:\n    - owner/repo#" + "a" * 40 + "\n"
+        )
+        assert _pinned_allow_entries(policy) == ["owner/repo#" + "a" * 40]
+        assert _pinned_allow_entries(ApmPolicy()) == []
+
     def test_compilation_target_enforce_only(self, runner):
         policy = _make_policy(
             "name: target-enforce\nversion: '1'\ncompilation:\n  target:\n    enforce: copilot\n"
@@ -252,6 +260,20 @@ class TestCountRules:
 
 
 class TestStatusFoundOutcome:
+    def test_json_lists_pinned_dependency_allow_entries(self, runner):
+        entry = "owner/repo#" + "a" * 40
+        policy = _make_policy(f"dependencies:\n  allow:\n    - {entry}\n")
+        result_obj = PolicyFetchResult(policy=policy, source="org:contoso/.github", outcome="found")
+        with patch(
+            "apm_cli.commands.policy.discover_policy_with_chain",
+            return_value=result_obj,
+        ):
+            result = runner.invoke(policy_group, ["status", "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["pinned_dependency_allow_entries"] == [entry]
+        assert entry in data["rule_summary"][-1]
+
     def test_renders_found_outcome(self, runner):
         result_obj = PolicyFetchResult(
             policy=_rich_policy(),
