@@ -34,6 +34,7 @@ def _pin(package: PublishedPackage) -> str:
     return f"{package.slug}#{package.commit.sha}"
 
 
+@pytest.mark.req("req-pl-018")
 def test_commit_pins_gate_direct_transitive_install_and_ci_audit(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

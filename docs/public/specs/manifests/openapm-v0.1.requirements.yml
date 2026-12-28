@@ -295,6 +295,7 @@ requirements:
     keyword: MUST
     section: "6.4"
     conformance_class: governance
+    notes: "dependencies.allow entries use commit-aware set intersection for an exact literal package: an unpinned entry permits any commit, a package#<sha> entry permits only that commit, and each policy layer narrows the permitted commit set; null is transparent and other allow lists retain byte-exact set intersection"
   - id: req-pl-007
     keyword: MUST
     section: "6.3.1"

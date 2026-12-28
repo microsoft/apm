@@ -1829,6 +1829,9 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_dependency_allow_commit_pins_intersect_across_policy_layers[child-pin-narrows]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_dependency_allow_commit_pins_intersect_across_policy_layers[different-pins-block]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_dependency_allow_commit_pins_intersect_across_policy_layers[parent-pin-holds]",
         "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
         "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
         "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
@@ -1842,8 +1845,11 @@
       "keyword": "MUST",
       "section": "6.4",
       "status": "active",
-      "test_count": 8,
+      "test_count": 11,
       "tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_dependency_allow_commit_pins_intersect_across_policy_layers[child-pin-narrows]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_dependency_allow_commit_pins_intersect_across_policy_layers[different-pins-block]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_dependency_allow_commit_pins_intersect_across_policy_layers[parent-pin-holds]",
         "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
         "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
         "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
@@ -2054,6 +2060,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/integration/test_commit_pinned_dependency_policy_lifecycle.py::test_commit_pins_gate_direct_transitive_install_and_ci_audit",
         "tests/spec_conformance/test_policy_reqs.py::test_a_deny_naming_a_repository_denies_its_virtual_path_packages",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
@@ -2068,8 +2075,9 @@
       "keyword": "MUST",
       "section": "6.3.1",
       "status": "active",
-      "test_count": 8,
+      "test_count": 9,
       "tests": [
+        "tests/integration/test_commit_pinned_dependency_policy_lifecycle.py::test_commit_pins_gate_direct_transitive_install_and_ci_audit",
         "tests/spec_conformance/test_policy_reqs.py::test_a_deny_naming_a_repository_denies_its_virtual_path_packages",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
