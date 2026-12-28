@@ -577,7 +577,7 @@ def _resolve_dependencies(  # noqa: PLR0915 -- all resolution data must reach th
                     and _locked_reg.resolved_url
                     and _locked_reg.resolved_hash
                     and _locked_reg.version
-):
+                ):
                     from apm_cli.drift import detect_ref_change as _detect_ref_change
 
                     if not _detect_ref_change(dep_ref, _locked_reg, update_refs=False):
