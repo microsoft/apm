@@ -645,6 +645,23 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
     _check_scalars(data, errors)
     _check_str_lists(data, errors)
 
+    dependencies = data.get("dependencies")
+    allow = dependencies.get("allow") if isinstance(dependencies, dict) else None
+    if isinstance(allow, list):
+        for entry in allow:
+            if not isinstance(entry, str) or "#" not in entry:
+                continue
+            package, _, suffix = entry.rpartition("#")
+            if (
+                entry.count("#") != 1
+                or not package
+                or not re.fullmatch(r"[0-9a-fA-F]{40}", suffix)
+                or any(char in package for char in "*?[]")
+            ):
+                warnings.append(
+                    f"Invalid dependencies.allow commit pin '{entry}': expected a literal package followed by # and a full 40-character commit SHA; this entry matches nothing"
+                )
+
     mcp = data.get("mcp")
     if isinstance(mcp, dict):
         _warn_unknown_mcp_transports(mcp.get("transport"), warnings)

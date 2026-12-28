@@ -120,6 +120,23 @@ class TestValidatePolicy(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("custom_field", warnings[0])
 
+    def test_invalid_dependency_commit_pins_warn_and_name_entry(self):
+        entries = [
+            "owner/repo#main",
+            "owner/repo#v1.0.0",
+            "owner/repo#abc1234",
+            "owner/repo#^1.2.0",
+            f"owner/repo#main#{'a' * 40}",
+            f"owner/*#{'a' * 40}",
+        ]
+        errors, warnings = validate_policy({"dependencies": {"allow": entries}})
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), len(entries))
+        for entry, warning in zip(entries, warnings, strict=True):
+            self.assertIn(entry, warning)
+            self.assertIn("matches nothing", warning)
+
     def test_typo_and_wrong_typed_native_values_are_diagnosed(self):
         errors, warnings = validate_policy(
             {
