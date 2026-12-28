@@ -34,7 +34,7 @@ Only verbatim-deployed files can be exported: a local edit maps cleanly back to 
 
 Findings that belong to local path dependencies or to the project's own `.apm/` content are also skipped: their source already lives on disk, so the edit belongs there directly. A lockfile containing only local dependencies short-circuits before the replay.
 
-The replay is cache-only and read-only: it needs a lockfile and a populated `apm_modules/` (run `apm install` first) and never modifies the project tree, `apm.lock.yaml`, or `apm.yml`. Patch files are the only output, and `--out` may not point inside `apm_modules/`.
+The replay is cache-only and read-only: it needs a lockfile and a populated `apm_modules/` (run `apm install` first) and leaves deployed files, the package cache, and `apm.lock.yaml` unchanged. By default, export writes only patch files. `--out` may not point inside `apm_modules/`.
 
 The next `apm install` overwrites local edits to managed files. `apm audit` drift output and `apm install` both point at this command when they find such edits, so export first if you want to keep them.
 
@@ -43,8 +43,35 @@ The next `apm install` overwrites local edits to managed files. `apm audit` drif
 | Flag | Default | Description |
 |---|---|---|
 | `--out`, `-o DIR` | `patches` | Directory to write per-package `<pkg>@<ref>.patch` files into. Created if missing; only created when there is something to export. Must not point inside `apm_modules/`. |
-| `--dry-run` | off | List what would be exported (and what gets skipped, with reasons) without writing patch files. |
+| `--keep` | off | Register exported patches in the root `apm.yml`. The output directory must be inside the project. |
+| `--dry-run` | off | Preview exports, skipped files, and any registrations without writing artifacts or the manifest. |
 | `--verbose`, `-v` | off | Show detailed replay progress. Skipped files and their reasons are always listed. |
+
+## Register an export
+
+Run `apm export-patch --keep --dry-run` to check the proposed paths. Then run
+`apm export-patch --keep` to save the files and add entries like this to the
+project's `apm.yml`:
+
+```yaml
+patches:
+  - package: owner/repo
+    path: patches/owner__repo@main.patch
+```
+
+The package key must identify one direct remote dependency, without its
+revision. Each package and project-relative patch path can appear only once.
+Keep the patch files with the manifest in version control.
+
+**Registration does not apply patches during installation.** Save your edits
+before reinstalling. To apply a patch manually, use `git apply` in the source
+repository at the base recorded in the patch header.
+
+Export validates the batch and writes the manifest last. If interrupted,
+retry the same command with the same edits. It reuses identical artifacts and
+leaves conflicting files intact. To save changed edits for an already
+registered package, use `apm export-patch --out other-patches` and review the
+new diff separately.
 
 ## Exit codes
 
