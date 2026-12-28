@@ -1871,6 +1871,11 @@ def _audit_source_dependencies(
         return deps
     from ..deps.lockfile_support import locked_marketplace_sources, policy_source
 
+    locked_by_key = {row.get_unique_key(): row for row in lock.get_package_dependencies()}
+    for dep in deps:
+        if row := locked_by_key.get(dep.get_unique_key()):
+            dep.resolved_commit = row.resolved_commit
+
     # A marketplace declaration is judged as its locked verified source, as install judges it.
     verified = locked_marketplace_sources(lock)
     deps = [policy_source(dep, verified) for dep in deps]
@@ -1879,7 +1884,9 @@ def _audit_source_dependencies(
         if locked.depth <= 1 or locked.get_unique_key() in seen:
             continue
         seen.add(locked.get_unique_key())
-        deps.append(locked.to_dependency_ref())
+        dep = locked.to_dependency_ref()
+        dep.resolved_commit = locked.resolved_commit
+        deps.append(dep)
     return deps
 
 

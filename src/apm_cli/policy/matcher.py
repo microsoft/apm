@@ -323,11 +323,15 @@ def _first_matching_dependency_pattern(
             continue
         if not deny and "#" in path_pattern:
             path_pattern, approved_commit = path_pattern.rsplit("#", 1)
+            resolved_commit = getattr(dependency, "resolved_commit", None)
+            if resolved_commit is None:
+                resolved_commit = getattr(
+                    getattr(dependency, "resolved_reference", None), "resolved_commit", None
+                )
             if (
                 not re.fullmatch(r"[0-9a-fA-F]{40}", approved_commit)
                 or any(char in path_pattern for char in "*?[]")
-                or (getattr(dependency, "resolved_commit", None) or "").lower()
-                != approved_commit.lower()
+                or (resolved_commit or "").lower() != approved_commit.lower()
             ):
                 continue
         for prefix, canonical_ref in canonical_refs:

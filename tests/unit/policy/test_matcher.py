@@ -195,6 +195,21 @@ class TestCheckDependencyAllowed(unittest.TestCase):
         )
         self.assertTrue(allowed)
 
+    def test_allow_pin_reads_commit_from_resolved_reference(self):
+        class ResolvedDependency:
+            def __init__(self, reference):
+                self.reference = reference
+                self.resolved_reference = type("Resolved", (), {"resolved_commit": "a" * 40})()
+
+            def __getattr__(self, name):
+                return getattr(self.reference, name)
+
+        allowed, _reason = check_dependency_allowed(
+            ResolvedDependency(DependencyReference.parse("contoso/lib")),
+            DependencyPolicy(allow=(f"contoso/lib#{'a' * 40}",)),
+        )
+        self.assertTrue(allowed)
+
     def test_no_rules_everything_allowed(self):
         policy = DependencyPolicy()
         allowed, reason = check_dependency_allowed(
