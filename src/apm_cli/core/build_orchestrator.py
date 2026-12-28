@@ -394,16 +394,19 @@ def _stage_native_files(folder: Path) -> StagedEntry:
     """The native files ``apm pack --format plugin`` generates for *folder*, from private storage."""
     from ..bundle.packer import pack_bundle
     from ..marketplace.local_publication import NATIVE_FILES, StagedEntry
+    from .plugin_manifest import plugin_manifest_notes_once
 
     with tempfile.TemporaryDirectory(prefix="apm-local-publication-") as scratch:
         logger = _EntryLogger()
-        staged = pack_bundle(
-            folder,
-            Path(scratch),
-            fmt=BundleFormat.CLAUDE_PLUGIN,
-            logger=logger,
-            read_only_lockfile=True,
-        )
+        # One note scope per entry: a shared one shows an identical warning for the first entry only.
+        with plugin_manifest_notes_once():
+            staged = pack_bundle(
+                folder,
+                Path(scratch),
+                fmt=BundleFormat.CLAUDE_PLUGIN,
+                logger=logger,
+                read_only_lockfile=True,
+            )
         bundle = Path(staged.bundle_path)
         return StagedEntry(
             files={

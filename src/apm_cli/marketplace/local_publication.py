@@ -19,6 +19,7 @@ from ..utils.atomic_io import atomic_write_text, umask_file_mode
 from ..utils.normalization import _normalize_line_endings
 from ..utils.path_security import NotRegularFileError, has_symlink_component, read_regular_or_none
 from ..utils.paths import relative_posix
+from ..utils.realpath_win import release_held
 from .errors import MarketplaceError
 
 if TYPE_CHECKING:
@@ -151,7 +152,8 @@ def plan_local_publication(
             continue
         try:
             staged = stage(folder)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, TypeError) as exc:
+            # TypeError: an authored plugin.json that is not an object fails the exporter's copy
             refused.append(f"{shown} [{(str(exc).splitlines() or [type(exc).__name__])[0]}]")
             continue
         warnings.extend(f"{shown}: {warning}" for warning in staged.warnings)
@@ -189,12 +191,14 @@ def plan_local_publication(
 def _create(root: Path, file: PlannedFile) -> None:
     """Create *file* exclusively, refusing when a link has appeared on its route since the plan.
 
-    The route is checked before anything is staged, so a swapped folder is never
-    written through, and again right before the staged file is published.
+    The route is checked before anything is staged and again right before the staged
+    file is published.
     """
     destination = root.joinpath(*file.path.split("/"))
 
     def unlinked() -> bool:
+        # Where no kernel resolve form applies, a remembered link-free proof would hide a swap.
+        release_held(destination.parent)
         return not has_symlink_component(root, destination)
 
     if not unlinked():

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from apm_cli.core.build_orchestrator import _stage_native_files
+from apm_cli.core.invocation_memo import invocation_scope
+from apm_cli.core.plugin_manifest import plugin_manifest_notes_once
 from apm_cli.marketplace.local_publication import (
     CHECK,
     DRY_RUN,
@@ -19,6 +24,7 @@ from apm_cli.marketplace.local_publication import (
     plan_local_publication,
     publish,
 )
+from apm_cli.utils import realpath
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-pack-plugin-manifests")]
 
@@ -243,8 +249,9 @@ def test_publish_never_writes_through_a_folder_swapped_for_a_link_after_the_plan
     assert list(outside.rglob("*")) == [outside / "a"]
 
 
+@pytest.mark.parametrize("proof", ["fresh-walk", "cached-link-free-proof"])
 def test_publish_discards_a_staged_file_when_the_folder_is_swapped_while_it_is_written(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proof: str
 ) -> None:
     folder = _plugin(tmp_path)
     outside = tmp_path / "outside"
@@ -263,8 +270,17 @@ def test_publish_discards_a_staged_file_when_the_folder_is_swapped_while_it_is_w
         PUBLISH, (replace(planned, content=SwapsTheFolderWhenDecoded(planned.content)),)
     )
 
-    with pytest.raises(LocalPublicationError, match=r"a link or junction appeared"):
-        publish(tmp_path, plan)
+    with contextlib.ExitStack() as command:
+        if proof == "cached-link-free-proof":
+            if sys.platform == "win32":
+                pytest.skip("Windows keeps no link-free proofs")
+            # Off Linux a command remembers the entry folder it resolved as link-free.
+            monkeypatch.setattr(realpath, "_FAST", False)
+            command.enter_context(invocation_scope())
+            realpath.resolve_path(folder / "plugin.json")
+            assert realpath.proven_link_free(folder)
+        with pytest.raises(LocalPublicationError, match=r"a link or junction appeared"):
+            publish(tmp_path, plan)
 
     assert list(outside.iterdir()) == []
 
@@ -277,3 +293,36 @@ def test_a_dry_run_or_a_check_writes_nothing(tmp_path: Path, mode: str) -> None:
 
     assert created == []
     assert not (folder / "plugin.json").exists()
+
+
+def _entry_with_a_secret(root: Path, name: str) -> Path:
+    folder = _plugin(root, name)
+    (folder / "apm.yml").write_text(
+        f"name: {name}\nversion: 1.0.0\ndescription: d\nlicense: MIT\n"
+        "dependencies:\n  mcp:\n    - name: srv\n      registry: false\n"
+        "      transport: stdio\n      command: echo\n"
+        "      env:\n        API_KEY: sk-live-abcdef0123456789\n",
+        encoding="utf-8",
+    )
+    return folder
+
+
+def test_every_entry_reports_the_credentials_withheld_from_its_mcp_servers(tmp_path: Path) -> None:
+    entries = [_entry_with_a_secret(tmp_path, name) for name in ("a", "b")]
+
+    with plugin_manifest_notes_once():  # one pack run is one note scope
+        staged = [_stage_native_files(folder) for folder in entries]
+
+    assert all(any("srv.env" in warning for warning in entry.warnings) for entry in staged)
+
+
+def test_an_authored_plugin_json_that_is_not_an_object_refuses_its_entry_by_name(
+    tmp_path: Path,
+) -> None:
+    folder = _plugin(tmp_path)
+    (folder / "plugin.json").write_text("null\n", encoding="utf-8")
+
+    with pytest.raises(LocalPublicationError, match=r"nothing was written: plugins/a \["):
+        plan_local_publication(
+            tmp_path, [_entry("./plugins/a")], PUBLISH, stage=_stage_native_files
+        )

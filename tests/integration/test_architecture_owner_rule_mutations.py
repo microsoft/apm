@@ -2253,8 +2253,8 @@ def test_update_intent_runs_inside_the_catalog_freshness_envelope(
         ),
         (
             "src/apm_cli/bundle/plugin_exporter.py",
-            "    root_mcp = _collect_mcp(project_root)",
-            "    root_mcp = _collect_mcp(project_root, exclude_apm_managed=False)",
+            "    root_mcp = _collect_mcp(project_root, logger=logger)",
+            "    root_mcp = _collect_mcp(project_root, logger=logger, exclude_apm_managed=False)",
         ),
     ],
 )

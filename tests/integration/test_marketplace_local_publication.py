@@ -10,6 +10,7 @@ drifted file and only notes a missing one.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -353,3 +354,48 @@ def test_json_reports_a_refusal_and_a_drift_as_errors_without_a_new_key(
     assert "plugins/plugin-a/hooks.json" in refused["errors"][0]["message"]
     assert [error["code"] for error in drifted["errors"]] == ["local_plugin_drift"]
     assert "plugins/plugin-a/hooks.json" in drifted["errors"][0]["message"]
+
+
+def test_an_entry_folder_that_links_outside_the_project_is_refused_and_the_target_is_untouched(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    root = _market(world, "linked")
+    plugin, outside = root / "plugins" / "plugin-a", tmp_path / "outside"
+    shutil.move(plugin, outside)
+    try:
+        os.symlink(outside, plugin, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available")
+    before = tree_bytes(outside)
+
+    result = world.apm(root, *PUBLISH, expect=1)
+
+    assert "plugins/plugin-a [path is a link or junction]" in output(result), evidence(result)
+    assert tree_bytes(outside) == before, evidence(result)
+
+
+def test_every_entry_reports_the_credentials_withheld_from_its_mcp_servers_in_json(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path)
+    root = _market(world, "secrets")
+    plugins = root / "plugins"
+    manifest = load_yaml(plugins / "plugin-a" / "apm.yml")
+    manifest["dependencies"]["mcp"][0]["env"] = {"API_KEY": "sk-live-abcdef0123456789"}
+    dump_yaml(manifest, plugins / "plugin-a" / "apm.yml")
+    shutil.copytree(plugins / "plugin-a", plugins / "plugin-b")
+    dump_yaml({**manifest, "name": "plugin-b"}, plugins / "plugin-b" / "apm.yml")
+    market = load_yaml(root / "apm.yml")
+    market["marketplace"]["packages"].append(
+        {"name": "plugin-b", "source": "./plugins/plugin-b", "version": "1.0.0"}
+    )
+    dump_yaml(market, root / "apm.yml")
+
+    reported = json.loads(world.apm(root, *PUBLISH, "--json").stdout)
+
+    withheld = [warning for warning in reported["warnings"] if "srv.env" in warning]
+    assert [warning.split(":")[0] for warning in withheld] == [
+        "plugins/plugin-a",
+        "plugins/plugin-b",
+    ]
