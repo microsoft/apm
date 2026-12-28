@@ -14,9 +14,10 @@ rather than duplicate it.  The gate phase adds pipeline-specific wiring
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -431,12 +432,35 @@ def enforced_entry_policy(
 
 
 def identity_policy_denial(dependency, policy) -> str | None:
-    """The reason *policy* refuses *dependency* by identity, else ``None``."""
+    """The reason *policy* refuses *dependency* before commit resolution, else ``None``.
+
+    A valid commit-pinned allow entry permits its literal package through this
+    identity-only prefetch check. The resolved commit is checked by the later
+    policy gate before materialization. Invalid pins remain inert here.
+    """
     if policy is None:
         return None
     from .matcher import check_dependency_allowed
 
-    allowed, reason = check_dependency_allowed(dependency, policy.dependencies)
+    allow = policy.dependencies.allow
+    if allow is not None:
+        identity_allow = []
+        for entry in allow:
+            package, marker, commit = entry.rpartition("#")
+            if (
+                marker
+                and entry.count("#") == 1
+                and package
+                and not any(char in package for char in "*?[]")
+                and re.fullmatch(r"[0-9a-fA-F]{40}", commit)
+            ):
+                identity_allow.append(package)
+            else:
+                identity_allow.append(entry)
+        dependencies = replace(policy.dependencies, allow=tuple(identity_allow))
+    else:
+        dependencies = policy.dependencies
+    allowed, reason = check_dependency_allowed(dependency, dependencies)
     return None if allowed else reason
 
 
