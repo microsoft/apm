@@ -375,7 +375,7 @@ def _render_summary(audit: AuditReport, logger) -> None:
             f"{affected} file(s) -- unusual characters (use --verbose to see)"
         )
     elif not any(entry.status == "incomplete" for entry in coverage):
-        if audit.passed:
+        if audit.passed and audit.complete:
             logger.success(f"{audit.files_scanned} file(s) scanned -- no issues found")
         else:  # drift, or a drift check that did not run: claim only the scan (#7591)
             logger.progress(f"{audit.files_scanned} file(s) scanned -- no hidden characters found")
@@ -1695,6 +1695,7 @@ def _audit_content_scan(
         coverage=coverage,
         drift_findings=tuple(drift_findings),
         not_run=drift_not_run,
+        drift_failed=drift_failed,
     )
 
     if effective_format == "text":
