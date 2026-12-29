@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 
 import pytest
 
 from apm_cli.install.local_bundle_pending import (
+    _sources_unreadable,
     drop_bundle_exec_type,
     mark_bundle_retiring,
     record_bundle_executables,
+    recorded_sources,
     retiring_bundle_slugs,
 )
 
@@ -141,3 +145,72 @@ def test_skipped_bundle_file_lines_read_the_lock_once_per_version(
     assert len(reads) == 2, reads
     assert lines[0].startswith("Skipped "), lines
     assert all("APM has no record of the bytes" in line for line in lines[1:]), lines
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX named pipes")
+def test_a_kept_sources_file_that_is_a_fifo_reads_as_empty_without_waiting(
+    tmp_path: Path,
+) -> None:
+    """A FIFO where the keyless sources file goes selects nothing and is never
+    waited on: the read returns at once, and the FIFO is left in place."""
+    fifo = tmp_path / ".apm-local" / "local-bundle-sources.json"
+    fifo.parent.mkdir()
+    os.mkfifo(fifo)
+    found: list[dict] = []
+    reader = threading.Thread(
+        target=lambda: found.append(recorded_sources(tmp_path, tmp_path)), daemon=True
+    )
+
+    reader.start()
+    reader.join(timeout=10)
+    blocked = reader.is_alive()
+    if blocked:  # release the reader so the run can end
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(timeout=10)
+
+    assert not blocked, "the read waited on the FIFO"
+    assert found == [{}]
+    assert fifo.exists() and not fifo.is_file()
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ("missing", None),
+        ("not-a-folder", None),
+        ("readable", None),
+        ("unsearchable", "Permission denied"),
+    ],
+)
+def test_only_a_missing_kept_sources_file_reads_as_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, expected: str | None
+) -> None:
+    """A folder that cannot be searched hides the kept-source file without removing it:
+    its status error refuses like a read error; only a missing file, or a state folder
+    that is a file, reads as no record (#7277 review 5054967516)."""
+    import errno
+
+    sources = tmp_path / ".apm-local" / "local-bundle-sources.json"
+    if state == "not-a-folder":
+        sources.parent.write_text("", encoding="utf-8")
+    elif state != "missing":
+        sources.parent.mkdir()
+        sources.write_text('{"workspaces": {}}', encoding="utf-8")
+    if state == "unsearchable":
+        lstat = os.lstat
+
+        def denied(path, *args, **kwargs):
+            if Path(path) == sources:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", denied)
+
+    assert _sources_unreadable(tmp_path) == expected
+    # The status check never rewrites or removes the record.
+    if state == "missing":
+        assert not sources.exists()
+    elif state == "not-a-folder":
+        assert sources.parent.read_text(encoding="utf-8") == ""
+    else:
+        assert sources.read_text(encoding="utf-8") == '{"workspaces": {}}'

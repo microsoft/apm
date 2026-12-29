@@ -66,7 +66,14 @@ class CompiledOutputLinkError(OSError):
 
 
 class CompiledOutputSpecialFileError(OSError):
-    """Raised before any read when a compiled output path is not a regular file (#5187)."""
+    """Raised before any read when a compiled output path is not a regular file (#5187).
+
+    *refusal* is the message without its remedy, for a caller that prints its own (#7554).
+    """
+
+    def __init__(self, message: str, *, refusal: str | None = None) -> None:
+        super().__init__(message)
+        self.refusal = message if refusal is None else refusal
 
 
 def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:
@@ -99,12 +106,12 @@ def refuse_unsafe_output(path: Path, base_dir: Path, *, managed: bool) -> None:
         raise CompiledOutputSpecialFileError(special_file_refusal(shown))
 
 
-def special_file_refusal(shown: str) -> str:
-    """The refusal every compiled output path that is not a regular file shows (#5187)."""
-    return (
-        f"Refusing to compile: {shown} is not a regular file "
-        "(a FIFO, socket, device or directory), so it was not read."
-    )
+def special_file_refusal(
+    shown: str, action: str = "compile", kind: str = "a FIFO, socket, device or directory"
+) -> str:
+    """The refusal a path that is not a regular file shows: compile output (#5187), or a path
+    install reads or writes, with ``action="install"`` and the *kind* found there (#7554)."""
+    return f"Refusing to {action}: {shown} is not a regular file ({kind}), so it was not read."
 
 
 def output_error_message(action: str, path: Path, exc: Exception) -> str:

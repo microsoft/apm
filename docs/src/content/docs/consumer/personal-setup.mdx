@@ -43,13 +43,29 @@ may change.
    [i] Preview it in a checkout with: apm profile apply review --dry-run
    ```
 
-2. **Ignore the destination.** In the team checkout, after `apm install` has
-   run, tell git to ignore your skill folders. APM never writes ignore rules
-   for you:
+2. **Ignore every destination.** In the team checkout, after `apm install` has
+   run, tell git to ignore your skill folder *in each skill folder the team's
+   install deploys to*. A team whose harnesses use different skill folders (for
+   example `copilot,claude`) writes the same skill to each of them:
+   `apm profile apply review --dry-run` names every destination it would write,
+   and `apm profile apply` refuses any that Git does not ignore. APM never
+   writes ignore rules for you:
 
    ```bash frame="terminal"
-   echo '.claude/skills/my-review/' >> .git/info/exclude
+   printf '.claude/skills/my-review/\n' >> "$(git rev-parse --git-path info/exclude)"
+   printf '.agents/skills/my-review/\n' >> "$(git rev-parse --git-path info/exclude)"
    ```
+
+   `git rev-parse --git-path info/exclude` resolves the file in a linked Git
+   worktree too, where `.git` is a file rather than a folder.
+
+   A Claude-only team needs the first line only; the second is what a
+   `copilot,claude` team (the [quickstart](../../quickstart/) default) needs.
+
+   If a destination is not ignored yet, the dry run refuses instead of listing
+   it, naming the folder (`<dir>: not ignored by Git`). Add that folder's rule
+   and run the preview again. Several harnesses can share one skill folder, so
+   the rules are not one per harness.
 
 3. **Preview.**
 
@@ -60,6 +76,7 @@ may change.
    ```text frame="none"
    [i] Dry run: applying profile 'review' would write:
      .claude/skills/my-review  (skill my-review from /home/you/skills/my-review)
+     .agents/skills/my-review  (skill my-review from /home/you/skills/my-review)
    [i] Nothing was written.
    ```
 
@@ -72,16 +89,29 @@ may change.
 
    ```text frame="none"
      .claude/skills/my-review
+     .agents/skills/my-review
    [+] Applied profile 'review': 1 skill(s) to this checkout only.
    [i] Undo with: apm profile reset review
    ```
 
-5. **Check.** `apm list` shows your copies next to the team's, and
-   `git status` stays clean:
+5. **Check.** `apm list` shows your copies next to the team's, and `git status`
+   stays clean. It builds its sections from the copies it knows about, not
+   only the ones your profile wrote, so a folder with no copy on disk or in the
+   lockfile has no section, even when the team targets it. The dry run in
+   step 3, not the presence of a folder here, is what identifies this profile's
+   destinations.
+   Several harnesses can share one folder, so the number of sections is not the
+   number of harnesses:
 
    ```text frame="none"
-   Harnesses: claude; profile: personal:review
+   Harnesses: claude, copilot; profile: personal:review
    ...
+   ./.agents/skills (2 copies)
+     NAME        KIND   SCOPE    STATUS                                 PACKAGE@PIN
+     my-review   skill  project  locked                             personal:review
+     team-style  skill  project  locked                            ./team-pkg@1.0.0
+
+   ./.claude/skills (2 copies)
      NAME        KIND   SCOPE    STATUS                                 PACKAGE@PIN
      my-review   skill  project  locked                             personal:review
      team-style  skill  project  locked                            ./team-pkg@1.0.0
@@ -101,8 +131,9 @@ apm profile reset review
 ```
 
 ```text frame="none"
+  .agents/skills/my-review/SKILL.md
   .claude/skills/my-review/SKILL.md
-[+] Reset review: removed 1 file(s), kept 0.
+[+] Reset review: removed 2 file(s), kept 0.
 ```
 
 Reset removes only files you have not edited since the apply, names any file

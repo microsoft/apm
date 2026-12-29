@@ -19,13 +19,14 @@ from __future__ import annotations
 import filecmp
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.invocation_memo import memoized_per_invocation
 from apm_cli.deps.carried_license import is_license_file_name
+from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.content_hash import compute_file_hash
 
@@ -153,6 +154,66 @@ def _rendered_members(
     return expected
 
 
+def keep_shipped_members(
+    integrator: Any,
+    source: Path,
+    destination: Path,
+    ignore: Callable[[str, list[str]], list[str]],
+    rows: Collection[str],
+) -> None:
+    """Keep each shipped file of a folder kept as the user's that stays this package's (#7697).
+
+    A member the lock records is kept, unless a personal harness writes the folder and the
+    row is the team lockfile's: the team's rules decide it (the lock wins). A member
+    without a row is recorded again when this installation's trusted receipt vouches
+    for the bytes it holds (the trust of :func:`skill_tree_baselines`), so the lock
+    claims it again. A file with neither, such as one of the user's own, is never kept
+    or recorded.
+    """
+    from apm_cli.core.deployment_personal import team_row_under_personal_write
+    from apm_cli.install.skill_winners import keeps_skipped_member
+
+    session = integrator._materialization_session
+    targets = integrator._skill_targets or ()
+    owned_baseline = own_receipt_baseline(session, integrator._skill_current_owner)
+    shipped = _rendered_members(
+        source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
+    )
+    for member in shipped:
+        if not member.is_file() or not keeps_skipped_member(integrator, member):
+            continue
+        entry = integrator._skill_path_entry(member, session.root)
+        if entry in rows:
+            if not team_row_under_personal_write(session, entry):
+                integrator._skill_member_skipped(member)
+            continue
+        digest = owned_baseline(member, targets)
+        if digest and compute_file_hash(member) == digest:
+            integrator._skill_session_hashes[entry] = digest
+            integrator._skill_files.append(member)
+
+
+def own_receipt_baseline(
+    session: Any, owner: str | None
+) -> Callable[[Path, Sequence[Any]], str | None]:
+    """The session's baseline, trusted only for a receipt *owner* holds (#7990).
+
+    A rowless member is recovered into the package being installed only on that
+    package's own receipt: another package's receipt for the same path (two packages
+    shipping one skill name) never moves the file into this package's lock row. Each
+    member is one index lookup (:func:`receipt_owned`), never a scan of every receipt.
+    """
+    from apm_cli.core._deployment_queries import receipt_owned
+
+    def baseline(path: Path, targets: Sequence[Any]) -> str | None:
+        digest = session.baseline(path, targets)
+        if digest is None or owner is None or receipt_owned(session, path, owner) is None:
+            return None
+        return digest
+
+    return baseline
+
+
 def kept_copy_is_stale(
     source: Path,
     destination: Path,
@@ -263,6 +324,63 @@ def tree_equals_install_output(
     )
 
 
+def trusted_output(
+    integrator: Any,
+    source: Path,
+    destination: Path,
+    ignore: Callable[[str, list[str]], list[str]],
+    rows: Collection[str] | None,
+    targets: Sequence[Any] | None = None,
+    **scope: Any,
+) -> bool:
+    """Whether *destination* holds this install's output and its copy would accept it (#7697).
+
+    Besides equal bytes, every member a lock *row* claims needs the baseline the copy
+    path trusts: this installation's receipt naming its current bytes, or the whole-tree
+    adoption of :func:`skill_tree_baselines`. Without one (a fresh clone with rows
+    missing) the folder is kept rather than refused; an unclaimed equal tree is adopted
+    (#3994).
+    """
+    if not tree_equals_install_output(integrator, source, destination, ignore):
+        return False
+    session = integrator._materialization_session
+    if session is None or rows is None:
+        return True
+    root, wanted = session.root, targets or integrator._skill_targets or ()
+
+    def encode(path: Path) -> str:
+        # Preflight runs before the integrator holds its targets; use the caller's.
+        if wanted:
+            return deployed_path_entry(path, root, wanted)
+        return integrator._skill_path_entry(path, root)
+
+    folder = encode(destination)
+
+    def claimed(path: Path) -> bool:
+        member = encode(path)
+        return member in rows or (path == destination / "SKILL.md" and folder in rows)
+
+    adopted = skill_tree_baselines(
+        integrator,
+        source,
+        destination,
+        ignore=ignore,
+        owned=claimed,
+        force=False,
+        targets=targets,
+        **scope,
+    )
+    shipped = _rendered_members(
+        source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
+    )
+    return all(
+        not claimed(path)
+        or path in adopted
+        or session.baseline(path, wanted) == compute_file_hash(path)
+        for path in shipped
+    )
+
+
 def adoption_baselines(
     source: Path,
     destination: Path,
@@ -296,15 +414,23 @@ def adoption_baselines(
     return {path: compute_file_hash(path) for path in members}
 
 
-def all_files_receipted(destination: Path, held: Callable[[Path], bool]) -> bool:
-    """Return whether every file under *destination* still holds its receipted bytes."""
+def all_files_receipted(
+    destination: Path, held: Callable[[Path], bool], files: list[Path] | None = None
+) -> bool:
+    """Return whether every file under *destination* still holds its receipted bytes.
+
+    *files*, when given, collects the files the one walk visits.
+    """
     if destination.is_symlink() or not destination.is_dir():
         return True
-    return all(
-        not (Path(directory) / name).is_symlink() and held(Path(directory) / name)
-        for directory, _directories, filenames in os.walk(destination)
-        for name in filenames
-    )
+    for directory, _directories, filenames in os.walk(destination):
+        for name in filenames:
+            path = Path(directory) / name
+            if path.is_symlink() or not held(path):
+                return False
+            if files is not None:
+                files.append(path)
+    return True
 
 
 def installing_commit(package_info: Any) -> str | None:
@@ -563,7 +689,18 @@ def skill_tree_baselines(
         return session.baseline(path, targets)
 
     reclaimed = reclaimed_members(integrator, source, destination, ignore=ignore, owner=owner)
-    if all_files_receipted(destination, session.receipt_held):
+    receipted: list[Path] = []
+    if all_files_receipted(destination, session.receipt_held, receipted):
+        # A shipped member the deployments ledger still vouches for stays this
+        # package's, even when its deployed_files row is gone (#7697).
+        rowless = [path for path in receipted if not owned(path)]
+        if rowless:
+            shipped = _rendered_members(
+                source, destination, walk_source=integrator.walk_source_tree, ignore=ignore
+            )
+            own = own_receipt_baseline(session, owner)
+            vouched = {path: own(path, targets) for path in rowless if path in shipped}
+            reclaimed = {path: digest for path, digest in vouched.items() if digest} | reclaimed
         return reclaimed
     return {
         **_render_baselines(

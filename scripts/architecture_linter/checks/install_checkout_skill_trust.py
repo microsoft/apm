@@ -39,7 +39,7 @@ def check_skill_adoption_trusted_receipt(provider: FactsProvider) -> tuple[Viola
         GUARD_TRUSTED_RECEIPT,
         {
             _ADOPTION: (
-                "if all_files_receipted(destination, session.receipt_held):",
+                "if all_files_receipted(destination, session.receipt_held, receipted):",
                 "return session.baseline(path, targets)",
                 "if receipted is not None and compute_file_hash(target) == receipted:",
             ),

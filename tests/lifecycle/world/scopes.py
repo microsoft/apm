@@ -3,12 +3,15 @@
 Scopes: ``project`` (the default world), ``user`` (deploys under HOME, the
 user manifest and approvals under APM_HOME = HOME/.apm), ``user`` with
 APM_HOME outside HOME (``apm_home_outside_home``) and ``user`` with a space in
-the home folder name (``spaced_home``).
+the home folder name (``spaced_home``). World factor ROOTLINK: a harness user
+root that is a link (``link_user_root``), whose folder may then become an
+installed package's folder (``root_into_package``, #7355).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +21,7 @@ from pathlib import Path
 
 import yaml
 
+from apm_cli.integration.user_root_paths import USER_ROOT_VARIABLES
 from tests.lifecycle.driver import driver_command, driver_env
 from tests.lifecycle.world import registry, routes
 from tests.lifecycle.world.contract import World
@@ -62,7 +66,66 @@ def spaced_home(world: World, name: str = "John Doe") -> World:
         apm_home=moved(world.apm_home),
         env=env,
         user_cwd=moved(world.user_cwd) if world.user_cwd else None,
+        watched={key: moved(path) for key, path in world.watched.items()},
     )
+
+
+# ROOTLINK: where a user root's folder lives. ``outside`` and ``home`` configure the
+# root as a link under HOME to that folder; ``plain`` configures the folder itself.
+ROOT_FOLDERS = ("outside", "home", "plain")
+
+
+def link_user_root(world: World, target: str, where: str) -> tuple[Path, Path]:
+    """Point *target*'s user-root variable at a root; return ``(root, its folder)``.
+
+    ``outside``: ``HOME/<target>-link`` links to ``<world>/elsewhere/<target>-real``;
+    ``home``: the link's folder is ``HOME/dotfiles/<target>-real``; ``plain``: the root
+    is the regular folder ``<world>/outside/<target>``. A folder outside HOME is added
+    to ``world.watched``, so Law C sees every byte written there.
+    """
+    variable = USER_ROOT_VARIABLES[target]
+    assert not variable.xdg_subdir, f"{target}: an XDG root names a subfolder"
+    if where == "plain":
+        root = folder = world.root / "outside" / target
+    elif where in ("outside", "home"):
+        base = world.home / "dotfiles" if where == "home" else world.root / "elsewhere"
+        folder = base / f"{target}-real"
+        root = world.home / f"{target}-link"
+    else:
+        raise ValueError(f"where must be one of {ROOT_FOLDERS}, got {where!r}")
+    folder.mkdir(parents=True)
+    (folder / "user-own.txt").write_text("mine\n", encoding="ascii")
+    if root != folder:
+        link_relative(root, folder)
+    world.watched[f"root-{target}"] = folder
+    world.env[variable.env_var] = str(root)
+    return root, folder
+
+
+def link_relative(link: Path, folder: Path) -> None:
+    """Make *link* a relative link to *folder*, so a cloned world's link reaches its
+    own copy of the folder (and Law C keeps watching it), never the original world."""
+    link.symlink_to(os.path.relpath(folder, link.parent), target_is_directory=True)
+
+
+def root_into_package(world: World, root: Path) -> Path:
+    """Make the folder *root* reaches an installed package's folder (an ``apm.yml``);
+    return that folder. A regular *root* is first moved into ``<world>/elsewhere``
+    and replaced by a link to it: a root moved into a package after install."""
+    if root.is_symlink():
+        package = Path(os.path.realpath(root))
+    else:
+        package = world.root / "elsewhere" / f"pkg-{root.name}"
+        package.parent.mkdir(parents=True, exist_ok=True)
+        root.rename(package)
+        link_relative(root, package)
+        world.watched = {k: v for k, v in world.watched.items() if v != root}
+        world.watched[f"package-{root.name}"] = package
+        # The link itself sits outside every root: watch its folder too, so Law C
+        # compares the link entry (a rewrite to an equivalent target is a write).
+        world.watched[f"link-{root.name}"] = root.parent
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="ascii")
+    return package
 
 
 def use_policy(world: World, variant: str, host: str = "github") -> None:

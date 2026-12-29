@@ -8,7 +8,9 @@ import re
 from scripts.architecture_linter.checks.install_deployment_shared import (
     _duplicate_definition_lines,
     _facts_for,
+    _line_findings,
     _present,
+    _python_paths,
     _summary,
 )
 from scripts.architecture_linter.facts import FactsProvider
@@ -23,14 +25,24 @@ def check_skill_adoption_baseline(provider: FactsProvider) -> tuple[Violation, .
     required = {
         _OWNER: (
             "def installing_commit(",
+            "if not tree_equals_install_output(integrator, source, destination, ignore):",
             "return LockedSkillSources(fetch, locked_commit)",
             "locked = locked_sources.plan(owner, plan, targets, commit)",
             "owner, commit = integrator._skill_current_owner, integrator._skill_current_commit",
+            # A rowless member is recovered only on the installing package's receipt (#7990).
+            "digest = owned_baseline(member, targets)",
+            "vouched = {path: own(path, targets) for path in rowless if path in shipped}",
+            "if digest is None or owner is None or receipt_owned(session, path, owner) is None:",
         ),
-        "src/apm_cli/integration/skill_preflight.py": ("commit=installing_commit(package_info),",),
+        "src/apm_cli/integration/skill_preflight.py": (
+            "commit=installing_commit(package_info),",
+            "and not trusted_output(",
+        ),
         "src/apm_cli/integration/skill_integrator.py": (
             "self._skill_current_commit = installing_commit(package_info)",
             "adopted = skill_tree_baselines(",
+            "and not trusted_output(rewriter, sub_skill_path, target, ignore, managed_files)",
+            "unchanged = may_adopt and trusted_output(",
         ),
         "src/apm_cli/install/pipeline.py": ("locked = locked_skill_sources(ctx)",),
     }
@@ -64,11 +76,34 @@ def check_skill_adoption_baseline(provider: FactsProvider) -> tuple[Violation, .
             rule_id=GUARD_SKILL_ADOPTION_BASELINE,
             prefix="src/apm_cli/",
             pattern=re.compile(
-                r"^def (skill_tree_baselines|locked_skill_sources|installing_commit)\("
+                r"^def (skill_tree_baselines|locked_skill_sources|installing_commit"
+                r"|trusted_output|tree_equals_install_output)\("
             ),
             owner=_OWNER,
             message="Receipt-less skill adoption baselines have one owner",
             respect_exempt=False,
         )
     )
+    # A kept skill folder is trusted only through trusted_output (#7697): bytes equal to
+    # the install's output AND the baseline the copy path trusts; no caller asks the
+    # equality alone.
+    for path in _python_paths(provider, "src/apm_cli/"):
+        if path == _OWNER:
+            continue
+        facts, missing = _facts_for(provider, path, GUARD_SKILL_ADOPTION_BASELINE)
+        failures.extend(missing)
+        if not missing:
+            failures.extend(
+                _line_findings(
+                    facts,
+                    path,
+                    GUARD_SKILL_ADOPTION_BASELINE,
+                    _EQUALITY_ALONE,
+                    "A kept skill folder's trust routes through skill_adoption.trusted_output",
+                    respect_exempt=False,
+                )
+            )
     return tuple(failures)
+
+
+_EQUALITY_ALONE = re.compile(r"\btree_equals_install_output\(")

@@ -204,6 +204,7 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
     from apm_cli.install.mcp.collision_preflight import _Silent
     from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
     from apm_cli.install.template import effective_allow_map
+    from apm_cli.native_plugins.scopes import native_routes
 
     filters = getattr(ctx, "lsp_preflight", None)
     if not isinstance(filters, LspPreflight):
@@ -228,7 +229,7 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         executable_context=(effective_allow_map(ctx), True),
         no_policy=ctx.no_policy,
         # A native plugin this run declares loads its servers itself (#4956).
-        claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
+        claude_native_keys=native_routes(getattr(ctx, "claude_native_keys", None)),
     )
     if not prepared.dependencies:
         return ()

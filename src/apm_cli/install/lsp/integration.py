@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.lsp import LSPDependency
+    from apm_cli.native_plugins.scopes import NativeRoutes
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 _log = logging.getLogger(__name__)
@@ -655,7 +656,7 @@ def prepare_lsp_integration(  # noqa: PLR0913
     diagnostics: "DiagnosticCollector | None" = None,
     executable_context: tuple[dict[str, dict[str, bool]] | None, bool] = (None, False),
     no_policy: bool = False,
-    claude_native_keys: frozenset[str] = frozenset(),
+    claude_native_keys: "NativeRoutes | None" = None,
 ) -> PreparedLspIntegration:
     """Collect trusted declarations once before native-service reconciliation."""
     from apm_cli.integration.lsp_integrator import LSPIntegrator

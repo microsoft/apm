@@ -57,6 +57,7 @@ from apm_cli.core.scope import manifest_file
 from apm_cli.deps.virtual_file import materialize_virtual_file_package, virtual_file_subdirectory
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.security.gate import is_vcs_metadata_name
+from apm_cli.utils.file_ops import refuse_special_file
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -477,14 +478,14 @@ def _copy_tree_dereferencing_validated(
                 _copy_tree_dereferencing_validated(
                     resolved, dst_entry, pkg_root, _visited=_visited | {resolved}
                 )
-                _copy_owner_writable(resolved, dst_entry, shutil.copystat)
+                _copy_owner_writable(resolved, dst_entry, shutil.copystat, pkg_root)
             else:
-                _copy_owner_writable(resolved, dst_entry, shutil.copy2)
+                _copy_owner_writable(resolved, dst_entry, shutil.copy2, pkg_root)
         elif entry.is_dir():
             _copy_tree_dereferencing_validated(entry, dst_entry, pkg_root, _visited=_visited)
-            _copy_owner_writable(entry, dst_entry, shutil.copystat)
+            _copy_owner_writable(entry, dst_entry, shutil.copystat, pkg_root)
         else:
-            _copy_owner_writable(entry, dst_entry, shutil.copy2)
+            _copy_owner_writable(entry, dst_entry, shutil.copy2, pkg_root)
 
 
 def _resolves_into_vcs_metadata(target: Path, pkg_root: Path) -> bool:
@@ -501,15 +502,16 @@ def _resolves_into_vcs_metadata(target: Path, pkg_root: Path) -> bool:
     return any(is_vcs_metadata_name(part) for part in parts)
 
 
-def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], object]) -> None:
+def _copy_owner_writable(src: Path, dst: Path, copy: Callable[..., object], package: Path) -> None:
     """Copy with *copy* (``copy2`` / ``copystat``), then grant the owner write access.
 
     A read-only source (a Nix store path, a read-only mount) must still yield
     a copy APM can replace and remove (#5544); the other mode bits, such as a
     script's execute bit, are kept. The source is never modified.
     """
+    info = src.stat()  # one stat, no open: refuses a special file; dst gets this mode (#7554)
+    refuse_special_file(src, mode=info.st_mode, package=package)
     copy(src, dst)
-    info = dst.stat()
     wanted = stat.S_IRWXU if stat.S_ISDIR(info.st_mode) else stat.S_IRUSR | stat.S_IWUSR
     mode = stat.S_IMODE(info.st_mode)
     if mode & wanted != wanted:

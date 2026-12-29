@@ -222,6 +222,98 @@ def test_same_name_in_one_container_is_a_conflict(tmp_path: Path) -> None:
     ]
 
 
+def test_conflict_notices_follow_the_selection(tmp_path: Path) -> None:
+    """#7728: with a skill_subset, same-name notices name only selected skills."""
+    _skill(tmp_path, "skills/hammer")
+    _skill(tmp_path, "skills/lint-whisperer")
+    _skill(tmp_path, "skills/a/doc-weaver")
+    _skill(tmp_path, "skills/b/doc-weaver")
+    _skill(tmp_path, "skills/c/quill")
+    _skill(tmp_path, "skills/d/quill")
+    found = skill_discovery.package_skills(tmp_path)
+
+    # Ambiguous but unselected: no notice, however many tiers merged.
+    assert found.conflict_messages(tokens={"hammer", "lint-whisperer"}) == []
+    # Ambiguous and selected: exactly one notice, for that name only.
+    (message,) = found.conflict_messages(tokens={"hammer", "doc-weaver"})
+    assert "'doc-weaver'" in message and "quill" not in message
+    # Removing a skill from the selection never increases the notice count.
+    counts = [
+        len(found.conflict_messages(tokens=tokens))
+        for tokens in (
+            {"hammer", "doc-weaver", "quill"},
+            {"hammer", "doc-weaver"},
+            {"hammer"},
+        )
+    ]
+    assert counts == sorted(counts, reverse=True)
+    # A path selection resolves the group; the other group stays unselected.
+    assert found.conflict_messages(tokens={"skills/a/doc-weaver", "doc-weaver"}) == []
+
+
+def test_shadow_notices_follow_the_selection(tmp_path: Path) -> None:
+    """#7728: a differing copy of an unselected skill is not a [!] notice."""
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")
+    _skill(tmp_path, "skills/hammer")
+    found = skill_discovery.package_skills(tmp_path)
+    assert found.shadow_messages("owner/repo", {"hammer"}) == []
+    assert found.shadow_messages("owner/repo", {"review"}) == []
+    assert len(found.shadow_messages("owner/repo")) == 1
+
+
+def test_notices_without_a_selection_are_unchanged(tmp_path: Path) -> None:
+    """#7770 review control: with no skills: selection, conflict and shadow
+    notices are reported exactly as before the selection-aware filtering."""
+    _skill(tmp_path, "skills/a/doc-weaver")
+    _skill(tmp_path, "skills/b/doc-weaver")
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")
+    found = discover_skills(tmp_path)
+
+    (conflict,) = found.conflict_messages("owner/repo")
+    assert "'doc-weaver'" in conflict and "None of them is installed" in conflict
+    (shadow,) = found.shadow_messages("owner/repo")
+    assert "'review'" in shadow and "skills/review is installed" in shadow
+
+
+def test_dedup_notices_for_a_selected_skill_are_info_not_warning(tmp_path: Path) -> None:
+    """#7728 review: normal de-duplication is [i]; [!] is only for a selected
+    skill that cannot be installed. Unselected copies stay silent."""
+    _skill(tmp_path, "skills/hammer")
+    _skill(tmp_path, ".claude/skills/hammer")  # identical second copy
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")  # differing
+    found = skill_discovery.package_skills(tmp_path)
+
+    # Identical copy of a selected skill: one [i] line, no warning.
+    (message,) = found.dedup_messages("owner/repo", {"hammer"})
+    assert "'hammer'" in message and "identical" in message
+    assert found.shadow_messages("owner/repo", {"hammer"}) == []
+    # Differing copy of a selected skill: [i] too, since the first installs.
+    (message,) = found.dedup_messages("owner/repo", {"review"})
+    assert "'review'" in message and "differs" in message
+    assert found.shadow_messages("owner/repo", {"review"}) == []
+    # Unselected: silent either way.
+    assert found.dedup_messages("owner/repo", {"lint-whisperer"}) == []
+
+
+def test_dedup_hint_names_the_differing_copy(tmp_path: Path) -> None:
+    """#7770 review: with an identical copy scanned before a differing one,
+    the differing-copy hint must select the differing path, not the
+    identical shadow that happens to come first."""
+    _skill(tmp_path, "skills/review")
+    _skill(tmp_path, ".agents/skills/review")  # identical, scanned first
+    _skill(tmp_path, ".claude/skills/review", extra="license: other\n")  # differing
+    found = skill_discovery.package_skills(tmp_path)
+
+    messages = found.dedup_messages("owner/repo", {"review"})
+    differing = [m for m in messages if "differs" in m]
+    assert len(differing) == 1
+    assert "--skill .claude/skills/review" in differing[0]
+    assert "--skill .agents/skills/review" not in differing[0]
+
+
 def test_identical_copies_across_containers_dedupe_to_the_first(tmp_path: Path) -> None:
     _skill(tmp_path, "skills/review")
     _skill(tmp_path, ".claude/skills/review")

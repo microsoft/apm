@@ -678,6 +678,10 @@ def test_a_scope_without_a_manifest_is_rechecked(
     scripts = {path for path in before if path.startswith(".github/hooks/scripts/")}
     assert scripts, "the bundle's script was not deployed"
     expected = {rel, _rel(consumer, aside), "apm.yml", "apm.lock.yaml", ".github/apm-hooks.json"}
+    if change == "denied":
+        # The reinstall keeps where the keyless bundle was installed from in the
+        # scope's local state, never in apm_modules/ (#7243, #7261, #7294).
+        expected.add(".apm-local/local-bundle-sources.json")
     assert _changed(before, after) == expected | scripts, _changed(before, after)
     assert not scripts & after.keys(), "a retired script stayed"
 

@@ -205,8 +205,12 @@ class CommandLogger:
         """Log successful completion."""
         _rich_success(message, symbol=symbol)
 
-    def warning(self, message: str, symbol: str = "warning"):
+    def warning(self, message: str, symbol: str = "warning", *, soft_wrap: bool = False):
         """Log a warning."""
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_warning(message, symbol=symbol, soft_wrap=True)
+            return
         _rich_warning(message, symbol=symbol)
 
     def policy_schema_notice(self, notice: str) -> None:
@@ -229,8 +233,12 @@ class CommandLogger:
         """Keep a warning off stdout when the command writes a structured report."""
         _rich_warning(message, symbol="warning", err=True)
 
-    def error(self, message: str, symbol: str = "error"):
+    def error(self, message: str, symbol: str = "error", *, soft_wrap: bool = False):
         """Log an error."""
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_error(message, symbol=symbol, soft_wrap=True)
+            return
         _rich_error(message, symbol=symbol)
 
     def refusal(self, message: str, *, soft_wrap: bool = False) -> None:
@@ -247,11 +255,15 @@ class CommandLogger:
         """
         _rich_echo(message, err=err)
 
-    def error_tip(self, message: str):
+    def error_tip(self, message: str, *, soft_wrap: bool = False):
         """Log a tip that belongs to an error, on stderr with that error.
 
         Keeps the info styling the tip had on stdout; only the stream moves.
         """
+        # Only soft-wrapped calls pass the flag; the default call shape stays unchanged.
+        if soft_wrap:
+            _rich_echo(message, color="blue", symbol="info", err=True, soft_wrap=True)
+            return
         _rich_echo(message, color="blue", symbol="info", err=True)
 
     def exception(self, message: str):

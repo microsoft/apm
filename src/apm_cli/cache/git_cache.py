@@ -663,7 +663,7 @@ class GitCache:
             sha,
             env=env,
             sparse_paths=sparse_paths,
-            promisor_url=self._contact(url) if use_partial else None,
+            promisor_url=self._moved.get(url, url) if use_partial else None,
         )
 
     def _inprocess_sparse_checkout(
@@ -1303,6 +1303,8 @@ class GitCache:
                     stdin=subprocess.DEVNULL,
                     check=True,
                 )
+                # This run's contact (#7483) is origin only while the blobs are fetched.
+                contact = self._contacts.get(url) if promisor_url else None
                 if promisor_url:
                     # Point origin at the real upstream (clone set it to the
                     # local bare). Single config call; the other two promisor
@@ -1315,7 +1317,7 @@ class GitCache:
                             str(staged),
                             "config",
                             "remote.origin.url",
-                            promisor_url,
+                            contact or promisor_url,
                         ],
                         capture_output=True,
                         timeout=10,
@@ -1324,7 +1326,8 @@ class GitCache:
                         check=True,
                     )
                     subprocess_env = cached_repo_env(
-                        git_network_env(promisor_url, subprocess_env, worktree=staged), staged
+                        git_network_env(contact or promisor_url, subprocess_env, worktree=staged),
+                        staged,
                     )
                 if sparse_paths:
                     # Sparse-cone setup BEFORE checkout. Failures raise
@@ -1415,6 +1418,19 @@ class GitCache:
                     extra_git_args=_safe_git_args(),
                     strict=False,
                 )
+                if contact:  # the contact never decides a later run: land the canonical origin
+                    run_git_text(
+                        [
+                            git_exe,
+                            *_safe_git_args(),
+                            *("-C", str(staged), "config", "remote.origin.url", promisor_url),
+                        ],
+                        capture_output=True,
+                        timeout=10,
+                        env=subprocess_env,
+                        stdin=subprocess.DEVNULL,
+                        check=True,
+                    )
             except (RuntimeError, ValueError):
                 from ..utils.file_ops import robust_rmtree
 
@@ -1660,6 +1676,8 @@ class GitCache:
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
+            if is_partial:
+                self._drop_contact_promisor(bare_dir, url, remote_url, tried[-1][1])
 
         start = self._contact(url)
         try:
@@ -1686,9 +1704,33 @@ class GitCache:
                 stdin=subprocess.DEVNULL,
                 check=True,
             )
+            if is_partial:
+                self._drop_contact_promisor(bare_dir, requested, url, fetch_env)
         else:
             if tried[-1][0] not in (url, start):
                 self._record_move(bare_dir, url, tried[-1][0])
+
+    def _drop_contact_promisor(self, bare_dir: Path, url: str, fetched: str, env) -> None:
+        """Forget the promisor remote a filtered fetch over *url*'s contact recorded (#7483).
+
+        Git records a URL fetched with a filter as a promisor remote; the bare's own
+        origin stays its only one, so a later run still trusts the bare.
+        """
+        from ..utils.git_env import get_git_executable
+
+        if fetched != self._contacts.get(url):
+            return
+        run_git_text(
+            [
+                get_git_executable(),
+                *_safe_git_args(),
+                *("--git-dir", str(bare_dir), "config", "--remove-section", f"remote.{fetched}"),
+            ],
+            capture_output=True,
+            timeout=10,
+            env=cached_repo_env(env),
+            stdin=subprocess.DEVNULL,
+        )
 
     def _bare_trusted(
         self, bare_dir: Path, *, url: str | None = None, env: dict[str, str] | None = None

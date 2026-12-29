@@ -1,0 +1,23 @@
+{
+  "issue": 7884,
+  "pr": 7977,
+  "fixed_in": "Unreleased",
+  "summary": "HookRecordReplay checked whether a package was recorded using only its exact canonical _apm_source marker, while HookIntegrator checked both canonical and unambiguous legacy leaf markers. When apm-hooks.json held rows only under a legacy leaf marker, install did not adopt an unowned exact twin, but audit replay expected adoption and reported drift. Install and audit now share hook_source_markers.resolve_hook_source_markers and hook_merge_keeps.adoption_pattern, excluding the virtual root-local self-entry from dependency marker resolution.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_legacy_marker_adoption_lifecycle.py::test_legacy_marker_record_converges_through_install_and_audit",
+    "tests/integration/test_hook_legacy_marker_adoption_lifecycle.py::test_canonical_marker_record_control_converges_through_install_and_audit",
+    "tests/integration/test_hook_legacy_marker_adoption_lifecycle.py::test_root_local_content_passes_audit_ci_without_path_traversal_error",
+    "tests/unit/integration/test_hook_ownership_lock_owner.py::test_install_and_audit_agree_on_resolved_hook_source_markers",
+    "tests/unit/integration/test_hook_ownership_lock_owner.py::test_hook_record_replay_excludes_root_local_virtual_self_entry"
+  ],
+  "why_missed": "The #7843 cells exercised missing records, canonical records, and unrecorded twins, never a sidecar holding rows only under an older legacy leaf marker; replay also had no unit check pairing its marker resolution against HookIntegrator.",
+  "negative_control": "Against origin/main (cb4c64bc9) src, test_legacy_marker_record_converges_through_install_and_audit fails at apm audit --ci because HookRecordReplay only checks exact canonical markers in recorded_owners and expects the unowned PreToolUse twin to be adopted; the canonical control and root-local tests pass on head."
+}

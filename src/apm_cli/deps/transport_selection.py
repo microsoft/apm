@@ -122,8 +122,12 @@ def initial_transport_scheme(
     """Return the explicit scheme, shorthand SSH preference, or HTTPS default.
 
     This is the candidate scheme before Git URL rewrites, not the effective
-    transport selected by :class:`TransportSelector`.
+    transport selected by :class:`TransportSelector`. A repository an SSH
+    command-line source named this run keeps that scheme (#7482).
     """
+    from .host_backends import noted_ssh_reference
+
+    dep_ref = noted_ssh_reference(dep_ref)
     explicit = (getattr(dep_ref, "explicit_scheme", None) or "").lower()
     if explicit:
         return explicit

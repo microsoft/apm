@@ -466,3 +466,168 @@ class TestDanglingSymlinkRepair:
         # No dangling symlink was ever reported (the stand-in is a plain
         # file), so the cone must stay narrow -- no repair should fire.
         assert not (result / "shared").exists()
+
+
+def test_the_tag_only_commit_probe_never_lazy_fetches(tmp_path: Path) -> None:
+    """The ``cat-file -t`` probe of a staged partial clone runs offline: a missing
+    commit is fetched only through the contact the caller passes, never lazily from
+    the clone's canonical origin (e.g. HTTPS under --ssh, #7483 review)."""
+    import subprocess as sp
+
+    cache = GitCache(tmp_path / "cache")
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append((list(args), dict(kwargs.get("env") or {})))
+        return sp.CompletedProcess(args, 0, stdout="commit\n", stderr="")
+
+    staged = tmp_path / "staged"
+    sp.run(["git", "init", "-q", "--bare", str(staged)], check=True)  # no ref names the sha
+    cache._contacts["https://github.com/o/r"] = "git@github.com:o/r.git"
+    with patch("apm_cli.cache.git_cache.run_git_text", side_effect=fake_run):
+        cache._fetch_tag_only_commit(staged, "https://github.com/o/r", "a" * 40, partial=True)
+
+    probes = [env for args, env in calls if "cat-file" in args]
+    assert probes, calls
+    fence = [(env.get("GIT_NO_LAZY_FETCH"), env.get("GIT_ALLOW_PROTOCOL")) for env in probes]
+    assert fence == [("1", "none")] * len(probes), fence
+    assert not [args for args, _env in calls if "fetch" in args], calls
+
+
+def _contact_world(tmp_path: Path) -> tuple[Path, Path, str]:
+    """A work repo and a bare clone that serves partial fetches of any commit."""
+    bare, sha = _build_local_bare_repo(tmp_path)
+    for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+        subprocess.run(["git", "--git-dir", str(bare), "config", key, "true"], check=True)
+    return tmp_path / "work", bare, sha
+
+
+def _push_second_commit(work: Path, bare: Path) -> str:
+    (work / "alpha" / "file.txt").write_text("alpha two\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "commit", "-qam", "two"], check=True)
+    subprocess.run(["git", "-C", str(work), "push", "-q", str(bare), "main"], check=True)
+    return subprocess.run(
+        ["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+_CANONICAL = "https://git.example.invalid/acme/tools.git"
+
+
+def test_a_sparse_checkout_reached_over_a_contact_keeps_its_canonical_origin(tmp_path: Path):
+    """A sparse checkout this run reaches over another contact (SSH under --ssh)
+    records the canonical URL as its origin, so the next lookup trusts and reuses it
+    instead of rebuilding it (#7483 review)."""
+    _work, bare, sha = _contact_world(tmp_path)
+    cache = GitCache(tmp_path / "cache")
+    kwargs = {"locked_sha": sha, "sparse_paths": ["alpha"], "contact_url": bare.as_uri()}
+
+    checkout = cache.get_checkout(_CANONICAL, sha, **kwargs)
+
+    origin = subprocess.run(
+        ["git", "-C", str(checkout), "config", "remote.origin.url"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert origin == _CANONICAL
+    assert (checkout / "alpha" / "file.txt").is_file()
+    landed = checkout.stat().st_ino
+    assert cache.get_checkout(_CANONICAL, sha, **kwargs) == checkout
+    assert checkout.stat().st_ino == landed  # reused, not rebuilt
+
+
+def test_a_warm_partial_bare_fetching_over_a_contact_stays_trusted(tmp_path: Path):
+    """A warm partial bare that fetches a new commit over this run's contact records
+    no contact-named promisor remote, so it stays a trusted cache entry (#7483 review)."""
+    from apm_cli.cache.git_cache import _PARTIAL_BARE_SUFFIX
+    from apm_cli.cache.url_normalize import cache_shard_key
+
+    work, bare, first = _contact_world(tmp_path)
+    cache = GitCache(tmp_path / "cache")
+    contact = bare.as_uri()
+    cache.get_checkout(
+        _CANONICAL, first, locked_sha=first, sparse_paths=["alpha"], contact_url=contact
+    )
+    second = _push_second_commit(work, bare)
+
+    checkout = cache.get_checkout(
+        _CANONICAL, second, locked_sha=second, sparse_paths=["alpha"], contact_url=contact
+    )
+
+    assert (checkout / "alpha" / "file.txt").read_text(encoding="utf-8") == "alpha two\n"
+    bare_dir = cache._db_root / (cache_shard_key(_CANONICAL) + _PARTIAL_BARE_SUFFIX)
+    # A later run, which has no contact, still trusts the bare.
+    assert GitCache(tmp_path / "cache")._bare_trusted(bare_dir, url=_CANONICAL)
+
+
+def test_a_later_run_over_a_warm_contact_checkout_never_reaches_its_canonical_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A later run finds a file missing from a sparse checkout landed over a contact.
+    It rebuilds the file over its own contact: no git call, lazy fetch included, reaches
+    the checkout's canonical origin (#7546 review, the #7754 no-HTTPS promise). The
+    canonical origin is a reachable copy, so a contact that leaked to it still lands
+    the checkout and this assertion, not a failed fetch, is what reports it."""
+    _work, contact, sha = _contact_world(tmp_path)
+    canonical = tmp_path / "canonical.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(contact), str(canonical)], check=True)
+    for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+        subprocess.run(["git", "--git-dir", str(canonical), "config", key, "true"], check=True)
+    kwargs = {"locked_sha": sha, "sparse_paths": ["alpha"], "contact_url": contact.as_uri()}
+    checkout = GitCache(tmp_path / "cache").get_checkout(canonical.as_uri(), sha, **kwargs)
+    (checkout / "alpha" / "file.txt").unlink()
+    trace = tmp_path / "trace.log"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+
+    again = GitCache(tmp_path / "cache").get_checkout(canonical.as_uri(), sha, **kwargs)
+
+    assert (again / "alpha" / "file.txt").read_text(encoding="utf-8") == "alpha\n"
+    calls = trace.read_text(encoding="utf-8", errors="replace")
+    assert "upload-pack" in calls, calls  # the trace saw the rebuild's network calls
+    # The canonical URL may be written as config; no transfer ever reaches it.
+    contacts = ("upload-pack", "fetch", "ls-remote", "clone", "remote-https")
+    reached = [
+        line
+        for line in calls.splitlines()
+        if canonical.name in line and any(word in line for word in contacts)
+    ]
+    assert reached == [], reached
+
+
+def test_a_rejected_sha_fetch_over_a_contact_keeps_the_partial_bare_trusted(tmp_path: Path):
+    """A server that refuses to fetch a commit by SHA gets the ref fallback, also over
+    this run's contact: that filtered fetch records no contact-named promisor remote
+    either, so a later run still trusts the bare (#7546 review)."""
+    from apm_cli.cache import git_cache as module
+    from apm_cli.cache.git_cache import _PARTIAL_BARE_SUFFIX
+    from apm_cli.cache.url_normalize import cache_shard_key
+
+    work, bare, first = _contact_world(tmp_path)
+    cache = GitCache(tmp_path / "cache")
+    contact = bare.as_uri()
+    cache.get_checkout(
+        _CANONICAL, first, locked_sha=first, sparse_paths=["alpha"], contact_url=contact
+    )
+    second = _push_second_commit(work, bare)
+    real = module.run_git_text
+
+    def refuse_sha_fetch(args, **kwargs):
+        if "fetch" in args and args[-1] == second:
+            raise subprocess.CalledProcessError(128, args, stderr="not our ref")
+        return real(args, **kwargs)
+
+    with patch.object(module, "run_git_text", side_effect=refuse_sha_fetch):
+        checkout = cache.get_checkout(
+            _CANONICAL, second, locked_sha=second, sparse_paths=["alpha"], contact_url=contact
+        )
+
+    assert (checkout / "alpha" / "file.txt").read_text(encoding="utf-8") == "alpha two\n"
+    bare_dir = cache._db_root / (cache_shard_key(_CANONICAL) + _PARTIAL_BARE_SUFFIX)
+    remotes = subprocess.run(
+        ["git", "--git-dir", str(bare_dir), "config", "--get-regexp", r"^remote\."],
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert contact not in remotes, remotes
+    assert GitCache(tmp_path / "cache")._bare_trusted(bare_dir, url=_CANONICAL)

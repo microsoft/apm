@@ -35,7 +35,7 @@ approval it would remove and writes nothing.
 
 | Argument | Description |
 |---|---|
-| `PACKAGES...` | One or more packages to remove. Accepts shorthand (`owner/repo`), HTTPS URL, SSH URL, FQDN, marketplace notation (`name@marketplace`), an exact declared local path, or the portable `_local/<name>` identifier printed for a direct local dependency with matching lock metadata. Required. A local bundle installed with `apm install <bundle>` is not in `apm.yml`: its path (as given to install) or installed name (the `--as` name, if any) removes the bundle's deployed hooks on every target, their scripts and lockfile claims, keeps its other files and MCP servers and says so, and is refused when it has no deployed hooks, matches several installed copies, or is mixed with other packages. A hook file that cannot be removed (for example a symlink) fails the command and stays recorded; when the hooks are removed but `apm_modules/.local-bundle-pending.json` cannot be updated (for example a locked file), the command fails and names the file, and running the same uninstall again finishes the update; a linked or unreadable hook config, or a lockfile APM cannot rewrite, refuses the uninstall before any change. A hook APM does not own that still runs one of the bundle's scripts, in any target and under any spelling (`./x.sh`, `cd <dir> && ./x.sh`, a path with `./` segments), also refuses it and is named; a hook that runs another file of the same name (for example `bash -e "/opt/tools/x.sh"`) does not. A hook with a `cwd` field is judged from that directory: `./x.sh` there refuses only when it is the bundle's script, and a `cwd` APM cannot resolve inside the project refuses. An MCP server name is refused with the route that removes it: delete it under `dependencies.mcp` and run `apm install`, or uninstall the package that brings it in; a server from a local bundle cannot be uninstalled yet ([#3887](https://github.com/microsoft/apm/issues/3887)). |
+| `PACKAGES...` | One or more packages to remove. Accepts shorthand (`owner/repo`), HTTPS URL, SSH URL, FQDN, marketplace notation (`name@marketplace`), an exact declared local path, or the portable `_local/<name>` identifier printed for a direct local dependency with matching lock metadata. Required. A local bundle installed with `apm install <bundle>` is not in `apm.yml`: its path (as given to install) or installed name (the `--as` name, if any) removes the bundle's deployed hooks on every target, their scripts and lockfile claims, keeps its other files and MCP servers and says so, and is refused when it has no deployed hooks, matches several installed copies, is also the name of a bundle folder installed under another name (move the folder aside, then uninstall by name), or is mixed with other packages. A hook file that cannot be removed (for example a symlink) fails the command and stays recorded; when the hooks are removed but `apm_modules/.local-bundle-pending.json` cannot be updated (for example a locked file), the command fails and names the file, and running the uninstall step it prints finishes the update; a linked or unreadable hook config, or a lockfile APM cannot rewrite, refuses the uninstall before any change. A hook APM does not own that still runs one of the bundle's scripts, in any target and under any spelling (`./x.sh`, `cd <dir> && ./x.sh`, a path with `./` segments), also refuses it and is named; a hook that runs another file of the same name (for example `bash -e "/opt/tools/x.sh"`) does not. A hook with a `cwd` field is judged from that directory: `./x.sh` there refuses only when it is the bundle's script, and a `cwd` APM cannot resolve inside the project refuses. An MCP server name is refused with the route that removes it: delete it under `dependencies.mcp` and run `apm install`, or uninstall the package that brings it in; a server from a local bundle cannot be uninstalled yet ([#3887](https://github.com/microsoft/apm/issues/3887)). |
 
 ## Options
 
@@ -133,7 +133,10 @@ What gets removed, in order:
    `.gemini/settings.json`, and `.kiro/hooks/` that the removed packages
    contributed. Unless uninstall refuses first (see below), an unedited hook APM
    finds but cannot prove it wrote stays and still runs: uninstall names it and
-   gives the step to remove it. Remaining packages -- including transitive dependencies still
+   gives the step to remove it. A hook entry you edited, including one an
+   earlier install kept after you denied the package's hooks, makes uninstall
+   exit 1: it names the entry, changes nothing, and prints the step to restore
+   or delete it before running the same uninstall again. Remaining packages -- including transitive dependencies still
    required by another package -- have their hook entries rebuilt from the
    post-removal lockfile. If a remaining package owns merged hooks but its
    directory is missing from `apm_modules/`, uninstall exits 1 before making
@@ -343,6 +346,19 @@ file every workspace reads, and the install names that file. To remove the
 entry, delete the server under `mcp_servers` (Hermes) or `mcpServers` (Windsurf)
 in that file; your own entries are not touched.
 
+When another bundle installed under the same name has replaced it, the old
+bundle's path is refused (exit 1, nothing changed). The message names the bundle
+now installed and, when its install recorded one, the path it was "installed
+from" (APM 1.0.1 recorded only the resolved path; APM 1.0.0 recorded none, and
+any later install records it). It then gives the step that uninstalls that
+bundle by its installed name, naming the source that step removes when one is
+recorded:
+`apm uninstall <name>`, or `apm uninstall -g <name>` at user scope. A name that
+starts with `-` follows `--`, as in `apm uninstall -- -g`. If a bundle folder
+`./<name>` is in the way, the step says to rename or move it first, because
+uninstall reads it as a path. If the name cannot select that bundle from where
+you run it, the message says so and prints no step.
+
 ### Supply-chain guard
 
 When marketplace notation (`name@marketplace`) falls through to the registry (Stage 2), APM refuses any canonical the registry returns that is not already recorded in `apm.lock.yaml`. The refusal is reported as a warning naming the resolved canonical so you can decide whether to re-run with `apm uninstall owner/repo` directly. This prevents a poisoned marketplace registry from coercing APM into removing an unrelated installed package.
@@ -382,6 +398,14 @@ that reaches a bundle script only through your own wrapper, an encoded PowerShel
 printed delete list.
 
 Uninstalling a package that is not installed exits 1, names it, and changes nothing.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | `Uninstall complete`, or a `--dry-run` preview. A hook entry that stays because APM cannot prove it wrote it, or because you moved it, is named with the step to remove it; the command still exits 0. A local bundle uninstall that keeps the bundle's other files exits 0. |
+| `1` | A refusal before any change, which names what stopped it and the step to take: a package that is not installed or cannot be selected, a missing or unreadable `apm.yml`, an org policy violation, an edited or unproven tracked file or hook entry (including an edited entry an earlier denied install kept), a linked hook or MCP config, or a dotfiles link that resolves nowhere. Also a failure after removal started (a file that cannot be deleted, an MCP, LSP, hook or native plugin cleanup failure, or a lockfile that cannot be saved): it prints no `Uninstall complete`, and earlier removals are not rolled back. |
+| `2` | Usage error: no package named, or an unknown option. |
 
 ## Related
 

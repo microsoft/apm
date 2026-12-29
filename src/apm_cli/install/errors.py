@@ -31,6 +31,8 @@ import contextlib
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any
 
+import click
+
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
     from apm_cli.core.command_logger import InstallLogger
     from apm_cli.integration.mcp_config_view import CurrentMcpConfigView
@@ -58,6 +60,21 @@ class NoEnabledTargetRequested(SystemExit):
 
     def __init__(self) -> None:
         super().__init__(0)
+
+
+class LocalBundleFlagRefusal(click.UsageError):
+    """A local bundle install refused for flags it does not take (#7538).
+
+    Exit 2 like any usage error, shown as one ``[x]`` block without Click's usage
+    lines (their only command, ``apm install --help``, installs nothing); the message
+    names the command to run instead. Nothing ran, so no elapsed line is owed.
+    """
+
+    def show(self, file=None) -> None:
+        from apm_cli.utils.console import _rich_echo
+
+        # Never hard-wrapped: the printed command must copy as one line on a terminal.
+        _rich_echo(self.format_message(), color="red", symbol="error", err=True, soft_wrap=True)
 
 
 def _reject_shared_local_slots(refs: list[Any], source_root: Path | None) -> None:

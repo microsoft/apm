@@ -1,0 +1,20 @@
+{
+  "issue": 8020,
+  "pr": 8024,
+  "fixed_in": "Unreleased",
+  "summary": "Three package-word shapes kept a credential in the install record and in printed retries after #7901: a credential keyword whose short value starts with '/', a URL whose userinfo follows percent-encoded whitespace, and a scheme-relative '//user:password@host' whose password holds a '/'. holds_credential now counts a keyword value that starts with '/', strips each decoded spelling before judging it, and reads a scheme-relative reference as a URL for the cut-short userinfo check.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_remedies_converge_where_printed.py::test_an_interrupted_install_s_advice_never_repeats_a_credential_and_refuses_as_printed",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_the_record_and_its_advice_never_hold_the_credential",
+    "tests/unit/install/test_printed_commands_hold_no_credential.py::test_a_word_that_only_looks_like_a_credential_is_recorded_and_printed_as_typed",
+    "tests/unit/utils/test_credential_rendering.py::test_both_url_spellings_get_one_verdict"
+  ],
+  "why_missed": "The keyword rule excluded '/' as a first value character, only the typed word was stripped of whitespace, and the cut-short userinfo check needed a scheme; no record-and-advice case fed a slash-first value, an encoded leading space or a scheme-relative reference.",
+  "negative_control": "Red at 879d5495 src (#7901's head; credential_rendering.py blob 4f0cf790): the slash-value-in-path, encoded-leading-space and scheme-relative-slash-in-password cases keep the credential in the record, and the e2e interrupted-install cell's slash-value, encoded-space and scheme-relative rows print it in the retry. v1.0.1 keeps all three as typed too. Mutations, each killed: the keyword value class excludes '/'; decoded spellings are not stripped (the typed leading-space case turns red too); a scheme-relative reference is not read as a URL; and the as-typed control //github.com/owner/repo turns red if every '//' word is held back. QL on #8024 (dotless host), on 4551bbf1 src: a long user with a '/' before a dotless host (//AbCd.../uv@host/o/r, https:// too) printed as typed; the unit row and both interrupted-install rows turn red. Mutations, each killed: no dotless-host branch (those 3 rows); a branch name read as a host (the @feature/a/b row); a version tag read as a host (@1.2.3, @v1.2.3-rc.1); any word after '@' a host (@main rows); no long-user test on the cut part (the short-user row). Controls stay as typed: //corporategitserver/owner/repo@v1 and @main, whose retries run rc 0 and install the other package."
+}

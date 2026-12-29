@@ -143,6 +143,7 @@ repository exists over SSH (a private github.com repository installs with an
 SSH key and no token). `--update` also checks access before it changes
 anything: on a non-GitHub host that check runs over SSH; github.com has no
 such check.
+The persistent cache is filled over the same transport.
 
 Same-host git `insteadOf` rewrites still apply; rewrites that add
 credentials, downgrade to `http://` or change host are refused. Use

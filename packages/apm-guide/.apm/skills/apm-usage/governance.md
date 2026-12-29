@@ -94,8 +94,8 @@ cache:
   ttl: 3600                             # policy cache in seconds (max 86400)
 
 dependencies:
-  allow: null                           # allowed patterns (null = no opinion; [] = allow nothing); a subpath package needs owner/repo/**
-  deny: []                              # denied patterns (takes precedence); owner/repo also denies its subpath packages
+  allow: null                           # allowed patterns (null = no opinion; [] = allow nothing); * = one segment, ** = any depth; a subpath package or deeper registry id needs owner/repo/**, which does not match owner/repo itself
+  deny: []                              # denied patterns (takes precedence); owner/repo also denies its subpath packages, not deeper registry ids (add owner/repo/** for those)
   require: []                           # required packages; met anywhere in the resolved graph (direct or transitive)
   require_resolution: project-wins      # project-wins | policy-wins | block
   max_depth: 50                         # transitive depth limit

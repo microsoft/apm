@@ -482,3 +482,51 @@ def test_an_install_over_the_1_0_1_spelling_of_a_spaced_root_inside_home_replace
     after = _entries(world, root)
     assert [(file, keys) for file, keys, _ in after] == [(f, k) for f, k, _ in before], after
     _assert_every_hook_runs(world, root, tmp_path)
+
+
+# Merged targets that write a user hook path against the home reference (``$HOME/``).
+_HOME_MERGED_TARGETS = [
+    t
+    for t in _MERGED_TARGETS
+    if getattr(KNOWN_TARGETS[t].user_hook_home_reference, "reference", None) is not None
+]
+
+
+def _records(world: World, root: Path) -> list[Path]:
+    return [p for p in _hook_files(world, root) if p.name == "apm-hooks.json"]
+
+
+def _audit_ci(world: World) -> tuple[int, list[str]]:
+    """``apm audit --ci`` from APM_HOME: its exit code and the check names it fails."""
+    result = driver.run(world, ("audit", "--ci", "--format", "json"), scope="apm-home")
+    checks = json.loads(result.stdout)["checks"]
+    return result.returncode, sorted(check["name"] for check in checks if not check["passed"])
+
+
+@pytest.mark.parametrize("home", ["plain-home", "spaced-home"])
+@pytest.mark.parametrize("target", _HOME_MERGED_TARGETS)
+def test_a_deleted_hook_record_is_rebuilt_under_either_home(
+    lifecycle_world: World, target: str, home: str
+) -> None:
+    """#7907: after apm-hooks.json is deleted, a reinstall recognises the package's own
+    ``"$HOME"/...`` entry (a spaced HOME) as it does ``$HOME/...`` (a plain HOME): the
+    record names the hook again, ``apm audit --ci`` reports what it reports under a
+    plain HOME, and uninstall removes the entry and its script. Red on beed596d under a
+    spaced HOME: the entry is not the package's, so no record names it."""
+    world = spaced_home(lifecycle_world) if home == "spaced-home" else lifecycle_world
+    package, root = _deploy(world, target, "SessionStart")
+    entries = _entries(world, root)
+    assert entries and all(('"$HOME"/' in c) == (home == "spaced-home") for *_, c in entries)
+    (record,) = _records(world, root)
+    recorded = record.read_bytes()
+    verdict = _audit_ci(world)
+    record.unlink()
+
+    result = _run(world, "install", str(package))
+
+    assert _entries(world, root) == entries, _said(result)
+    assert [p.read_bytes() for p in _records(world, root)] == [recorded], _said(result)
+    assert _audit_ci(world) == verdict == (0, [])
+    _run(world, "uninstall", str(package))
+    assert _entries(world, root) == []
+    assert not [p for p in root.rglob(_SCRIPT) if world.apm_home not in p.parents]

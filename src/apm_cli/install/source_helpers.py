@@ -569,9 +569,18 @@ def rebuild_cached_semver_resolution(dep_locked_chk: Any) -> Any:
     )
 
 
-def with_preserved_install_hint(message: str, install_path: Path | None) -> str:
-    """Explain that a failed replacement left the current install active."""
-    if install_path is None or not install_path.exists():
+def with_preserved_install_hint(
+    message: str, install_path: Path | None, error: BaseException | None = None
+) -> str:
+    """Explain that a failed replacement left the current install active.
+
+    A refused special file already prints its one remedy, so nothing follows it (#7554).
+    """
+    from apm_cli.compilation.output_writer import CompiledOutputSpecialFileError
+
+    if install_path is None or isinstance(error, CompiledOutputSpecialFileError):
+        return message
+    if not install_path.exists():
         return message
     return (
         f"{message}. The existing installation remains active; fix the cause and retry the install."
