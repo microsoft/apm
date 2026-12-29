@@ -761,7 +761,7 @@ class HookIntegrator(BaseIntegrator):
                             hook_file_dir=hook_file_dir,
                             root_dir=root_dir,
                             deploy_root=deploy_root,
-                            source_key=key,
+                            source_key=key if key != "command" else matcher.get("shell"),
                             home_reference=home_reference and home_reference.for_handler(matcher),
                             exec_form="args" in matcher,
                         )

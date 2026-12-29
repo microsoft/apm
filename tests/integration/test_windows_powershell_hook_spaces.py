@@ -232,26 +232,33 @@ class TestWindowsPowerShellUserHookSpaces:
         _install_user("copilot", package, space_home)
         assert fields.count("powershell") >= 2
 
-    def test_claude_powershell_hook_with_space_home(self, space_home: Path, tmp_path: Path) -> None:
-        package = _hook_package(
-            tmp_path,
-            {
-                "hooks": {
-                    "PreToolUse": [
-                        {
-                            "matcher": "*",
-                            "hooks": [
-                                {"type": "command", "command": "./run.ps1", "shell": "powershell"}
-                            ],
-                        }
-                    ]
-                }
-            },
-        )
+    @pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
+    def test_claude_powershell_hook_with_space_home(
+        self, space_home: Path, tmp_path: Path, nested: bool
+    ) -> None:
+        command = {"type": "command", "command": "./run.ps1", "shell": "powershell"}
+        entry = {"matcher": "*", "hooks": [command]} if nested else command
+        package = _hook_package(tmp_path, {"hooks": {"PreToolUse": [entry]}})
         _install_user("claude", package, space_home)
         deployed = (space_home / ".claude/hooks/ps-hook-pkg" / _PS1_SCRIPT).resolve()
         settings = json.loads((space_home / ".claude/settings.json").read_text(encoding="utf-8"))
-        assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == f"& '{deployed}'"
+        written = settings["hooks"]["PreToolUse"][0]
+        handler = written["hooks"][0]
+        assert handler["command"] == f"& '{deployed}'"
+        if ps_exe := _powershell_executable():
+            subprocess.run(
+                [
+                    ps_exe,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    handler["command"],
+                ],
+                cwd=tmp_path,
+                check=True,
+            )
+            assert (deployed.parent / _MARKER_NAME).is_file()
 
     def test_reinstall_updates_claude_entry_in_place_without_duplicates(
         self, space_home: Path, tmp_path: Path
