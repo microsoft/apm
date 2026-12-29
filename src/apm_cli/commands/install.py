@@ -1617,6 +1617,8 @@ def install(  # noqa: PLR0913
                 force=force,
             )
             command_result = transaction.complete(command_result)
+            if transaction.committed:  # a refused or failed add is restored (#8014)
+                logger.report_manifest_update()
 
             command_result = attest_clean_install(
                 _post_install_summary(

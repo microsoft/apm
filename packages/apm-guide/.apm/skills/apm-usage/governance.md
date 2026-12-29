@@ -809,7 +809,6 @@ $ apm install --dry-run
 
 ```shell
 $ apm install acme/evil-pkg
-[*] Updated apm.yml with 1 new package(s)
 [>] Installing 1 new package...
 [!] Policy: org:contoso/.github -- enforcement=block
 [x] Policy violation: github.com/acme/evil-pkg -- denied by pattern: acme/evil-pkg

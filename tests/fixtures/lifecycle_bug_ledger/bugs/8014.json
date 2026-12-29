@@ -1,0 +1,19 @@
+{
+  "issue": 8014,
+  "pr": 8027,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <package> printed 'Updated apm.yml with 1 new package(s)' as soon as it wrote apm.yml, before org policy ran. When the package or MCP policy check then refused the install, apm.yml was restored but the output still claimed the update. The line now waits until every policy check has passed.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_policy_blocked_add_never_says_apm_yml_was_updated",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_an_add_refused_for_its_mcp_server_never_says_apm_yml_was_updated",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_an_allowed_add_says_once_that_apm_yml_was_updated"
+  ],
+  "why_missed": "The policy tests checked the exit code, the named cause and the restored apm.yml, and the golden of a blocked install recorded the early success line as expected output.",
+  "negative_control": "mutation: src/apm_cli/install/manifest_helpers.py _merge_packages_into_yml calls logger.report_manifest_update() right after hold_manifest_update -> test_a_policy_blocked_add_never_says_apm_yml_was_updated fails 'assert 'Updated apm.yml' not in output'"
+}
