@@ -1231,3 +1231,109 @@ def test_a_frozen_install_counts_the_server_a_legacy_lock_adopts(
     assert frozen.returncode == 0, _evidence(frozen)
     changed = before.diff(ArtifactSnapshot.capture(project))
     assert "apm.lock.yaml" not in changed.changed, (changed, _evidence(frozen))
+
+
+def test_fetching_a_target_skipped_sibling_is_not_a_deployment(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#7677: fetching the Codex-only sibling must not rescue a Claude install."""
+    from tests.utils.local_git_repository import LocalGitRepositoryFactory
+    from tests.utils.local_package import LocalPackageFactory
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    packages = LocalPackageFactory(isolated.package_root)
+    sibling = packages.create("sib", targets=("codex",))
+    packages.add_skill(sibling, "sib", _skill("sib"))
+    repository = repositories.create("sib", source_tree=sibling.root)
+    repositories.commit(repository, message="Publish sib")
+    url = "https://github.com/apm-fixture-org/sib"
+    env = repositories.url_rewrite_subprocess_env_many(((repository, url),))
+    project = isolated.work_root / "consumer"
+    _world(project, "claude", selected=True, deps=("kit",))
+    manifest = project / "apm.yml"
+    text = (
+        manifest.read_text(encoding="ascii")
+        + f"    - git: {url}\n      ref: main\n      targets: [codex]\n"
+    )
+    _write(manifest, text)
+    policy = _policy_file(isolated.work_root)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def install(*args: str) -> CommandResult:
+        result = runner.run(_with_policy(("install", *args), policy), cwd=project, env=env)
+        assert (result.stdout + result.stderr).isascii(), _evidence(result)
+        assert "enforcement=block" in result.stdout + result.stderr, _evidence(result)
+        return result
+
+    def assert_refused(*args: str) -> None:
+        before = ArtifactSnapshot.capture(project)
+        result = install(*args)
+        assert result.returncode == 1, _evidence(result)
+        assert len(_lines(result, _REFUSAL)) == 1, _evidence(result)
+        assert ArtifactSnapshot.capture(project) == before, _evidence(result)
+
+    assert_refused()
+    assert_refused()
+
+    # Seed a matching lock with a real deployment, then narrow the frozen run.
+    _write(manifest, text.replace("  - claude\n", "  - claude\n  - codex\n"))
+    codex = project / KNOWN_TARGETS["codex"].root_dir
+    codex.mkdir()
+    seeded = install()
+    assert seeded.returncode == 0, _evidence(seeded)
+    assert (project / ".agents/skills/sib/SKILL.md").is_file(), _evidence(seeded)
+    assert_refused("--frozen", "--target", "claude")
+
+
+@pytest.mark.parametrize("command", ["lock", "install"])
+def test_lock_only_with_skipped_plugin_never_requires_a_deployment(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    project, apm = _runner(tmp_path, apm_binary_path, "claude", ("kit", "plain"))
+    if command == "install":
+        (project / ".claude").rmdir()
+        manifest = project / "apm.yml"
+        _write(
+            manifest,
+            manifest.read_text(encoding="ascii").replace("targets:\n  - claude", "targets: []"),
+        )
+    for _ in range(2):
+        result = apm(command)
+        assert result.returncode == 0, _evidence(result)
+        assert (project / "apm.lock.yaml").is_file()
+        assert not (project / ".claude/skills").exists()
+
+
+@pytest.mark.parametrize("command", [("update", "--yes"), ("deps", "update")])
+def test_mcp_sibling_update_beside_skipped_plugin(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    from tests.utils.local_git_repository import LocalGitRepositoryFactory
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    repository = repositories.create("mcp-only")
+    source = repository.worktree / "apm.yml"
+    _write(source, _MCP_ONLY)
+    repositories.commit(repository, message="Publish server")
+    url = "https://github.com/apm-fixture-org/mcp-only"
+    env = repositories.url_rewrite_subprocess_env_many(((repository, url),))
+    project = isolated.work_root / "consumer"
+    _world(project, "claude", deps=("kit",))
+    manifest = project / "apm.yml"
+    _write(manifest, manifest.read_text(encoding="ascii") + f"    - git: {url}\n      ref: main\n")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    installed = runner.run(("install",), cwd=project, env=env)
+    assert installed.returncode == 0, _evidence(installed)
+    _write(source, _MCP_ONLY.replace("command: echo", "command: printf"))
+    new = repositories.commit(repository, message="Change server command")
+    result = runner.run(command, cwd=project, env=env)
+    assert result.returncode == 0, _evidence(result)
+    assert new.sha in (project / "apm.lock.yaml").read_text(encoding="utf-8"), _evidence(result)
+    if command[0] == "update":
+        assert "printf" in (project / ".mcp.json").read_text(encoding="utf-8"), _evidence(result)

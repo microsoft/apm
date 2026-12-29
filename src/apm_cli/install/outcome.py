@@ -240,6 +240,7 @@ def result_from_install_context(ctx: InstallContext) -> InstallResult:
             mcp_policy_enforced=bool(getattr(ctx, "mcp_policy_enforced", False)),
             legacy_adopted=int(getattr(ctx, "legacy_adopted", 0)),
             deploy_eligible_count=deploying_package_count(ctx),
+            require_deployment=_requires_deployment(ctx),
             service_pending_count=service_pending_count(ctx),
             disposition=(
                 InstallDisposition.FAILED
@@ -345,6 +346,19 @@ def settle_service_deployments(result: InstallResult, owners: frozenset[str]) ->
         result.deploy_eligible_count += len(owners)
 
 
+def _requires_deployment(ctx: InstallContext) -> bool:
+    """Lock-only runs intentionally deploy nothing. Updates settle services outside
+    the pipeline, so preserve their acquisition verdict until that stage (#7677).
+    An install with --update still supplies its own reconciler.
+    """
+    if getattr(ctx, "lockfile_only", False):
+        return False
+    updating = (
+        getattr(ctx, "update_refs", False) and getattr(ctx, "reconcile_services", None) is None
+    )
+    return not (updating and ctx.installed_count)
+
+
 def _only_target_excluded_plugins(result: InstallResult) -> bool:
     """Whether target exclusion left no package a selected target receives (#2796, #7512).
 
@@ -354,10 +368,10 @@ def _only_target_excluded_plugins(result: InstallResult) -> bool:
     skips does not count. A package declaring servers holds the verdict until the
     services stage reports whether it configured one (#7559).
     """
-    if not agent_plugin_target_excluded_count(result.diagnostics):
+    if not result.require_deployment or not agent_plugin_target_excluded_count(result.diagnostics):
         return False
     pending = result.service_pending_count
-    return not (result.installed_count or result.deploy_eligible_count or pending)
+    return not (result.deploy_eligible_count or pending)
 
 
 TARGET_EXCLUDED_REFUSAL = (
