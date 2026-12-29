@@ -56,6 +56,8 @@ class InstallResult:
     service_pending_count: int = 0
     # The one line naming the rule that failed the run, when no diagnostic names it (#7570).
     refusal_reason: str | None = None
+    # Preserve the target-exclusion policy when services finalize the same result again.
+    require_deployment: bool = True
 
 
 @dataclass
