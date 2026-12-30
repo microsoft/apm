@@ -639,10 +639,14 @@ def _carries(row: dict, wanted: frozenset[str]) -> bool:
 _DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
 
 
-def _assert_reset_refused(result: CommandResult, summary: str) -> None:
+def _assert_reset_refused(result: CommandResult, package: str, summary: str) -> None:
     assert result.returncode == 1, summary
-    output = f"{result.stdout}\n{result.stderr}"
-    assert "apm.yml declares 'acme/skills'; use that spelling." in output, summary
+    repo = package.removeprefix(f"{_GHES}/").partition("#")[0]
+    expected = (
+        f"[x] {package} -- Cannot reset skills for '{repo}': "
+        "apm.yml declares 'acme/skills'; use that spelling."
+    )
+    assert expected in result.stderr.splitlines(), summary
 
 
 @pytest.mark.parametrize(
@@ -696,7 +700,7 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     wanted = _ALL if "*" in request_ else frozenset({"beta"})
     assert converge.returncode == 0, summary
     if "*" in request_:
-        _assert_reset_refused(result, summary)
+        _assert_reset_refused(result, request_[0], summary)
         assert plain.returncode == 0, summary
         assert after["deployed"] == declared["deployed"], summary
         assert after["module_bytes"] == declared["module_bytes"], summary
@@ -829,7 +833,7 @@ def test_skill_pin_casing_class_table_keeps_the_invariant(
     summary = _summary(request.node.callspec.id, steps)
     (setup, declared_state), (result, after), (plain, final) = steps
     if refuse_reset:
-        _assert_reset_refused(result, summary)
+        _assert_reset_refused(result, request_[0], summary)
     if "*" in request_ and registries and github_host:
         assert setup.returncode == 0, summary
         assert plain.returncode == 0, summary
