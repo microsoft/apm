@@ -747,23 +747,23 @@ def _render_ci_results(ci_result: "CIAuditResult", attribution: tuple = (None, (
             console.print()
             console.print(table)
 
-            # Show details for failed and warned checks
+            # Failed/warned details, plus a native passing warning's attributed details.
             for check in ci_result.checks:
-                if check.details and (check.warned or not check.passed):
+                details = attributed_text(check, *attribution)[1]
+                if check.details and (check.warned or not check.passed or details != check.details):
                     console.print()
                     _rich_echo(
                         f"  {check.name} details:",
-                        color="yellow" if check.warned else "red",
+                        color="red" if not check.passed else "yellow",
                         bold=True,
                     )
-                    # Details follow their header's stream (failed checks: stderr).
-                    # A multi-line detail keeps its lines, as install prints them.
-                    for detail in attributed_text(check, *attribution)[1]:
+                    # Details follow their header's stream (failed: stderr).
+                    for detail in details:
                         for index, line in enumerate(str(detail).splitlines() or [""]):
                             _rich_echo(
                                 f"    {'- ' if index == 0 else ''}{printable_ascii_text(line)}",
                                 color="dim",
-                                err=not check.warned,
+                                err=not check.passed,
                             )
                     if check.next_step and not check.passed:
                         _rich_echo(f"    {printable_ascii_text(check.next_step)}", err=True)
@@ -795,7 +795,7 @@ def _render_ci_results(ci_result: "CIAuditResult", attribution: tuple = (None, (
             symbol, color = STATUS_SYMBOLS["warning"], "yellow"
         message, details = attributed_text(check, *attribution)
         _rich_echo(printable_ascii_text(f"  {symbol} {check.name}: {message}"), color=color)
-        if (check.warned or not check.passed) and details:
+        if (check.warned or not check.passed or details != check.details) and details:
             for detail in details:
                 _rich_echo(f"      - {printable_ascii_text(detail)}", color="dim")
         if check.next_step and not check.passed:

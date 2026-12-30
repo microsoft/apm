@@ -909,6 +909,8 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
     unmanaged. A refusal fails the install, and the transaction restores
     every file it deployed and discards the staged lockfile.
     """
+    from apm_cli.policy.install_preflight import fetch_attribution
+
     policy = _enforced_install_policy(ctx)
     refuse_unmanaged_files(
         ctx.logger,
@@ -919,6 +921,7 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
         personal_files=_personal_exemptions(ctx, policy),
+        attribution=fetch_attribution(getattr(ctx, "policy_fetch", None)),
     )
 
 
