@@ -311,9 +311,10 @@ class TestFetchFromRepo:
             patch(
                 "apm_cli.policy.discovery._fetch_github_contents",
                 return_value=(None, "connection error"),
-            ),
+            ) as fetch,
         ):
             result = _fetch_from_repo("owner/.github", tmp_path)
+        fetch.assert_called_once_with("owner/.github", "apm-policy.yml")
         assert result.outcome == "cached_stale"
         assert result.policy is policy
 
