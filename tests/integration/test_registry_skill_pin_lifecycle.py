@@ -639,12 +639,18 @@ def _carries(row: dict, wanted: frozenset[str]) -> bool:
 _DECLARED_GIT = {"git": "acme/skills", "ref": "1.0.0", "skills": ["alpha"]}
 
 
+def _assert_reset_refused(result: CommandResult, summary: str) -> None:
+    assert result.returncode == 1, summary
+    output = f"{result.stdout}\n{result.stderr}"
+    assert "apm.yml declares 'acme/skills'; use that spelling." in output, summary
+
+
 @pytest.mark.parametrize(
     ("request_", "registries", "section", "outcome"),
     [
         (("Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "refused"),
         (("Acme/Skills#1.0.0", "--skill", "beta"), False, "dependencies", "invariant"),
-        (("Acme/Skills#1.0.0", "--skill", "*"), True, "dependencies", "invariant"),
+        (("Acme/Skills#1.0.0", "--skill", "*"), True, "dependencies", "refused"),
         (("Acme/Skills", "--skill", "beta"), True, "dependencies", "invariant"),
         (("Acme/Skills#2.0.0", "--skill", "beta"), True, "dependencies", "invariant"),
         ((f"{_GHES}/Acme/Skills#1.0.0", "--skill", "beta"), True, "dependencies", "invariant"),
@@ -690,9 +696,10 @@ def test_enterprise_skill_pin_in_another_casing_never_skips_a_skill(
     wanted = _ALL if "*" in request_ else frozenset({"beta"})
     assert converge.returncode == 0, summary
     if "*" in request_:
+        _assert_reset_refused(result, summary)
         assert plain.returncode == 0, summary
-        assert result.returncode == 0 or after["deployed"] == declared["deployed"], summary
-        assert result.returncode == 0 or after["module_bytes"] == declared["module_bytes"], summary
+        assert after["deployed"] == declared["deployed"], summary
+        assert after["module_bytes"] == declared["module_bytes"], summary
     if outcome == "refused":
         assert result.returncode != 0, summary
         assert (after["apm_yml"], after["lock_bytes"], after["deployed"]) == (
@@ -763,6 +770,10 @@ def _class_rows() -> list:
                                 (f"{spelled}#1.0.0", "--skill", skill),
                                 registries,
                                 github_host,
+                                skill == "*"
+                                and registries
+                                and github_host is not None
+                                and casing in ("owner", "repo"),
                                 id=(
                                     f"{form}-{'reg' if registries else 'noreg'}-"
                                     f"{'ghes' if github_host else 'github'}-{casing}-"
@@ -784,6 +795,7 @@ def _class_rows() -> list:
                     request_,
                     True,
                     github_host,
+                    False,
                     id=f"single-{kind}-{where}",
                 )
             )
@@ -791,7 +803,7 @@ def _class_rows() -> list:
 
 
 @pytest.mark.parametrize(
-    ("section", "declared", "request_", "registries", "github_host"), _class_rows()
+    ("section", "declared", "request_", "registries", "github_host", "refuse_reset"), _class_rows()
 )
 def test_skill_pin_casing_class_table_keeps_the_invariant(
     request: pytest.FixtureRequest,
@@ -802,6 +814,7 @@ def test_skill_pin_casing_class_table_keeps_the_invariant(
     request_: tuple[str, ...],
     registries: bool,
     github_host: str | None,
+    refuse_reset: bool,
 ) -> None:
     """Class table: exit 0 means the requested skills are on disk, in the lock and in
     exactly one apm.yml entry, after the request and after a plain install; any other
@@ -815,6 +828,8 @@ def test_skill_pin_casing_class_table_keeps_the_invariant(
 
     summary = _summary(request.node.callspec.id, steps)
     (setup, declared_state), (result, after), (plain, final) = steps
+    if refuse_reset:
+        _assert_reset_refused(result, summary)
     if "*" in request_ and registries and github_host:
         assert setup.returncode == 0, summary
         assert plain.returncode == 0, summary
