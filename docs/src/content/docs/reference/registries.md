@@ -217,7 +217,7 @@ To install only some skills of a package, add `--skill`. APM saves the selection
 apm install acme/foo#^1.2.3 --skill code-review
 ```
 
-An existing `- git:` entry stays on Git. `--skill` uses the default registry only when the package's host is `GITHUB_HOST`, or `github.com` if that is unset. For any other host, including one that comes only from `default_host:` in `apm.yml`, it uses Git, even where a plain install uses the registry. To select skills of such a package from a registry, declare it with `id:` and `skills:`. If an earlier `--skill` install wrote a `- git:` entry for a package you meant to take from the default registry, delete that entry and rerun the `--skill` install.
+An existing `- git:` entry stays on Git. `--skill` uses the default registry when the package's host is the shorthand default host: `default_host:` in `apm.yml` if that is set, else `GITHUB_HOST`, or `github.com` if both are unset. So a shorthand install with `--skill` follows the default registry exactly as the same install without `--skill` does, including under `default_host:`. A package named on any other host uses Git, because an `id:` entry cannot name that host; to select skills of such a package from a registry, declare it with `id:` and `skills:`. If an earlier `--skill` install wrote a `- git:` entry for a package you meant to take from the default registry, delete that entry and rerun the `--skill` install.
 
 ### Object form -- explicit per-dep routing and virtual packages
 

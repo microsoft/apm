@@ -627,7 +627,7 @@ Object-form fields:
 | `registry` | no | Name from the merged registry map; defaults to the effective default |
 | `path` | no | Install only this file or directory of the published package; a missing path fails the install |
 | `alias` | no | Install-directory name (`^[a-zA-Z0-9._-]+$`), excluding exactly `.` and `..`. Dotted names such as `my-skill.v2` are valid. |
-| `skills` | no | Skills to install from the package; omit for all. `apm install owner/repo#<version> --skill <name>` writes this form when a default registry is active and the package's host is `GITHUB_HOST` (or `github.com` if that is unset); for any other host, including one that comes only from `default_host:`, the pin stays on Git, even where a plain install uses the registry |
+| `skills` | no | Skills to install from the package; omit for all. `apm install owner/repo#<version> --skill <name>` writes this form when a default registry is active and the package's host is the shorthand default host (`default_host:` in `apm.yml` if set, else `GITHUB_HOST`, or `github.com` if both are unset), exactly as a plain shorthand install follows the default registry; a package named on any other host stays on Git, so declare it with `id:` and `skills:` to select its skills from a registry |
 
 Routing rules when a default registry is active:
 
