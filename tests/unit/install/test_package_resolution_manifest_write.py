@@ -286,11 +286,14 @@ def _install_skills(
     registry: bool = True,
     *,
     expect_refusal: bool = False,
+    default_host: str | None = None,
 ) -> DependencyReference:
     """Install *request* with ``--skill`` under a default registry; return the reload."""
     from apm_cli.commands.install import _validate_and_add_packages_to_apm_yml
 
     data: dict = {"name": "test", "version": "1.0.0", "dependencies": {"apm": declared}}
+    if default_host is not None:
+        data["default_host"] = default_host
     if registry:
         data["registries"] = {
             "default": "internal",
@@ -359,6 +362,56 @@ def test_skill_pin_keeps_named_host(tmp_path: Path) -> None:
         {"git": "gitlab.com/acme/c", "ref": "1.0.0", "skills": ["alpha"]}
     ]
     assert loaded.host == "gitlab.com"
+
+
+@pytest.mark.parametrize(
+    ("declared", "asked"),
+    [
+        ([], "acme/skills#^1.0.0"),
+        (["acme/skills#^1.0.0"], "acme/skills#^1.0.0"),
+        (["acme/skills#^1.0.0"], "acme/skills"),
+    ],
+    ids=["new", "shorthand", "shorthand-no-version"],
+)
+def test_skill_pin_routes_shorthand_under_a_manifest_default_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: list, asked: str
+) -> None:
+    """#8096: ``default_host:`` alone must not move a ``--skill`` pin to Git.
+
+    Without ``--skill`` the shorthand installs from the default registry, so
+    the pin is saved as an ``id:`` entry that follows it, with ``GITHUB_HOST``
+    unset.
+    """
+    monkeypatch.delenv("GITHUB_HOST", raising=False)
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(manifest, declared, asked, ("beta",), default_host="git.corp.example")
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {"id": "acme/skills", "version": "^1.0.0", "skills": ["beta"]}
+    ]
+    assert loaded.source == "registry"
+    assert loaded.registry_name == "internal"
+
+
+def test_skill_pin_keeps_named_host_under_a_manifest_default_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: a host named in the request is not the manifest default host."""
+    monkeypatch.delenv("GITHUB_HOST", raising=False)
+    manifest = tmp_path / "apm.yml"
+    loaded = _install_skills(
+        manifest,
+        [],
+        "gitlab.com/acme/c#1.0.0",
+        ("alpha",),
+        default_host="git.corp.example",
+    )
+
+    assert load_yaml(manifest)["dependencies"]["apm"] == [
+        {"git": "gitlab.com/acme/c", "ref": "1.0.0", "skills": ["alpha"]}
+    ]
+    assert loaded.host == "gitlab.com"
+    assert loaded.source == "git"
 
 
 def test_skill_reset_keeps_default_registry_shorthand(tmp_path: Path) -> None:

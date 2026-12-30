@@ -83,8 +83,13 @@ def route_skill_pin_to_default_registry(
 
     Left alone: an existing entry the default does not claim (an explicit
     ``git:``), an insecure URL, a missing version (``validate_registry_ref``
-    refuses it), and a non-default host: ``to_apm_yml_entry`` writes a registry
-    ``id:`` from ``repo_url`` alone, so routing it would name another package.
+    refuses it), and a host other than the shorthand default host (the
+    manifest's ``default_host:``, else ``GITHUB_HOST`` or ``github.com``):
+    ``to_apm_yml_entry`` writes a registry ``id:`` from ``repo_url`` alone, so
+    routing a package named on another host would name another package. A
+    shorthand under ``default_host:`` carries that host only because the
+    manifest supplied it, and a plain install routes it to the registry, so
+    ``--skill`` routes it too (#8096).
     """
     if not should_skip_github_probe_for_dep(dep_ref, default_registry):
         return
@@ -94,10 +99,11 @@ def route_skill_pin_to_default_registry(
         return
     if not dep_ref.reference or dep_ref.is_insecure:
         return
-    from ..utils.github_host import default_host
+    from ..utils.github_host import shorthand_default_host
 
-    host = (dep_ref.host or default_host()).lower()
-    if host != default_host().lower() or dep_ref.port or dep_ref.artifactory_prefix:
+    shorthand_host = shorthand_default_host().lower()
+    host = (dep_ref.host or shorthand_host).lower()
+    if host != shorthand_host or dep_ref.port or dep_ref.artifactory_prefix:
         return
     dep_ref.source = "registry"
 

@@ -1,0 +1,19 @@
+{
+  "failure_modes": [
+    "outcome",
+    "routing"
+  ],
+  "fixed_in": "Unreleased",
+  "issue": 8096,
+  "negative_control": "Before the fix the three new cells fail: a new and a declared shorthand are written as {'git': 'acme/skills', 'ref': '^1.0.0', 'skills': ['beta']} instead of an id: entry, and a bare --skill request on the declared shorthand leaves apm.yml unchanged (refused). The named-host control under default_host: passes before and after, and the existing named-host and explicit git: controls stay on Git.",
+  "properties": [
+    "routing.requests_keep_declared_origin"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_routes_shorthand_under_a_manifest_default_host",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_keeps_named_host_under_a_manifest_default_host",
+    "tests/unit/install/test_package_resolution_manifest_write.py::test_skill_pin_keeps_named_host"
+  ],
+  "summary": "With a default registry and default_host: both set in apm.yml and GITHUB_HOST unset, apm install <pkg>#<version> --skill <name> saved the shorthand as a git: object entry and contacted the default_host Git host, although the same install without --skill used the registry. The skill pin now compares the package host with the shorthand default host (default_host:, else GITHUB_HOST or github.com), so it is saved as an id: entry with a skills: list that follows the default registry; a package named on another host still stays on Git.",
+  "why_missed": "The --skill routing guard compared the package host with GITHUB_HOST/github.com only, and its tests set the enterprise host through GITHUB_HOST or named another host in the request; no cell combined a default registry with a manifest default_host: and GITHUB_HOST unset, the one shape where a shorthand carries a host the manifest supplied."
+}
