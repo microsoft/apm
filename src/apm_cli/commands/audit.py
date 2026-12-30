@@ -31,6 +31,7 @@ from ..deps.lockfile import LockFile, get_lockfile_path
 from ..install import retired_renders as stale_renders
 from ..install.locking import serialized_lifecycle_when
 from ..policy._help_text import POLICY_SOURCE_FORMS_HELP
+from ..policy.attribution import attach_policy_attribution, attributed_text, report_origins
 from ..policy.explicit_source import (
     audit_policy_is_required,
     is_explicit_policy_source,
@@ -633,7 +634,9 @@ def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
     sys.exit(1)
 
 
-def _render_ci_failures_to_stderr(ci_result: "CIAuditResult") -> None:
+def _render_ci_failures_to_stderr(
+    ci_result: "CIAuditResult", attribution: tuple = (None, ())
+) -> None:
     """Name each failed check and its details on stderr (#4224).
 
     A structured report (json/sarif) keeps stdout machine-readable, so a
@@ -643,11 +646,11 @@ def _render_ci_failures_to_stderr(ci_result: "CIAuditResult") -> None:
         return
     failed = [check for check in ci_result.checks if not check.passed and not check.warned]
     for check in failed:
+        message, details = attributed_text(check, *attribution)
         click.echo(
-            f"{STATUS_SYMBOLS['cross']} {check.name}: {printable_ascii_text(check.message)}",
-            err=True,
+            f"{STATUS_SYMBOLS['cross']} {check.name}: {printable_ascii_text(message)}", err=True
         )
-        for detail in check.details:
+        for detail in details:
             click.echo(f"    - {printable_ascii_text(detail)}", err=True)
         if check.next_step:
             click.echo(f"    {printable_ascii_text(check.next_step)}", err=True)
@@ -702,9 +705,8 @@ def _warn_claude_marketplace_policy(project_root: Path) -> None:
         _rich_warning(line, symbol="warning", err=True)
 
 
-def _render_ci_results(ci_result: "CIAuditResult") -> None:
-    """Render CI check results as a Rich table (text format)."""
-
+def _render_ci_results(ci_result: "CIAuditResult", attribution: tuple = (None, ())) -> None:
+    """Render CI check results as a Rich table (text format, #8109 attribution)."""
     console = _get_console()
     for gap in ci_result.not_run:  # the report's own unrun parts (#7358)
         _rich_info(printable_ascii_text(gap.line("audit")), symbol="info")
@@ -739,28 +741,29 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
                     if check.passed
                     else Text(STATUS_SYMBOLS["cross"], style="red")
                 )
-                table.add_row(status, Text(check.name), Text(printable_ascii_text(check.message)))
+                msg = printable_ascii_text(attributed_text(check, *attribution)[0])
+                table.add_row(status, Text(check.name), Text(msg))
 
             console.print()
             console.print(table)
 
-            # Show details for failed and warned checks
+            # Failed/warned details, plus a native passing warning's attributed details.
             for check in ci_result.checks:
-                if check.details and (check.warned or not check.passed):
+                details = attributed_text(check, *attribution)[1]
+                if check.details and (check.warned or not check.passed or details != check.details):
                     console.print()
                     _rich_echo(
                         f"  {check.name} details:",
-                        color="yellow" if check.warned else "red",
+                        color="red" if not check.passed else "yellow",
                         bold=True,
                     )
-                    # Details follow their header's stream (failed checks: stderr).
-                    # A multi-line detail keeps its lines, as install prints them.
-                    for detail in check.details:
+                    # Details follow their header's stream (failed: stderr).
+                    for detail in details:
                         for index, line in enumerate(str(detail).splitlines() or [""]):
                             _rich_echo(
                                 f"    {'- ' if index == 0 else ''}{printable_ascii_text(line)}",
                                 color="dim",
-                                err=not check.warned,
+                                err=not check.passed,
                             )
                     if check.next_step and not check.passed:
                         _rich_echo(f"    {printable_ascii_text(check.next_step)}", err=True)
@@ -790,9 +793,10 @@ def _render_ci_results(ci_result: "CIAuditResult") -> None:
         color = "green" if check.passed else "red"
         if check.warned:
             symbol, color = STATUS_SYMBOLS["warning"], "yellow"
-        _rich_echo(printable_ascii_text(f"  {symbol} {check.name}: {check.message}"), color=color)
-        if (check.warned or not check.passed) and check.details:
-            for detail in check.details:
+        message, details = attributed_text(check, *attribution)
+        _rich_echo(printable_ascii_text(f"  {symbol} {check.name}: {message}"), color=color)
+        if (check.warned or not check.passed or details != check.details) and details:
+            for detail in details:
                 _rich_echo(f"      - {printable_ascii_text(detail)}", color="dim")
         if check.next_step and not check.passed:
             _rich_echo(f"      {printable_ascii_text(check.next_step)}")
@@ -1238,12 +1242,14 @@ def _audit_ci_gate(
     )
 
     effective_format = _ci_report_format(cfg)
+    policy_report = _policy_enforcement_report(fetch_result)
+    chain = tuple(policy_report.get("chain") or ())
+    attribution = (report_origins(fetch_result, policy_report), chain)
     if effective_format in ("json", "sarif"):
         import json as _json
 
         from ..install.drift import render_drift_json, render_drift_sarif
 
-        policy_report = _policy_enforcement_report(fetch_result)
         if effective_format == "sarif":
             payload = ci_result.to_sarif()
             if drift_findings:
@@ -1252,20 +1258,15 @@ def _audit_ci_gate(
             invocation = run.setdefault("invocations", [{}])[0]
             invocation.setdefault("properties", {})["policy"] = policy_report
         else:
-            from ..policy.attribution import attach_policy_attribution, report_origins
-
             payload = ci_result.to_json()
-            attach_policy_attribution(
-                payload, ci_result.checks, report_origins(fetch_result, policy_report)
-            )
+            attach_policy_attribution(payload, ci_result.checks, attribution[0])
             if drift_findings or not no_drift:
                 payload["drift"] = render_drift_json(drift_findings)
             payload["policy"] = policy_report
 
         _write_ci_report(cfg, _json.dumps(payload, indent=2))
-        _render_ci_failures_to_stderr(ci_result)
+        _render_ci_failures_to_stderr(ci_result, attribution)
     else:
-        policy_report = _policy_enforcement_report(fetch_result)
         if policy_report["source"]:
             # Name the effective policy sources in text mode too (#1925).
             chain = policy_report.get("chain") or []
@@ -1277,7 +1278,7 @@ def _audit_ci_gate(
                 f"-- enforcement={policy_report['enforcement']}",
                 err=True,
             )
-        _render_ci_results(ci_result)
+        _render_ci_results(ci_result, attribution)
         if drift_findings:
             from ..install.drift import render_drift_text
 

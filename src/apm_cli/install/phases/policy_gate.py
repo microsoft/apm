@@ -258,24 +258,30 @@ def run(ctx: InstallContext) -> None:
     from apm_cli.policy.install_preflight import (
         emit_check_violations,
         emit_passed_check_warnings,
+        fetch_attribution,
         render_dry_run_verdicts,
     )
 
+    attribution = fetch_attribution(fetch_result)
     unreadable_blocks = _judge_unreadable_bundles(ctx, bundle_scan, policy)
     if getattr(ctx, "dry_run", False) is True:
         # --dry-run previews the same verdicts and never stops the preview.
         if not audit_result.passed and logger:
-            render_dry_run_verdicts(logger, audit_result, enforcement)
+            render_dry_run_verdicts(logger, audit_result, enforcement, attribution)
         return
 
     if logger:
-        emit_passed_check_warnings(logger, audit_result.checks, source=source)
+        emit_passed_check_warnings(
+            logger, audit_result.checks, source=source, attribution=attribution
+        )
     has_blocking = unreadable_blocks
     for check in audit_result.checks:
         if not check.passed:
             severity = "block" if enforcement == "block" else "warn"
             if logger:
-                emit_check_violations(logger, check, severity=severity, source=source)
+                emit_check_violations(
+                    logger, check, severity=severity, source=source, attribution=attribution
+                )
             if severity == "block":
                 has_blocking = True
 
@@ -570,7 +576,7 @@ def enforce_content_types(ctx: InstallContext, materialized) -> None:
     ):
         return
     from apm_cli.policy.content_types_check import check_content_types
-    from apm_cli.policy.install_preflight import emit_check_violations
+    from apm_cli.policy.install_preflight import emit_check_violations, fetch_attribution
     from apm_cli.policy.models import CIAuditResult
 
     # A package with no targets materializes without package_info and deploys nothing.
@@ -584,7 +590,13 @@ def enforce_content_types(ctx: InstallContext, materialized) -> None:
         return
     severity = "block" if policy.enforcement == "block" else "warn"
     if ctx.logger:
-        emit_check_violations(ctx.logger, check, severity=severity, source=fetch.source)
+        emit_check_violations(
+            ctx.logger,
+            check,
+            severity=severity,
+            source=fetch.source,
+            attribution=fetch_attribution(fetch),
+        )
     if severity == "block":
         raise PolicyViolationError(
             "Install blocked by org policy manifest.content_types -- see violations above. "

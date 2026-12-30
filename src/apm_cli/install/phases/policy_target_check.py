@@ -115,7 +115,7 @@ def run(ctx: InstallContext) -> None:
     #    dep-policy violations that already surfaced in the gate phase.
     # ------------------------------------------------------------------
     from apm_cli.install.phases.policy_gate import PolicyViolationError
-    from apm_cli.policy.install_preflight import emit_check_violations
+    from apm_cli.policy.install_preflight import emit_check_violations, fetch_attribution
 
     enforcement = policy.enforcement
     has_blocking = False
@@ -142,6 +142,7 @@ def run(ctx: InstallContext) -> None:
                 check,
                 severity=severity,
                 source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
+                attribution=fetch_attribution(getattr(ctx, "policy_fetch", None)),
             )
 
         if severity == "block":

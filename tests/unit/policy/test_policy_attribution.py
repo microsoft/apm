@@ -219,3 +219,205 @@ def test_policy_add_layers_extend_the_evidence_after_the_base() -> None:
     assert extend_origins(base, layer, added_size=2) is None
     assert extend_origins(None, layer, added_size=1) is None
     assert extend_origins(base, None, added_size=1) is None
+
+
+# -- Human-readable attribution (#8109) -------------------------------------
+
+_CHAIN = ("example.com/company/apm-policy", "example.com/team-x/apm-policy")
+
+
+def _required_check():
+    merged, origins = _compose(
+        "name: corp\ndependencies:\n  require: ['example.com/company/corp-standards#main']\n",
+        "name: team\ndependencies:\n  require: ['example.com/team-x/team-tier#main']\n",
+    )
+    from apm_cli.policy.policy_checks import _check_required_packages
+
+    return _check_required_packages([], merged.dependencies), origins
+
+
+def test_text_suffixes_name_the_authoring_policy_per_detail() -> None:
+    from apm_cli.policy.attribution import text_attribution_suffixes
+
+    check, origins = _required_check()
+
+    assert text_attribution_suffixes(check, origins, _CHAIN) == {
+        0: " (policy: example.com/company/apm-policy)",
+        1: " (policy: example.com/team-x/apm-policy)",
+    }
+    # Single-level chains and unproven/mismatched evidence render unchanged.
+    assert text_attribution_suffixes(check, origins, _CHAIN[:1]) == {}
+    assert text_attribution_suffixes(check, None, _CHAIN) == {}
+    assert text_attribution_suffixes(check, origins, (*_CHAIN, "example.com/extra")) == {}
+
+
+def test_text_suffixes_join_multi_source_and_omit_non_direct() -> None:
+    from apm_cli.policy.attribution import (
+        RuleOrigins,
+        allow_hit,
+        entry_hit,
+        text_attribution_suffixes,
+    )
+
+    origins = RuleOrigins(
+        size=2,
+        rules={
+            "dependencies.require": ((0, ("org/pkg",)), (1, ("org/pkg",))),
+            "dependencies.allow": ((0, ("a/*",)), (1, ("b/*",))),
+        },
+    )
+    check = CheckResult(
+        name="required-packages",
+        passed=False,
+        message="missing",
+        details=["org/pkg", "org/other", "org/joint"],
+        rule_hits=(
+            entry_hit(0, "dependencies.require", "org/pkg"),
+            entry_hit(1, "dependencies.require", "org/unproven"),
+            # Neither allow list alone excludes: joint stays JSON-only.
+            allow_hit(2, "dependencies.allow", lambda _patterns: False),
+        ),
+    )
+
+    assert text_attribution_suffixes(check, origins, _CHAIN) == {
+        0: " (policy: example.com/company/apm-policy, example.com/team-x/apm-policy)"
+    }
+
+
+def test_install_warnings_name_the_requiring_policy() -> None:
+    from apm_cli.policy.install_preflight import emit_check_violations
+
+    check, origins = _required_check()
+    lines = []
+    logger = SimpleNamespace(policy_violation=lambda **kw: lines.append(kw))
+
+    emit_check_violations(
+        logger, check, severity="warn", source=_CHAIN[1], attribution=(origins, _CHAIN)
+    )
+
+    assert [(line["dep_ref"], line["reason"]) for line in lines] == [
+        (
+            "example.com/company/corp-standards",
+            "required by org policy but not declared (policy: example.com/company/apm-policy)",
+        ),
+        (
+            "example.com/team-x/team-tier",
+            "required by org policy but not declared (policy: example.com/team-x/apm-policy)",
+        ),
+    ]
+
+    # Single-level chain: the existing wording is byte-identical.
+    lines.clear()
+    emit_check_violations(
+        logger, check, severity="warn", source=_CHAIN[0], attribution=(origins, _CHAIN[:1])
+    )
+    assert {line["reason"] for line in lines} == {"required by org policy but not declared"}
+
+
+def test_audit_text_details_name_the_requiring_policy(capsys) -> None:
+    from apm_cli.commands.audit import _render_ci_failures_to_stderr
+    from apm_cli.policy.attribution import attributed_text
+
+    check, origins = _required_check()
+
+    message, details = attributed_text(check, origins, _CHAIN)
+    assert message == check.message
+    assert details == [
+        "example.com/company/corp-standards (policy: example.com/company/apm-policy)",
+        "example.com/team-x/team-tier (policy: example.com/team-x/apm-policy)",
+    ]
+    assert attributed_text(check, origins, _CHAIN[:1]) == (check.message, check.details)
+
+    _render_ci_failures_to_stderr(CIAuditResult(checks=[check]), (origins, _CHAIN))
+    err = capsys.readouterr().err
+    assert "team-tier (policy: example.com/team-x/apm-policy)" in err
+
+
+def test_audit_text_shows_attributed_native_passing_warning(capsys, monkeypatch) -> None:
+    # mcp.self_defined: warn passes unwarned; its detail is the only place
+    # the authoring policy can be named, so multi-level text shows it.
+    import io
+
+    from rich.console import Console
+
+    from apm_cli.commands import audit as audit_module
+
+    merged, origins = _compose(
+        "name: corp\nmcp:\n  self_defined: warn\n",
+        "name: team\n",
+    )
+    check = _check_mcp_self_defined([SimpleNamespace(name="local", registry=False)], merged.mcp)
+    assert (check.passed, check.warned) == (True, False)
+    result = CIAuditResult(checks=[check])
+    detail = "local: self-defined server (policy: example.com/company/apm-policy)"
+
+    monkeypatch.setattr(
+        audit_module, "_get_console", lambda: Console(file=io.StringIO(), width=100)
+    )
+    audit_module._render_ci_results(result, (origins, _CHAIN))
+    assert detail in capsys.readouterr().out
+
+    monkeypatch.setattr(audit_module, "_get_console", lambda: None)
+    audit_module._render_ci_results(result, (origins, _CHAIN))
+    assert detail in capsys.readouterr().out
+
+    # Single-level output is unchanged: the passing warning's detail stays hidden.
+    audit_module._render_ci_results(result, (origins, _CHAIN[:1]))
+    out = capsys.readouterr().out
+    assert "self-defined server" not in out
+    assert "(policy:" not in out
+
+
+def _unmanaged_gate(tmp_path, documents, *, dry_run=False):
+    from apm_cli.install.unmanaged_files_gate import refuse_unmanaged_files
+
+    merged, origins = _compose(*documents)
+    (tmp_path / ".github").mkdir(exist_ok=True)
+    (tmp_path / ".github" / "x.md").write_text("x", encoding="utf-8")
+    lines = []
+    logger = SimpleNamespace(
+        info=lambda *_a: None,
+        warning=lambda line: lines.append({"warning": line}),
+        policy_violation=lambda **kw: lines.append(kw),
+        render_summary=lambda: None,
+    )
+    refuse_unmanaged_files(
+        logger,
+        merged,
+        tmp_path,
+        None,
+        dry_run=dry_run,
+        source=_CHAIN[-1],
+        attribution=(origins, _CHAIN[: len(documents)]),
+    )
+    return lines
+
+
+def test_unmanaged_files_gate_names_the_authoring_policy(tmp_path) -> None:
+    deny = (
+        "name: corp\nenforcement: warn\n"
+        "unmanaged_files:\n  action: deny\n  directories: [.github]\n",
+        "name: team\nenforcement: warn\nunmanaged_files:\n  action: warn\n",
+    )
+    suffix = " (policy: example.com/company/apm-policy)"
+
+    lines = _unmanaged_gate(tmp_path, deny)
+    assert [line["reason"].endswith(suffix) for line in lines] == [True]
+
+    # The dry-run preview names it too.
+    lines = _unmanaged_gate(tmp_path, deny, dry_run=True)
+    assert [line["warning"].endswith(suffix) for line in lines] == [True]
+
+    # A passing unmanaged_files: warn result names its author as well.
+    warn = (
+        "name: corp\nenforcement: warn\n"
+        "unmanaged_files:\n  action: warn\n  directories: [.github]\n",
+        "name: team\nenforcement: warn\n",
+    )
+    lines = _unmanaged_gate(tmp_path, warn)
+    assert [line["reason"].endswith(suffix) for line in lines] == [True]
+
+    # Single-level chain: the existing wording is byte-identical.
+    lines = _unmanaged_gate(tmp_path, deny[:1])
+    assert len(lines) == 1
+    assert "(policy:" not in lines[0]["reason"]

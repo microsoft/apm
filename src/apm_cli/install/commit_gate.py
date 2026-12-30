@@ -909,6 +909,8 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
     unmanaged. A refusal fails the install, and the transaction restores
     every file it deployed and discards the staged lockfile.
     """
+    from apm_cli.policy.install_preflight import fetch_attribution
+
     policy = _enforced_install_policy(ctx)
     refuse_unmanaged_files(
         ctx.logger,
@@ -919,6 +921,7 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
         personal_files=_personal_exemptions(ctx, policy),
+        attribution=fetch_attribution(getattr(ctx, "policy_fetch", None)),
     )
 
 
@@ -952,17 +955,26 @@ def _enforced_install_policy(ctx: InstallContext) -> Any:
 
 def _enforce_install_policy_checks(ctx: InstallContext, policy: Any, checks: list[Any]) -> None:
     """Refuse (``block``) or warn (``warn``) on failed org-policy *checks* of this install."""
+    from apm_cli.policy.install_preflight import fetch_attribution
+
     _report_install_policy_checks(
         ctx.logger,
         policy,
         checks,
         dry_run=ctx.dry_run,
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
+        attribution=fetch_attribution(getattr(ctx, "policy_fetch", None)),
     )
 
 
 def _report_install_policy_checks(
-    logger: Any, policy: Any, checks: list[Any], *, dry_run: bool, source: str | None
+    logger: Any,
+    policy: Any,
+    checks: list[Any],
+    *,
+    dry_run: bool,
+    source: str | None,
+    attribution: tuple = (None, ()),
 ) -> None:
     """Report failed *checks* through the install policy reporter; refuse under ``block``.
 
@@ -982,14 +994,18 @@ def _report_install_policy_checks(
         return
     if dry_run:
         if logger is not None:
-            render_dry_run_verdicts(logger, CIAuditResult(checks=failed), policy.enforcement)
+            render_dry_run_verdicts(
+                logger, CIAuditResult(checks=failed), policy.enforcement, attribution
+            )
         return
     severity = "block" if policy.enforcement == "block" else "warn"
     if logger is not None:
         for check in failed:
             # A refusal only a parent floor denies names that policy (#7091).
             named = getattr(check, "rule_source", None) or source
-            emit_check_violations(logger, check, severity=severity, source=named)
+            emit_check_violations(
+                logger, check, severity=severity, source=named, attribution=attribution
+            )
     if severity == "block":
         from apm_cli.install.errors import InstallFailureAlreadyRendered
 

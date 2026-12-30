@@ -81,18 +81,62 @@ def judges_require(policy: Any) -> bool:
     return bool(policy.dependencies.effective_require or policy.executables.require)
 
 
-def emit_check_violations(logger, check, *, severity: str, source: str | None) -> None:
+def _subject_reasons(check, origins, chain) -> list[tuple]:
+    """*check*'s violation subjects with multi-level attribution suffixes (#8109).
+
+    Subjects follow detail order, so subject *i* takes detail *i*'s suffix;
+    a check-level suffix (no detail index) names the source on every subject
+    that has none of its own. Without *origins*/*chain*, or for a
+    single-level chain, reasons are unchanged.
+    """
+    from .attribution import text_attribution_suffixes
+
+    suffixes = text_attribution_suffixes(check, origins, chain)
+    subjects = check.violation_subjects()
+    if suffixes and not getattr(check, "subjects", ()):
+        # One synthesized subject stands for every detail: name each source
+        # once, never just the first detail's.
+        every = "".join(
+            dict.fromkeys(
+                suffixes[index] for index in sorted(suffixes, key=lambda i: -1 if i is None else i)
+            )
+        )
+        return [(subject, subject.reason + every) for subject in subjects]
+    return [
+        (subject, subject.reason + suffixes.get(index, suffixes.get(None, "")))
+        for index, subject in enumerate(subjects)
+    ]
+
+
+def fetch_attribution(fetch_result) -> tuple:
+    """The ``(origins, chain)`` pair text attribution joins, from a discovery.
+
+    ``chain_sources`` is already credential-redacted, root first; a missing
+    fetch or unproven origins yields ``(None, ())`` and no suffix is named.
+    """
+    if fetch_result is None:
+        return None, ()
+    return getattr(fetch_result, "rule_origins", None), tuple(
+        getattr(fetch_result, "chain_sources", None) or ()
+    )
+
+
+def emit_check_violations(
+    logger, check, *, severity: str, source: str | None, attribution: tuple = (None, ())
+) -> None:
     """Report one ``policy_violation`` per subject of *check*.
 
     Shared by the install pipeline gate and this preflight so both name the
     offending dependency or MCP server and pick the same remediation hint;
     the check name is only the category the hint cites. :meth:`CheckResult.violation_subjects` owns the
-    check-to-subject projection.
+    check-to-subject projection. *attribution* is the discovery's
+    ``(rule_origins, chain_sources)`` (:func:`fetch_attribution`); under a
+    multi-level chain each reason names the policy that authored its rule.
     """
-    for subject in check.violation_subjects():
+    for subject, reason in _subject_reasons(check, *attribution):
         logger.policy_violation(
             dep_ref=subject.ref,
-            reason=subject.reason,
+            reason=reason,
             severity=severity,
             source=source,
             remedy=subject.remedy,
@@ -101,7 +145,9 @@ def emit_check_violations(logger, check, *, severity: str, source: str | None) -
         )
 
 
-def emit_passed_check_warnings(logger, checks, *, source: str | None) -> None:
+def emit_passed_check_warnings(
+    logger, checks, *, source: str | None, attribution: tuple = (None, ())
+) -> None:
     """Report the subjects of passing checks that carry warnings (#5070).
 
     ``mcp.self_defined: warn`` and project-wins version pins pass with
@@ -110,7 +156,9 @@ def emit_passed_check_warnings(logger, checks, *, source: str | None) -> None:
     """
     for check in checks:
         if check.passed and check.details:
-            emit_check_violations(logger, check, severity="warn", source=source)
+            emit_check_violations(
+                logger, check, severity="warn", source=source, attribution=attribution
+            )
 
 
 _DRY_RUN_VERDICTS_MEMO = "dry-run-policy-verdicts"
@@ -156,7 +204,9 @@ def preview_transitive_refusals(logger, names) -> None:
         )
 
 
-def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
+def render_dry_run_verdicts(
+    logger, audit_result, enforcement: str, attribution: tuple = (None, ())
+) -> None:
     """Render failed checks as a capped ``--dry-run`` preview per severity.
 
     A preview judges the same server at more than one gate (the policy gate and
@@ -179,8 +229,8 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
     for check in audit_result.failed_checks:
         # #832: a failed check without subjects still yields one entry
         # (keyed by its name), so it is never silently omitted.
-        for subject in check.violation_subjects():
-            line = (subject.ref, subject.reason)
+        for subject, reason in _subject_reasons(check, *attribution):
+            line = (subject.ref, reason)
             if enforcement == "block":
                 block_lines.append(line)
             else:
@@ -353,11 +403,14 @@ def run_policy_preflight(
             source_deps=source_deps,
         )
 
+    attribution = fetch_attribution(fetch_result)
     if not dry_run:
-        emit_passed_check_warnings(logger, audit_result.checks, source=fetch_result.source)
+        emit_passed_check_warnings(
+            logger, audit_result.checks, source=fetch_result.source, attribution=attribution
+        )
     if not audit_result.passed:
         if dry_run:
-            render_dry_run_verdicts(logger, audit_result, enforcement)
+            render_dry_run_verdicts(logger, audit_result, enforcement, attribution)
         else:
             # -- Real install: push each violation to DiagnosticCollector
             for check in audit_result.failed_checks:
@@ -366,6 +419,7 @@ def run_policy_preflight(
                     check,
                     severity="block" if enforcement == "block" else "warn",
                     source=fetch_result.source,
+                    attribution=attribution,
                 )
 
         if enforcement == "block" and not dry_run:

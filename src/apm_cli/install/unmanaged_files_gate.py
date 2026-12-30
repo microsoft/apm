@@ -24,12 +24,15 @@ def refuse_unmanaged_files(
     source: str | None = None,
     projected_writes: Sequence[str] = (),
     personal_files: Sequence[str] = (),
+    attribution: tuple = (None, ()),
 ) -> Any:
     """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
 
     Under ``warn`` the same check reports the files without blocking.
     *projected_writes* are the config files the install is about to write through
     server ownership; they are judged with the files already on disk (#4956).
+    *attribution* is the discovery's ``(rule_origins, chain_sources)`` pair, so
+    a multi-level chain names the policy that authored the action (#8109).
     Returns the check, or ``None`` when the policy does not judge them.
     """
     if not judges_unmanaged_files(policy):
@@ -45,8 +48,10 @@ def refuse_unmanaged_files(
     )
     from .commit_gate import _report_install_policy_checks
 
-    _report_install_policy_checks(logger, policy, [check], dry_run=dry_run, source=source)
-    warn_unmanaged_files(logger, policy, check, source=source)
+    _report_install_policy_checks(
+        logger, policy, [check], dry_run=dry_run, source=source, attribution=attribution
+    )
+    warn_unmanaged_files(logger, policy, check, source=source, attribution=attribution)
     return check
 
 
@@ -56,7 +61,12 @@ def judges_unmanaged_files(policy: Any) -> bool:
 
 
 def warn_unmanaged_files(
-    logger: Any, policy: Any, check: Any, *, source: str | None = None
+    logger: Any,
+    policy: Any,
+    check: Any,
+    *,
+    source: str | None = None,
+    attribution: tuple = (None, ()),
 ) -> None:
     """Report a passing ``unmanaged_files: warn`` result, which blocks nothing."""
     # Routed by the result (#7084): a deny chain whose parent floor warns still warns.
@@ -65,4 +75,4 @@ def warn_unmanaged_files(
         return
     from apm_cli.policy.install_preflight import emit_passed_check_warnings
 
-    emit_passed_check_warnings(logger, [check], source=source)
+    emit_passed_check_warnings(logger, [check], source=source, attribution=attribution)

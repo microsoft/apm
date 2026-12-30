@@ -644,7 +644,13 @@ violations: one row per violation and rule with `detail_index` (into
 value, or each allow list rejecting alone), `joint` (only the allow-list
 intersection rejects), `default` (built-in) or `unknown` (unprovable, e.g. a
 chain the report does not list or an older cache entry); the last two have
-empty `sources`. Text and SARIF are unchanged.
+empty `sources`. SARIF is unchanged. In text output (`apm audit --ci`
+and install warnings), when the policy chain has more than one level, a
+violation with `direct` attribution names its authoring policy with a
+`(policy: <source>)` suffix -- including the details of a warning a
+check passes with, such as `mcp.self_defined: warn`, which text output
+then shows. `joint`, `default` and `unknown` attribution stays
+JSON-only, and single-level text output is unchanged.
 
 `apm install --policy <source>` and `apm update --policy <source>` add a
 policy on top of discovery (tighten-only). The named source fails closed
