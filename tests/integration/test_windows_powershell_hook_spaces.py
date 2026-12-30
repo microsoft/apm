@@ -193,8 +193,13 @@ class TestWindowsPowerShellUserHookSpaces:
         )
         assert data["hooks"]["preToolUse"][0]["powershell"] == str(deployed)
 
-    @pytest.mark.parametrize("folder", ["Alice$Work", "Alice Work"])
-    def test_codex_uses_cmd_for_powershell_file_operand(self, tmp_path, monkeypatch, folder):
+    @pytest.mark.parametrize(
+        ("folder", "needs_quotes"),
+        [("Alice$Work", False), ("Alice Work", True), ("R&D", True), ("Alice^Work", True)],
+    )
+    def test_codex_uses_cmd_for_powershell_file_operand(
+        self, tmp_path, monkeypatch, folder, needs_quotes
+    ):
         home = tmp_path / folder
         home.mkdir()
         _use_home(monkeypatch, home)
@@ -203,11 +208,26 @@ class TestWindowsPowerShellUserHookSpaces:
         _install_user("codex", package, home)
         config = json.loads((home / ".codex/hooks.json").read_text(encoding="utf-8"))
         deployed = (home / ".codex/hooks/ps-hook-pkg/run.ps1").resolve()
-        operand = f'"{deployed}"' if " " in str(deployed) else str(deployed)
+        operand = f'"{deployed}"' if needs_quotes or " " in str(deployed) else str(deployed)
         assert (
             config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             == f"powershell.exe -File {operand}"
         )
+
+    def test_codex_cmd_runs_hook_in_ampersand_home(self, tmp_path, monkeypatch):
+        home = tmp_path / "R&D"
+        home.mkdir()
+        _use_home(monkeypatch, home)
+        hook = {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./run.ps1",
+        }
+        package = _hook_package(tmp_path, {"hooks": {"PreToolUse": [{"hooks": [hook]}]}})
+        _install_user("codex", package, home)
+        config = json.loads((home / ".codex/hooks.json").read_text(encoding="utf-8"))
+        command = config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        subprocess.run(f"cmd.exe /d /c {command}", cwd=tmp_path, check=True)
+        assert (home / ".codex/hooks/ps-hook-pkg" / _MARKER_NAME).is_file()
 
     def test_anchor_and_command_quoting_share_the_field_decision(
         self, space_home, tmp_path, monkeypatch
@@ -233,18 +253,23 @@ class TestWindowsPowerShellUserHookSpaces:
         assert fields.count("powershell") >= 2
 
     @pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
-    def test_claude_powershell_hook_with_space_home(
-        self, space_home: Path, tmp_path: Path, nested: bool
+    @pytest.mark.parametrize("home_name", ["John Doe", "O'Brien"])
+    def test_claude_powershell_hook_with_special_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: bool, home_name: str
     ) -> None:
+        home = tmp_path / home_name
+        home.mkdir()
+        _use_home(monkeypatch, home)
         command = {"type": "command", "command": "./run.ps1", "shell": "powershell"}
         entry = {"matcher": "*", "hooks": [command]} if nested else command
         package = _hook_package(tmp_path, {"hooks": {"PreToolUse": [entry]}})
-        _install_user("claude", package, space_home)
-        deployed = (space_home / ".claude/hooks/ps-hook-pkg" / _PS1_SCRIPT).resolve()
-        settings = json.loads((space_home / ".claude/settings.json").read_text(encoding="utf-8"))
+        _install_user("claude", package, home)
+        deployed = (home / ".claude/hooks/ps-hook-pkg" / _PS1_SCRIPT).resolve()
+        settings = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))
         written = settings["hooks"]["PreToolUse"][0]
         handler = written["hooks"][0]
-        assert handler["command"] == f"& '{deployed}'"
+        escaped = str(deployed).replace("'", "''")
+        assert handler["command"] == f"& '{escaped}'"
         if ps_exe := _powershell_executable():
             subprocess.run(
                 [
@@ -376,12 +401,18 @@ class TestWindowsPowerShellSideEffect:
             ("John Doe", "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./run.ps1"),
             ("John Doe", '& "./run.ps1"'),
             ("Alice", "./run.ps1"),
+            ("O'Brien", "./run.ps1"),
+            ("Alice,Work", "./run.ps1"),
+            ("Alice{Work}", "./run.ps1"),
         ],
         ids=[
             "space-home-unquoted-command-word",
             "space-home-unquoted-file-operand",
             "space-home-already-working-quoted",
             "no-space-home-already-working",
+            "apostrophe-home",
+            "comma-home",
+            "braces-home",
         ],
     )
     def test_written_hook_command_runs_and_writes_side_effect(

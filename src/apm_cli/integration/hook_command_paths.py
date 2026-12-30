@@ -177,9 +177,8 @@ def hook_scripts_parent(target: str, root_dir: str) -> str:
 
 def _needs_user_scope_quoting(rendered: str, *, powershell: bool) -> bool:
     """Return whether an unquoted raw user-scope path needs shell quoting."""
-    if any(char.isspace() for char in rendered):
-        return True
-    return powershell and any(char in rendered for char in "()&;$`")
+    special = "()&;$`',{}" if powershell else "()&^,;="
+    return any(char.isspace() or char in special for char in rendered)
 
 
 def quote_user_scope_command_path(
