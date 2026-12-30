@@ -20,7 +20,9 @@ message:
 
 :func:`attribution_rows` joins them. Missing, ambiguous or mismatched
 evidence yields ``unknown`` with no sources; ownership is never inferred
-from severity or from a missing chain.
+from severity or from a missing chain. :func:`text_attribution_suffixes`
+surfaces the same join in human-readable output for multi-level chains
+(#8109); JSON stays the authoritative channel.
 """
 
 from __future__ import annotations
@@ -354,6 +356,48 @@ def report_origins(fetch_result: Any, policy_report: Mapping[str, Any]) -> RuleO
     chain = policy_report.get("chain")
     expected = len(chain) if chain else 1
     return origins if origins.size == expected else None
+
+
+def text_attribution_suffixes(
+    check: CheckResult, origins: RuleOrigins | None, chain: Sequence[str]
+) -> dict[int | None, str]:
+    """Human-readable `` (policy: <source>)`` suffixes per violation (#8109).
+
+    Keyed by ``detail_index`` (``None`` for a check-level violation), for the
+    install warnings and ``apm audit --ci`` text mode. Only a multi-level
+    *chain* earns a suffix: with one policy the existing wording is already
+    unambiguous, so single-level output stays byte-identical. Only
+    ``direct`` rows name a source; ``joint``/``unknown``/``default`` stay in
+    the JSON channel, where their full fidelity lives. *chain* entries are
+    the report's redacted chain, and *origins* must index it exactly (the
+    same join :func:`report_origins` proves for JSON), or nothing is named.
+    """
+    if origins is None or len(chain) <= 1 or origins.size != len(chain):
+        return {}
+    sources: dict[int | None, set[int]] = {}
+    for row in attribution_rows(check, origins):
+        if row["basis"] == "direct":
+            sources.setdefault(row["detail_index"], set()).update(
+                pos for pos in row["sources"] if 0 <= pos < len(chain)
+            )
+    return {
+        index: f" (policy: {', '.join(chain[pos] for pos in sorted(positions))})"
+        for index, positions in sources.items()
+        if positions
+    }
+
+
+def attributed_text(
+    check: CheckResult, origins: RuleOrigins | None, chain: Sequence[str]
+) -> tuple[str, list[str]]:
+    """*check*'s message and details with attribution suffixes (#8109).
+
+    A check-level suffix lands on the message, a detail's on that detail;
+    single-level chains return both unchanged.
+    """
+    suffixes = text_attribution_suffixes(check, origins, chain)
+    details = [f"{d}{suffixes.get(i, '')}" for i, d in enumerate(check.details)]
+    return check.message + suffixes.get(None, ""), details
 
 
 def attach_policy_attribution(
