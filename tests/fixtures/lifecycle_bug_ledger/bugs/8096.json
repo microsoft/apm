@@ -6,6 +6,9 @@
   "fixed_in": "Unreleased",
   "issue": 8096,
   "negative_control": "Before the fix the three new cells fail: a new and a declared shorthand are written as {'git': 'acme/skills', 'ref': '^1.0.0', 'skills': ['beta']} instead of an id: entry, and a bare --skill request on the declared shorthand leaves apm.yml unchanged (refused). The named-host control under default_host: passes before and after, and the existing named-host and explicit git: controls stay on Git.",
+  "pr": [
+    8121
+  ],
   "properties": [
     "routing.requests_keep_declared_origin"
   ],
