@@ -323,21 +323,23 @@ class TestLazyYamlSuccess:
 class TestLazyPromptSuccess:
     def test_returns_prompt_class_when_available(self) -> None:
         """Line 113: _lazy_prompt() success → returns Prompt class."""
+        from rich.prompt import Prompt
+
         from apm_cli.commands._helpers import _lazy_prompt
 
         result = _lazy_prompt()
-        assert result is not None
-        assert hasattr(result, "ask")
+        assert result is Prompt
 
 
 class TestLazyConfirmSuccess:
     def test_returns_confirm_class_when_available(self) -> None:
         """Line 123: _lazy_confirm() success → returns Confirm class."""
+        from rich.prompt import Confirm
+
         from apm_cli.commands._helpers import _lazy_confirm
 
         result = _lazy_confirm()
-        assert result is not None
-        assert hasattr(result, "ask")
+        assert result is Confirm
 
 
 # ---------------------------------------------------------------------------
