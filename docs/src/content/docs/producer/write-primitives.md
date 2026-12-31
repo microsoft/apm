@@ -92,7 +92,9 @@ harness. Codex, for example, drops a field it cannot represent, and install
 prints a warning naming the agent. Gemini CLI skips the whole agent instead
 when a value would not load or a restriction would be lost: a Claude-style
 agent with `tools: [Read]` or `model: sonnet` is not deployed to Gemini at all.
-See the [Gemini target](../../reference/targets-matrix/#gemini) for the rules.
+Antigravity does the same with its own tool names and `inherit`, `flash` or
+`pro` models. See the [Gemini](../../reference/targets-matrix/#gemini) and
+[Antigravity](../../reference/targets-matrix/#antigravity) targets for the rules.
 Read the warnings after `apm install`.
 
 ## Prompts

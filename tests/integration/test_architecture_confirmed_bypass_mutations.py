@@ -69,8 +69,15 @@ BYPASS_MUTATIONS: tuple[BypassMutation, ...] = (
         name="local-bundle-copies-unvalidated-gemini-agents",
         rule_id="install-deployment-bundle-native-layout",
         path="src/apm_cli/install/local_bundle_paths.py",
-        old='frozenset({"gemini_command", "gemini_agent"})',
-        new='frozenset({"gemini_command"})',
+        old='frozenset({"gemini_command", "gemini_agent", "antigravity_agent"})',
+        new='frozenset({"gemini_command", "antigravity_agent"})',
+    ),
+    BypassMutation(
+        name="local-bundle-copies-unvalidated-antigravity-agents",
+        rule_id="install-deployment-bundle-native-layout",
+        path="src/apm_cli/install/local_bundle_paths.py",
+        old='frozenset({"gemini_command", "gemini_agent", "antigravity_agent"})',
+        new='frozenset({"gemini_command", "gemini_agent"})',
     ),
     BypassMutation(
         name="target-context-exemption",
