@@ -190,6 +190,11 @@ class UserHookHomeReference:
             return None
         return self.reference if _posix_shell_host() else None
 
+    def leaves_path_raw(self, selector: str | None) -> bool:
+        """Whether absolute paths for this field still need shell-specific quoting."""
+        field = selector or "command"
+        return field == "powershell" or not (_posix_shell_host() and field in self.shell_selectors)
+
     def anchor(self, path: Path, selector: str | None, *, quote: str) -> str:
         """Return the hook command spelling of absolute *path* for one command field.
 
@@ -203,7 +208,7 @@ class UserHookHomeReference:
         field = selector or "command"
         reference = self.reference_for(field, quote=quote)
         relative = _home_relative(path) if reference is not None else None
-        if field == "powershell" or not (_posix_shell_host() and field in self.shell_selectors):
+        if self.leaves_path_raw(field):
             return str(path) if relative is None else f"{reference}/{relative}"
         if relative is None:
             # A custom root such as CLAUDE_CONFIG_DIR outside home stays absolute.

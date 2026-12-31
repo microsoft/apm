@@ -260,7 +260,7 @@ def _expanding_reference(command: str, *, quotable: bool) -> str | None:
             quotable
             and "'" not in ref
             and not _inside_quotes(command, match.start())
-            and not _command_word(command, match.start())
+            and not _command_word(command, match.start())[0]
         )
         if not literal_operand:  # 'path' is literal in bash, sh and PowerShell
             return ref
@@ -284,14 +284,16 @@ def _inside_quotes(command: str, index: int) -> bool:
     return bool(quote)
 
 
-def _command_word(command: str, start: int) -> bool:
-    """Whether the word at *start* is a segment's program (not an operand).
+def _command_word(command: str, start: int) -> tuple[bool, bool]:
+    """Return whether this is a program word and whether it already has a call operator.
 
     PowerShell evaluates a quoted program word as a string and runs nothing,
     while bash rejects ``& 'path'``: no single rendering runs in both (#5613).
     """
     prefix = re.sub(r"[ \t]+$", "", command[:start])
-    return not prefix or prefix[-1] in ";|&\r\n("
+    return not prefix or prefix[-1] in ";|&\r\n(", prefix.endswith("&") and not prefix.endswith(
+        "&&"
+    )
 
 
 def refused_hook_script(

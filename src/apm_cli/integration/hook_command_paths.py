@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable, Iterator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from apm_cli.integration.targets import UserHookHomeReference
 
 PLUGIN_ROOT_NAMES = (
     "CLAUDE_PLUGIN_ROOT",
@@ -168,3 +173,48 @@ def hook_scripts_parent(target: str, root_dir: str) -> str:
     if target in SCRIPTS_SUBDIR_HOOK_TARGETS:
         return f"{root_dir}/hooks/scripts/"
     return f"{root_dir}/hooks/"
+
+
+def _needs_user_scope_quoting(rendered: str, *, powershell: bool) -> bool:
+    """Return whether an unquoted raw user-scope path needs shell quoting."""
+    special = "()&;$`',{}" if powershell else "()&^,;="
+    return any(char.isspace() or char in special for char in rendered)
+
+
+def quote_user_scope_command_path(
+    rendered: str,
+    *,
+    command: str,
+    target: str,
+    source_key: str | None,
+    path_quote: str,
+    match_start: int | None,
+    home_reference: UserHookHomeReference | None = None,
+) -> str:
+    """Quote an unquoted raw user-scope hook path so spaces stay one shell word."""
+    from apm_cli.integration.hook_source_selection import _command_word
+
+    if os.name != "nt" or path_quote:
+        return rendered
+    if home_reference is not None and not home_reference.leaves_path_raw(source_key):
+        return rendered
+    # The outer shell parses the path before powershell.exe sees its arguments.
+    # Cursor, Gemini and Copilot (vscode) also run plain command fields in PowerShell.
+    powershell = target != "codex" and (
+        source_key == "powershell"
+        or (source_key != "bash" and target in ("cursor", "gemini", "vscode"))
+    )
+    if not _needs_user_scope_quoting(rendered, powershell=powershell):
+        return rendered
+    if powershell:
+        is_cmd_word, has_call_op = (
+            _command_word(command, match_start) if match_start is not None else (False, False)
+        )
+        escaped = rendered.replace("'", "''")
+        quoted = f"'{escaped}'"
+        if is_cmd_word and not has_call_op:
+            return f"& {quoted}"
+        return quoted
+    if '"' not in rendered:
+        return f'"{rendered}"'
+    return rendered
