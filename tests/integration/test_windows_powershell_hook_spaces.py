@@ -404,7 +404,12 @@ class TestWindowsPowerShellSideEffect:
         ],
     )
     def test_plain_command_runs_in_powershell(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home_name: str, target: str, config: str
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        home_name: str,
+        target: str,
+        config: str,
     ) -> None:
         home = tmp_path / home_name
         home.mkdir()
