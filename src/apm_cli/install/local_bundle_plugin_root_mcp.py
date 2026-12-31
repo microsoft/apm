@@ -10,6 +10,7 @@ servers no MCP-capable target receives, do not refuse.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from pathlib import Path
@@ -17,7 +18,8 @@ from typing import Any
 
 from ..core.remediation import PACKED_BUNDLE_PLUGIN_ROOT_MCP, delimiter
 from ..deps.plugin_root_render import PLUGIN_ROOT_PLACEHOLDER, contains_plugin_root
-from ..utils.diagnostics import printable_ascii_text
+from ..utils.credential_rendering import expands_in_windows_quotes
+from ..utils.diagnostics import printable_ascii_text, terminal_safe_text
 from .errors import DirectDependencyError
 from .local_bundle_paths import bundle_mcp_runtimes, mcp_writes_admitted
 
@@ -78,16 +80,21 @@ def refuse_plugin_root_bundle_mcp(
     )
 
 
-def _declared_folder(bundle_arg: str) -> str:
+def _declared_folder(bundle_arg: str, *, windows: bool | None = None) -> str:
     """The folder as a local-path declaration, ``./``-prefixed when needed.
 
     A value ``DependencyReference.is_local_path`` does not recognise -- a
     bare name, ``my-plugin/``, ``sub/my-plugin`` -- reads in the printed
     ``- path:`` as a package name, not the folder beside apm.yml the steps
-    just named.
+    just named. On Windows the separators print as ``/``: apm.yml is
+    committed and shared, and a backslash path resolves only on Windows,
+    while ``/`` resolves on both. On POSIX a backslash can be part of a
+    folder name, so it is left exactly as given.
     """
     from ..models.dependency.reference import DependencyReference
 
+    if os.name == "nt" if windows is None else windows:
+        bundle_arg = bundle_arg.replace("\\", "/")
     if bundle_arg and not DependencyReference.is_local_path(bundle_arg):
         return f"./{bundle_arg}"
     return bundle_arg
@@ -173,10 +180,107 @@ def _archive_stem(bundle_arg: str, bundle_info: Any) -> str:
     return name
 
 
-def _extract_steps(bundle_arg: str, root_name: str, *, flat: bool, blocked: Any) -> str:
-    """The printed extraction steps, restoring executable bits a ZIP drops."""
-    shown_arg = shlex.quote(printable_ascii_text(bundle_arg))
-    shown_root = shlex.quote(printable_ascii_text(root_name))
+# Characters a printed command word never shows raw beyond the control
+# characters terminal_safe_text escapes: a tab (it keeps one), the line and
+# paragraph separators, and the bidi marks, embeddings, overrides and
+# isolates that would reorder or break the printed line. A lone surrogate
+# (an undecodable file name byte) cannot print as UTF-8 at all.
+_SHOWN_ESCAPES = {
+    "\t": r"\x09",
+    "\u2028": r"\u2028",
+    "\u2029": r"\u2029",
+    "\u061c": r"\u061c",
+    "\u200e": r"\u200e",
+    "\u200f": r"\u200f",
+    **{chr(code): f"\\u{code:04x}" for code in range(0x202A, 0x202F)},
+    **{chr(code): f"\\u{code:04x}" for code in range(0x2066, 0x206A)},
+}
+
+
+def _shown_word(word: str) -> str:
+    """*word* for a printed command: non-ASCII exact, control characters escaped.
+
+    Unlike printable_ascii_text, which would print ``café-plugin.zip`` as
+    ``caf?-plugin.zip`` -- a command naming no file that exists -- the
+    UTF-8 name stays verbatim, as the ``- path:`` declaration already
+    keeps it exact. Only characters that must not reach the terminal raw
+    (control and ANSI bytes, a tab, a line separator, a bidi control, a
+    lone surrogate) print as visible escapes.
+    """
+    shown = terminal_safe_text(word)
+    return "".join(
+        _SHOWN_ESCAPES.get(char)
+        or (f"\\u{ord(char):04x}" if 0xD800 <= ord(char) <= 0xDFFF else char)
+        for char in shown
+    )
+
+
+# The characters cmd or PowerShell would split or interpret in a word:
+# credential_rendering._WINDOWS_SPECIAL, kept in step with it. shell_words
+# itself cannot quote these words, as it ASCII-fies each one first.
+_WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
+
+# PowerShell expands a variable whose name is a non-ASCII letter too
+# (``$café``), which expands_in_windows_quotes -- written for ASCII words
+# -- does not see; a verbatim non-ASCII word must not slip past it.
+_WINDOWS_EXPANDED_UNICODE = re.compile(r"\$[^\W\d_]")
+
+
+def _windows_word(word: str) -> str:
+    """*word* quoted for cmd and PowerShell alike, non-ASCII kept exact.
+
+    Mirrors credential_rendering._windows_word (which shell_words reaches
+    only after ASCII-fying the word): double-quote a word a shell would
+    split or interpret -- a Unicode space included -- and print a word no
+    quoting keeps literal in both shells
+    (one a shell would expand inside the quotes) as the ``<path>``
+    placeholder, exactly as shell_words does.
+    """
+    shown = _shown_word(word)
+    if expands_in_windows_quotes(shown) or _WINDOWS_EXPANDED_UNICODE.search(shown):
+        return '"<path>"'
+    if (
+        shown
+        and not _WINDOWS_SPECIAL.intersection(shown)
+        and not any(char.isspace() for char in shown)
+    ):
+        return shown
+    return '"' + shown.replace('"', '""') + '"'
+
+
+def _posix_word(word: str) -> str:
+    """*word* quoted for a POSIX shell, non-ASCII kept exact."""
+    return shlex.quote(_shown_word(word))
+
+
+def _extract_steps(
+    bundle_arg: str, root_name: str, *, flat: bool, blocked: Any, windows: bool | None = None
+) -> str:
+    """The printed extraction steps, restoring executable bits a ZIP drops.
+
+    Windows has no ``python3`` or ``chmod`` and cmd keeps single quotes
+    literal, so there the steps use only the bundled ``tar`` -- it reads
+    ZIP and tar.gz alike and Windows needs no executable bit -- with
+    quoting that runs in both cmd and PowerShell. A flat archive still
+    needs its declared folder created first, as its own step: ``&&``
+    chains do not run in Windows PowerShell 5.1. On both platforms a
+    non-ASCII archive or folder name prints verbatim, so the command
+    names the file that exists; control characters print escaped.
+    """
+    if os.name == "nt" if windows is None else windows:
+        shown_arg = _windows_word(bundle_arg)
+        steps = ""
+        extract = f"tar -xf {shown_arg}"
+        if flat:
+            shown_root = _windows_word(root_name)
+            mkdir = f"mkdir {shown_root}"
+            quote = delimiter(mkdir)
+            steps += f"create the bundle folder with {quote}{mkdir}{quote}, then "
+            extract += f" -C {shown_root}"
+        quote = delimiter(extract)
+        return steps + f"extract the bundle in this folder with {quote}{extract}{quote}, then "
+    shown_arg = _posix_word(bundle_arg)
+    shown_root = _posix_word(root_name)
     if bundle_arg.lower().endswith(".zip"):
         extract = f"python3 -m zipfile -e {shown_arg} {shown_root if flat else '.'}"
     elif flat:
@@ -190,9 +294,7 @@ def _extract_steps(bundle_arg: str, root_name: str, *, flat: bool, blocked: Any)
         # so following the steps leaves a directly invoked server runnable.
         paths = _command_paths(blocked)
         if paths:
-            shown = " ".join(
-                shlex.quote(printable_ascii_text(f"{root_name}{path}")) for path in paths
-            )
+            shown = " ".join(_posix_word(f"{root_name}{path}") for path in paths)
             chmod = f"chmod +x {shown}"
             quote = delimiter(chmod)
             steps += f"make the server executable with {quote}{chmod}{quote}, then "

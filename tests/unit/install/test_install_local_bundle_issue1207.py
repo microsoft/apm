@@ -1042,3 +1042,179 @@ class TestPluginRootBundleMcpRefusal:
         assert f'- path: "{declared}"' in output, output
         assert DependencyReference.is_local_path(declared), declared
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("bundle_arg", "flat", "expected"),
+        [
+            (
+                r".\my-plugin-1.0.0.zip",
+                False,
+                r"extract the bundle in this folder with 'tar -xf .\my-plugin-1.0.0.zip', then ",
+            ),
+            (
+                r".\my-plugin-1.0.0.tar.gz",
+                False,
+                r"extract the bundle in this folder with 'tar -xf .\my-plugin-1.0.0.tar.gz', then ",
+            ),
+            (
+                r".\flat-plugin.zip",
+                True,
+                "create the bundle folder with 'mkdir flat-plugin', then "
+                r"extract the bundle in this folder with "
+                r"'tar -xf .\flat-plugin.zip -C flat-plugin', then ",
+            ),
+            (
+                r".\my plugin.zip",
+                False,
+                "extract the bundle in this folder with 'tar -xf \".\\my plugin.zip\"', then ",
+            ),
+        ],
+    )
+    def test_windows_extract_steps_use_only_the_bundled_tar(
+        self, bundle_arg: str, flat: bool, expected: str
+    ) -> None:
+        """Windows has no python3 or chmod and cmd keeps single quotes
+        literal (#8055 review): the printed steps there are the bundled
+        tar alone, double-quoted only where a shell would split the path,
+        with a separate mkdir step for a flat archive."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
+
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server.cmd")
+        steps = _extract_steps(bundle_arg, "flat-plugin", flat=flat, blocked=[dep], windows=True)
+        assert steps == expected, steps
+        assert "python3" not in steps and "chmod" not in steps, steps
+
+    @pytest.mark.parametrize(
+        ("bundle_arg", "declared"),
+        [
+            (r"sub\my-plugin", "./sub/my-plugin"),
+            (r".\my-plugin", "./my-plugin"),
+            (r"..\my-plugin", "../my-plugin"),
+            ("my-plugin", "./my-plugin"),
+        ],
+    )
+    def test_windows_folder_declares_with_forward_slashes(
+        self, bundle_arg: str, declared: str
+    ) -> None:
+        """apm.yml is committed and shared: a backslash declaration
+        resolves only on Windows, so it prints with / (#8055 review)."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _declared_folder
+        from apm_cli.models.dependency.reference import DependencyReference
+
+        assert _declared_folder(bundle_arg, windows=True) == declared
+        assert DependencyReference.is_local_path(declared), declared
+
+    def test_posix_folder_keeps_a_literal_backslash(self) -> None:
+        """On POSIX a backslash can be part of a folder name; the printed
+        declaration names that folder exactly, never a rewritten one."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _declared_folder
+
+        assert _declared_folder(r"sub\my-plugin", windows=False) == r"./sub\my-plugin"
+
+    @pytest.mark.parametrize(
+        ("bundle_arg", "flat", "expected"),
+        [
+            (
+                r".\café-plugin.zip",
+                False,
+                "extract the bundle in this folder with "
+                r"'tar -xf .\café-plugin.zip', then ",
+            ),
+            (
+                r".\café-plugin.zip",
+                True,
+                "create the bundle folder with 'mkdir café-plugin', then "
+                "extract the bundle in this folder with "
+                r"'tar -xf .\café-plugin.zip -C café-plugin', then ",
+            ),
+            (
+                r".\café plugin.zip",
+                False,
+                "extract the bundle in this folder with 'tar -xf \".\\café plugin.zip\"', then ",
+            ),
+            # A word a Windows shell would expand even inside double
+            # quotes still prints as the placeholder, never verbatim:
+            # cmd's %name%, and PowerShell's $name with a non-ASCII name.
+            (
+                r".\%PATH%-café.zip",
+                False,
+                "extract the bundle in this folder with 'tar -xf \"<path>\"', then ",
+            ),
+            (
+                r".\café-$é.zip",
+                False,
+                "extract the bundle in this folder with 'tar -xf \"<path>\"', then ",
+            ),
+        ],
+    )
+    def test_windows_extract_steps_keep_a_non_ascii_name_exact(
+        self, bundle_arg: str, flat: bool, expected: str
+    ) -> None:
+        """A non-ASCII archive or folder name prints verbatim on Windows,
+        not ASCII-fied to 'caf?-plugin.zip' -- a command naming no file
+        that exists -- while the quoting still runs in cmd and
+        PowerShell and an expandable word stays a placeholder."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
+
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server.cmd")
+        steps = _extract_steps(bundle_arg, "café-plugin", flat=flat, blocked=[dep], windows=True)
+        assert steps == expected, steps
+        assert "caf?" not in steps, steps
+
+    @pytest.mark.parametrize(
+        ("bundle_arg", "expected"),
+        [
+            (
+                "café-plugin.zip",
+                "extract the bundle in this folder with "
+                "\"python3 -m zipfile -e 'café-plugin.zip' 'café-plugin'\", then "
+                "make the server executable with \"chmod +x 'café-plugin/server'\", then ",
+            ),
+            (
+                "café-plugin.tar.gz",
+                "extract the bundle in this folder with "
+                "\"mkdir -p 'café-plugin' && tar -xzf 'café-plugin.tar.gz' "
+                "-C 'café-plugin'\", then ",
+            ),
+        ],
+    )
+    def test_posix_extract_steps_keep_a_non_ascii_name_exact(
+        self, bundle_arg: str, expected: str
+    ) -> None:
+        """A non-ASCII archive, folder and server path print verbatim on
+        POSIX too, single-quoted, never ASCII-fied to 'caf?-plugin'."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
+
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        steps = _extract_steps(bundle_arg, "café-plugin", flat=True, blocked=[dep], windows=False)
+        assert steps == expected, steps
+        assert "caf?" not in steps, steps
+
+    def test_extract_steps_escape_control_characters_on_both_platforms(self) -> None:
+        """Keeping a non-ASCII name exact never lets a control or ANSI
+        character in a name reach the terminal raw: it prints as a
+        visible escape on Windows and POSIX alike, a tab included."""
+        from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
+
+        dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
+        windows_steps = _extract_steps(
+            ".\\café\x1b[31m-plugin.zip",
+            "café\tplugin\u202e",
+            flat=True,
+            blocked=[dep],
+            windows=True,
+        )
+        assert r"mkdir café\x09plugin\u202e" in windows_steps, windows_steps
+        assert r"tar -xf .\café\x1b[31m-plugin.zip -C café\x09plugin\u202e" in windows_steps
+        posix_steps = _extract_steps(
+            "café\x1b[31m-plugin.zip",
+            "café\x07-plugin",
+            flat=True,
+            blocked=[dep],
+            windows=False,
+        )
+        assert r"'café\x1b[31m-plugin.zip'" in posix_steps, posix_steps
+        assert r"'café\x07-plugin/server'" in posix_steps, posix_steps
+        for steps in (windows_steps, posix_steps):
+            assert not any(ord(char) < 0x20 or ord(char) == 0x7F for char in steps), steps
+            assert "\u202e" not in steps, steps
