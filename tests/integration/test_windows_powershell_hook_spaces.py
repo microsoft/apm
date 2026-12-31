@@ -394,6 +394,44 @@ class TestPosixShellFieldUnchangedBy7734:
     reason="PowerShell execution check requires Windows PowerShell or pwsh",
 )
 class TestWindowsPowerShellSideEffect:
+    @pytest.mark.parametrize("home_name", ["John Doe", "R&D"])
+    @pytest.mark.parametrize(
+        ("target", "config"),
+        [
+            ("cursor", ".cursor/hooks.json"),
+            ("gemini", ".gemini/settings.json"),
+            ("copilot", ".copilot/hooks/ps-hook-pkg-hooks.json"),
+        ],
+    )
+    def test_plain_command_runs_in_powershell(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home_name: str, target: str, config: str
+    ) -> None:
+        home = tmp_path / home_name
+        home.mkdir()
+        _use_home(monkeypatch, home)
+        hook = {"type": "command", "command": "./run.ps1"}
+        package = _hook_package(
+            tmp_path,
+            {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}},
+            script_body="Write-Output 'hook executed'\n",
+        )
+        _install_user(target, package, home)
+
+        data = json.loads((home / config).read_text(encoding="utf-8"))
+        entry = next(iter(data["hooks"].values()))[0]
+        command = entry.get("hooks", [entry])[0]["command"]
+        ps_exe = _powershell_executable()
+        assert ps_exe is not None
+        completed = subprocess.run(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            check=True,
+        )
+        # A quoted path alone exits successfully but only prints the path.
+        assert completed.stdout.strip() == "hook executed"
+
     @pytest.mark.parametrize(
         ("home_name", "bundle_command"),
         [

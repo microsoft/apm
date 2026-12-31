@@ -199,7 +199,11 @@ def quote_user_scope_command_path(
     if home_reference is not None and not home_reference.leaves_path_raw(source_key):
         return rendered
     # The outer shell parses the path before powershell.exe sees its arguments.
-    powershell = target != "codex" and source_key == "powershell"
+    # Cursor, Gemini and Copilot (vscode) also run plain command fields in PowerShell.
+    powershell = target != "codex" and (
+        source_key == "powershell"
+        or (source_key != "bash" and target in ("cursor", "gemini", "vscode"))
+    )
     if not _needs_user_scope_quoting(rendered, powershell=powershell):
         return rendered
     if powershell:
