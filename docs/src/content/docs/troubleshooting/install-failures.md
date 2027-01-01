@@ -542,12 +542,3 @@ version; if your user `apm.yml` pins the package to a ref without the fix,
 raise that pin first.
 
 Until the package is fixed, you can edit the hook APM wrote. In `~/.copilot/hooks/<package>-hooks.json` (GitHub Copilot) or `~/.claude/settings.json` (Claude Code, the entry with `"shell": "powershell"`), change the command so it starts with the call operator and a quoted path, for example `& "C:\Users\John Doe\.copilot\hooks\scripts\my-hooks\check.ps1"` (Claude Code: `& "C:\Users\John Doe\.claude\hooks\my-hooks\check.ps1"`). APM keeps your edit. Undo it before you run `apm update -g` for the fixed package. If you don't, for GitHub Copilot the update stops with an error, and for Claude Code APM keeps your edited entry, adds the package's entry next to it and prints a warning, so both run until you remove your edited entry.
-
-### `apm uninstall -g` of a local bundle stops because of a hook of your own
-
-**Symptom:** `apm uninstall -g <bundle>`, for a bundle installed from a path,
-stops with "could not all be removed", exits `1` and changes nothing. A hook of your own in the same hook
-file runs a command with a backslash path, such as `C:\tools\lint.exe`.
-
-**Workaround:** write that path with forward slashes (`C:/tools/lint.exe`),
-which Windows accepts, then run `apm uninstall -g <bundle>` again.
