@@ -35,7 +35,12 @@ def contains_plugin_root(value: Any) -> bool:
     if isinstance(value, str):
         return PLUGIN_ROOT_PLACEHOLDER in value
     if isinstance(value, dict):
-        return any(contains_plugin_root(item) for item in value.values())
+        # Keys carry the placeholder too (an env or header name); a value-only
+        # scan would miss it where a route must refuse it (#6823). Rendering
+        # still leaves keys as authored: expanding them is out of scope.
+        return any(
+            contains_plugin_root(key) or contains_plugin_root(item) for key, item in value.items()
+        )
     if isinstance(value, (list, tuple)):
         return any(contains_plugin_root(item) for item in value)
     return False
