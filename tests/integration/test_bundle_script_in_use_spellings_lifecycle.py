@@ -231,8 +231,8 @@ def _beside_a_user_hook(
 @pytest.mark.windows_compat
 @pytest.mark.parametrize(
     "command",
-    ["C:\\tools\\lint.exe", "python C:\\tools\\lint.py -c C:\\tools\\lint.toml"],
-    ids=["tool", "interpreter-without-inline-code"],
+    ["C:\\tools\\lint.exe", "python C:\\tools\\lint.py -c C:\\tools\\lint.toml", "printf '\\a'"],
+    ids=["tool", "interpreter-without-inline-code", "bell"],
 )
 def test_uninstall_g_is_not_blocked_by_a_user_hook_with_a_backslash_path(
     tmp_path: Path, apm_binary_path: Path, command: str

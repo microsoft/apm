@@ -63,6 +63,13 @@ _GLUED_TO_CMD = re.compile(
 _DECODES_ESCAPES = re.compile(
     r"(?<![\w.-])(?:printf(?:\.exe)?(?![\w\\/.-])|echo(?:\.exe)?\s+(?:-[neE]+\s+)*-[nE]*e)"
 )
+# Where a command may read the decoded text: a pipe, parentheses, an input, a variable
+# (``printf -v``), or a file with a command after it. Else ``printf '\\a'`` rings a bell.
+_READS_THE_TEXT = re.compile(
+    r"(?<!\|)\|(?!\|)|[()<]|printf(?:\.exe)?\s+-v"
+    r"|(?<!>)>>?(?!>|\s*(?:&\d|/dev/(?:tty|null|stdout|stderr)\b)).*(?:[;|\n]|(?<!>)&)\s*\S",
+    re.DOTALL,
+)
 # An interpreter handed code, not a file: ``py -3 -c``, ``node --eval``, ``python - <<EOF``,
 # ``echo ... | perl``. An option may stand before the code, with its value (``-W ignore -c``);
 # a script or a module may not. Code can build a name in ways no text shows (``'x' + '.sh'``).
@@ -74,7 +81,7 @@ def _options(valued: str) -> str:
     """The options before the code; what follows a *valued* one is never a script."""
     return (
         rf"(?:\s+-(?:(?:{valued})\s+(?:\"[^\"]*\"|'[^']*'|\S+)|(?!(?:{valued})\s|\w*m\b)\S+"
-        r"(?:\s+(?![A-Za-z]:|\S+\.(?:py|[cm]?[jt]s|pl|rb)\b)[^\s\"'\\-][^\s\\]*)?)){0,19}?"
+        r"(?:\s+(?![A-Za-z]:|\S+\.(?:py|[cm]?[jt]s|php|pl|rb)\b)[^\s\"'\\-][^\s\\]*)?)){0,19}?"
     )
 
 
@@ -83,7 +90,9 @@ _RUNS_CODE = re.compile(
     rf"{_PYTHON}(?i:\.exe)?[\"']?{_options('[WX]')}(?:\s+-(?:\w*c)?(?![\w-])|\s*<<)"
     rf"|{_NODE}(?i:\.exe)?[\"']?{_options('[Ir]|-require|-import')}"
     r"(?:\s+-(?:\w*[eEp]|-eval|-print)?(?![\w-])|\s*<<)"
-    r"|(?i:php(?:\.exe)?[\"']?\s+-r|deno(?:\.exe)?[\"']?\s+eval)\b"
+    rf"|(?i:php(?:\.exe)?)[\"']?{_options('[cdz]|-define|-php-ini|-zend-extension')}"
+    r"\s+-(?:[aCeHhilmnqsvw]*[rBRE]|-run\b|-process-)"
+    r"|(?i:deno(?:\.exe)?)[\"']?(?:\s+-(?:(?:L|-log-level)\s+)?[^\s-]\S*|\s+--\S+)*\s+eval\b"
     r"|(?i:[gmn]?awk(?:\.exe)?)[\"']?(?:\s+-(?:[vF]\s+\S+|(?!f|-file|[vF]\s)\S+))*\s+(?![-&|;<>)]))"
     # At the end of a pipe, by its name or its path, with no script after it.
     r"|(?<!\|)(?:\s\|\s*|\|\s+)(?:&\s*)?"
@@ -223,7 +232,8 @@ def runs_script(
         _HIDES_A_NAME.search(text)
         or _BUILDS_A_NAME.search(text)
         or any(
-            _RUNS_CODE.search(form) or (escapes and _DECODES_ESCAPES.search(form))
+            _RUNS_CODE.search(form)
+            or (escapes and _DECODES_ESCAPES.search(form) and _READS_THE_TEXT.search(form))
             for form in (piped, _QUOTING.sub("", piped))
         )
     ):
