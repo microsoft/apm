@@ -121,6 +121,18 @@ Fix: run `apm install` and commit the updated `apm.lock.yaml`.
 
 See also: [Install failures](../install-failures/)
 
+### `<pkg>: id '<id>' is recorded as '<id>' + path '<path>'`
+
+```
+acme/team/skills: id 'acme/team/skills' is recorded as 'acme/team' + path 'skills'
+```
+
+Cause: `apm.yml` and `apm.lock.yaml` split a registry id differently. `id: acme/team/skills` and `id: acme/team` with `path: skills` are two different packages, even at the same version. `apm audit --ci` and `apm install --frozen` print this line, in either direction.
+
+Fix: check that `apm.yml` names the package you mean, then run `apm install` (`apm install --no-frozen` in CI) and commit the updated `apm.lock.yaml`.
+
+See also: [Registries](../../reference/registries/)
+
 ### `Drift detected: N file(s)`
 
 ```

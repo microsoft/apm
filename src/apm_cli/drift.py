@@ -494,6 +494,28 @@ def splits_id_alike(dep_ref: DependencyReference, locked: Any) -> bool:
     return (dep_ref.virtual_path or "") == (getattr(locked, "virtual_path", None) or "")
 
 
+def registry_id_split_mismatch(
+    dep_ref: DependencyReference, locked_dep: LockedDependency
+) -> str | None:
+    """Name both spellings when only a registry id's split differs, else ``None`` (#7881).
+
+    The two share a key and a version, so neither can tell the reader what changed.
+    """
+    if (
+        dep_ref.is_marketplace
+        or not locked_dep.matches_replacement(dep_ref)
+        or {_normalize_dep_source(dep_ref), _normalize_dep_source(locked_dep)} != {"registry"}
+        or splits_id_alike(dep_ref, locked_dep)
+        or registry_selector_mismatch(dep_ref.reference, locked_dep.version)
+    ):
+        return None
+    declared, recorded = (
+        f"'{dep.repo_url}'" + (f" + path '{dep.virtual_path}'" if dep.virtual_path else "")
+        for dep in (dep_ref, locked_dep)
+    )
+    return f"id {declared} is recorded as {recorded}"
+
+
 def detect_ref_change(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,

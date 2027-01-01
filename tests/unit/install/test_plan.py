@@ -917,6 +917,52 @@ class TestLockfileSatisfiesManifest:
         )
         assert lock.to_yaml() == before
 
+    @pytest.mark.parametrize("reference", ["1.0.0", "^1.0.0", "2.0.0"])
+    @pytest.mark.parametrize(
+        ("declared", "locked", "split"),
+        [
+            (("a/b/c", None), ("a/b", "c"), "id 'a/b/c' is recorded as 'a/b' + path 'c'"),
+            (("a/b", "c"), ("a/b/c", None), "id 'a/b' + path 'c' is recorded as 'a/b/c'"),
+            (("a/b", "c"), ("a/b", "c"), None),
+        ],
+        ids=["whole-to-split", "split-to-whole", "alike"],
+    )
+    def test_frozen_names_a_registry_id_split_only_when_the_version_matches(
+        self,
+        declared: tuple[str, str | None],
+        locked: tuple[str, str | None],
+        split: str | None,
+        reference: str,
+    ) -> None:
+        """A split alone is named; a changed version keeps the general reason (#7881)."""
+        lock = _new_lockfile()
+        lock.add_dependency(
+            LockedDependency(
+                repo_url=locked[0],
+                virtual_path=locked[1],
+                is_virtual=locked[1] is not None,
+                source="registry",
+                version="1.0.0",
+                resolved_ref="1.0.0",
+            )
+        )
+        manifest = DependencyReference(
+            repo_url=declared[0],
+            virtual_path=declared[1],
+            is_virtual=declared[1] is not None,
+            source="registry",
+            reference=reference,
+        )
+        reason = (
+            "declared source, ref, host provider, or transport differs from apm.lock.yaml"
+            if reference == "2.0.0"
+            else split
+        )
+        assert lockfile_satisfies_manifest(lock, [manifest]) == (
+            reason is None,
+            [f"  - a/b/c: {reason}"] if reason else [],
+        )
+
     @pytest.mark.parametrize("locked_insecure", [False, True])
     def test_frozen_git_semver_refuses_transport_change_and_recovers(
         self, locked_insecure: bool

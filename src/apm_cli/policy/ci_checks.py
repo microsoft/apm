@@ -171,6 +171,7 @@ def _check_ref_consistency(
 ) -> CheckResult:
     """Verify manifest refs match the lockfile's resolved ref and commit."""
     from ..drift import detect_ref_change, marketplace_ref_mismatch, revision_pin_mismatch
+    from ..drift import registry_id_split_mismatch as split_mismatch
     from ..install.plan import lockfile_satisfies_replacements
     from ..models.dependency.replacement import project_manifest_dependencies
 
@@ -206,9 +207,8 @@ def _check_ref_consistency(
         if detect_ref_change(dep_ref, locked_dep):
             manifest_ref = dep_ref.reference or "(default branch)"
             locked_ref = display_ref(locked_dep.resolved_ref) or "(default branch)"
-            mismatches.append(
-                f"{key}: manifest ref '{manifest_ref}' != lockfile ref '{locked_ref}'"
-            )
+            refs = f"manifest ref '{manifest_ref}' != lockfile ref '{locked_ref}'"
+            mismatches.append(f"{key}: {split_mismatch(dep_ref, locked_dep) or refs}")
 
     if not mismatches:
         return CheckResult(

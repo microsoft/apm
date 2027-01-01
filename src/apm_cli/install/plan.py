@@ -686,7 +686,11 @@ def lockfile_satisfies_manifest(
         human-readable strings explaining each mismatch, empty when
         ``satisfied`` is True.
     """
-    from apm_cli.drift import detect_ref_change, revision_pin_mismatch
+    from apm_cli.drift import (
+        detect_ref_change,
+        registry_id_split_mismatch,
+        revision_pin_mismatch,
+    )
 
     marketplace_index = lockfile.marketplace_index()
     reasons: list[str] = []
@@ -716,10 +720,10 @@ def lockfile_satisfies_manifest(
             reasons.append(f"  - {display}: {pin_reason}")
             continue
         if detect_ref_change(dep, locked_dep):
-            reasons.append(
-                f"  - {display}: declared source, ref, host provider, or transport "
-                "differs from apm.lock.yaml"
+            reason = registry_id_split_mismatch(dep, locked_dep) or (
+                "declared source, ref, host provider, or transport differs from apm.lock.yaml"
             )
+            reasons.append(f"  - {display}: {reason}")
 
     return (not reasons, reasons)
 
