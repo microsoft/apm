@@ -1117,20 +1117,19 @@ class TestPluginRootBundleMcpRefusal:
             (
                 r".\café-plugin.zip",
                 False,
-                "extract the bundle in this folder with "
-                r"'tar -xf .\café-plugin.zip', then ",
+                "extract the bundle in this folder with 'tar -xf \"<path>\"', then ",
             ),
             (
                 r".\café-plugin.zip",
                 True,
-                "create the bundle folder with 'mkdir café-plugin', then "
+                "create the bundle folder with 'mkdir \"<path>\"', then "
                 "extract the bundle in this folder with "
-                r"'tar -xf .\café-plugin.zip -C café-plugin', then ",
+                '\'tar -xf "<path>" -C "<path>"\', then ',
             ),
             (
                 r".\café plugin.zip",
                 False,
-                "extract the bundle in this folder with 'tar -xf \".\\café plugin.zip\"', then ",
+                "extract the bundle in this folder with 'tar -xf \"<path>\"', then ",
             ),
             # A word a Windows shell would expand even inside double
             # quotes still prints as the placeholder, never verbatim:
@@ -1147,19 +1146,21 @@ class TestPluginRootBundleMcpRefusal:
             ),
         ],
     )
-    def test_windows_extract_steps_keep_a_non_ascii_name_exact(
+    def test_windows_extract_steps_placeholder_a_non_ascii_name(
         self, bundle_arg: str, flat: bool, expected: str
     ) -> None:
-        """A non-ASCII archive or folder name prints verbatim on Windows,
-        not ASCII-fied to 'caf?-plugin.zip' -- a command naming no file
-        that exists -- while the quoting still runs in cmd and
-        PowerShell and an expandable word stays a placeholder."""
+        """A non-ASCII archive or folder name prints as "<path>" on
+        Windows: every printed line passes through the console's ASCII
+        escaping, so the exact name would arrive as 'caf\\xe9-plugin.zip'
+        -- a command naming no file that exists (#8055 review)."""
         from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
+        from apm_cli.utils.console import ascii_safe
 
         dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server.cmd")
         steps = _extract_steps(bundle_arg, "café-plugin", flat=flat, blocked=[dep], windows=True)
         assert steps == expected, steps
-        assert "caf?" not in steps, steps
+        # The printed line must survive the console unchanged.
+        assert ascii_safe(steps) == steps, steps
 
     @pytest.mark.parametrize(
         ("bundle_arg", "expected"),
@@ -1167,54 +1168,55 @@ class TestPluginRootBundleMcpRefusal:
             (
                 "café-plugin.zip",
                 "extract the bundle in this folder with "
-                "\"python3 -m zipfile -e 'café-plugin.zip' 'café-plugin'\", then "
-                "make the server executable with \"chmod +x 'café-plugin/server'\", then ",
+                '\'python3 -m zipfile -e "<path>" "<path>"\', then '
+                "make the server executable with 'chmod +x \"<path>\"', then ",
             ),
             (
                 "café-plugin.tar.gz",
                 "extract the bundle in this folder with "
-                "\"mkdir -p 'café-plugin' && tar -xzf 'café-plugin.tar.gz' "
-                "-C 'café-plugin'\", then ",
+                '\'mkdir -p "<path>" && tar -xzf "<path>" '
+                '-C "<path>"\', then ',
             ),
         ],
     )
-    def test_posix_extract_steps_keep_a_non_ascii_name_exact(
+    def test_posix_extract_steps_placeholder_a_non_ascii_name(
         self, bundle_arg: str, expected: str
     ) -> None:
-        """A non-ASCII archive, folder and server path print verbatim on
-        POSIX too, single-quoted, never ASCII-fied to 'caf?-plugin'."""
+        """A non-ASCII archive, folder and server path print as
+        "<path>" on POSIX too, for the same console-escaping reason."""
         from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
+        from apm_cli.utils.console import ascii_safe
 
         dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
         steps = _extract_steps(bundle_arg, "café-plugin", flat=True, blocked=[dep], windows=False)
         assert steps == expected, steps
-        assert "caf?" not in steps, steps
+        assert ascii_safe(steps) == steps, steps
 
     def test_extract_steps_escape_control_characters_on_both_platforms(self) -> None:
-        """Keeping a non-ASCII name exact never lets a control or ANSI
-        character in a name reach the terminal raw: it prints as a
-        visible escape on Windows and POSIX alike, a tab included."""
+        """A control or ANSI character in a name never reaches the
+        terminal raw: it prints as a visible escape on Windows and
+        POSIX alike, a tab included."""
         from apm_cli.install.local_bundle_plugin_root_mcp import _extract_steps
 
         dep = self._dep(command="${CLAUDE_PLUGIN_ROOT}/server")
         windows_steps = _extract_steps(
-            ".\\café\x1b[31m-plugin.zip",
-            "café\tplugin\u202e",
+            ".\\cafe\x1b[31m-plugin.zip",
+            "cafe\tplugin",
             flat=True,
             blocked=[dep],
             windows=True,
         )
-        assert r"mkdir café\x09plugin\u202e" in windows_steps, windows_steps
-        assert r"tar -xf .\café\x1b[31m-plugin.zip -C café\x09plugin\u202e" in windows_steps
+        assert r"mkdir cafe\x09plugin" in windows_steps, windows_steps
+        assert r"tar -xf .\cafe\x1b[31m-plugin.zip -C cafe\x09plugin" in windows_steps
         posix_steps = _extract_steps(
-            "café\x1b[31m-plugin.zip",
-            "café\x07-plugin",
+            "cafe\x1b[31m-plugin.zip",
+            "cafe\x07-plugin",
             flat=True,
             blocked=[dep],
             windows=False,
         )
-        assert r"'café\x1b[31m-plugin.zip'" in posix_steps, posix_steps
-        assert r"'café\x07-plugin/server'" in posix_steps, posix_steps
+        assert r"'cafe\x1b[31m-plugin.zip'" in posix_steps, posix_steps
+        assert r"'cafe\x07-plugin/server'" in posix_steps, posix_steps
         for steps in (windows_steps, posix_steps):
             assert not any(ord(char) < 0x20 or ord(char) == 0x7F for char in steps), steps
             assert "\u202e" not in steps, steps

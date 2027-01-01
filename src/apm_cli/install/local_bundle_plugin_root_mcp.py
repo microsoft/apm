@@ -198,14 +198,16 @@ _SHOWN_ESCAPES = {
 
 
 def _shown_word(word: str) -> str:
-    """*word* for a printed command: non-ASCII exact, control characters escaped.
+    """*word* for a printed command, control characters escaped.
 
-    Unlike printable_ascii_text, which would print ``café-plugin.zip`` as
-    ``caf?-plugin.zip`` -- a command naming no file that exists -- the
-    UTF-8 name stays verbatim, as the ``- path:`` declaration already
-    keeps it exact. Only characters that must not reach the terminal raw
-    (control and ANSI bytes, a tab, a line separator, a bidi control, a
-    lone surrogate) print as visible escapes.
+    Characters that must not reach the terminal raw (control and ANSI
+    bytes, a tab, a line separator, a bidi control, a lone surrogate)
+    print as visible escapes. A non-ASCII word never reaches here: the
+    quoting helpers print it as the ``"<path>"`` placeholder, because
+    every printed line then passes through the console's ASCII escaping
+    (``ascii_safe``), which would turn ``café.zip`` into ``caf\\xe9.zip``
+    -- a command naming no file that exists. The ``- path:``
+    declaration still keeps such a name exact, as a JSON string.
     """
     shown = terminal_safe_text(word)
     return "".join(
@@ -220,24 +222,22 @@ def _shown_word(word: str) -> str:
 # itself cannot quote these words, as it ASCII-fies each one first.
 _WINDOWS_SPECIAL = frozenset(" \t\"&|^%$<>()!;,'`@{}")
 
-# PowerShell expands a variable whose name is a non-ASCII letter too
-# (``$café``), which expands_in_windows_quotes -- written for ASCII words
-# -- does not see; a verbatim non-ASCII word must not slip past it.
-_WINDOWS_EXPANDED_UNICODE = re.compile(r"\$[^\W\d_]")
-
 
 def _windows_word(word: str) -> str:
-    """*word* quoted for cmd and PowerShell alike, non-ASCII kept exact.
+    """*word* quoted for cmd and PowerShell alike.
 
     Mirrors credential_rendering._windows_word (which shell_words reaches
     only after ASCII-fying the word): double-quote a word a shell would
-    split or interpret -- a Unicode space included -- and print a word no
-    quoting keeps literal in both shells
-    (one a shell would expand inside the quotes) as the ``<path>``
-    placeholder, exactly as shell_words does.
+    split or interpret, and print a word no quoting keeps literal in
+    both shells (one a shell would expand inside the quotes) as the
+    ``<path>`` placeholder, exactly as shell_words does. A non-ASCII
+    word is a placeholder too: the console ASCII-escapes every printed
+    line, so the exact name would arrive as ``caf\\xe9.zip``.
     """
+    if not word.isascii():
+        return '"<path>"'
     shown = _shown_word(word)
-    if expands_in_windows_quotes(shown) or _WINDOWS_EXPANDED_UNICODE.search(shown):
+    if expands_in_windows_quotes(shown):
         return '"<path>"'
     if (
         shown
@@ -249,7 +249,14 @@ def _windows_word(word: str) -> str:
 
 
 def _posix_word(word: str) -> str:
-    """*word* quoted for a POSIX shell, non-ASCII kept exact."""
+    """*word* quoted for a POSIX shell.
+
+    A non-ASCII word prints as the ``"<path>"`` placeholder, as on
+    Windows: the console ASCII-escapes every printed line, so the exact
+    name would arrive as ``caf\\xe9.zip`` and name no file that exists.
+    """
+    if not word.isascii():
+        return '"<path>"'
     return shlex.quote(_shown_word(word))
 
 
@@ -264,8 +271,9 @@ def _extract_steps(
     quoting that runs in both cmd and PowerShell. A flat archive still
     needs its declared folder created first, as its own step: ``&&``
     chains do not run in Windows PowerShell 5.1. On both platforms a
-    non-ASCII archive or folder name prints verbatim, so the command
-    names the file that exists; control characters print escaped.
+    non-ASCII archive or folder name prints as the ``"<path>"``
+    placeholder (the console ASCII-escapes printed lines, so the exact
+    name would not survive); control characters print escaped.
     """
     if os.name == "nt" if windows is None else windows:
         shown_arg = _windows_word(bundle_arg)
