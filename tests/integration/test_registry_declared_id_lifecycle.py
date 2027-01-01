@@ -567,17 +567,18 @@ _FROZEN_OR_AUDIT = [
 ]
 
 
-def _refusal(world: _World, command: tuple[str, ...], remedy: tuple[str, ...]) -> str:
-    """The output of *command*, unwrapped: it exits 1, names *remedy* and changes no file."""
+def _refusal(
+    world: _World, command: tuple[str, ...], remedy: tuple[str, ...]
+) -> tuple[CommandResult, str]:
+    """*command*'s result and unwrapped output: it names *remedy* and changes no file."""
     names = ("apm.yml", "apm.lock.yaml")
     before = [(world.project / name).read_bytes() for name in names]
     result = world.attempt(*command)
     output = " ".join((result.stdout + "\n" + result.stderr).split())
-    assert result.returncode == 1, output
     assert output.isascii(), output
     assert f"'apm {' '.join(remedy)}'" in output, output
     assert [(world.project / name).read_bytes() for name in names] == before
-    return output
+    return result, output
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "^1.0.0"], ids=["exact", "range"])
@@ -615,7 +616,8 @@ def test_a_changed_id_split_is_named_with_both_spellings(
     with world.serve():
         world.install()
         _write(world, "dependencies", {**declared, "version": version})
-        output = _refusal(world, command, remedy)
+        result, output = _refusal(world, command, remedy)
+        assert result.returncode == 1, output
         assert output.count(f"- acme/team/skills/alpha: {line}") == 1, output
         assert "!= lockfile ref" not in output and _GENERIC_REASON not in output, output
 
@@ -641,8 +643,9 @@ def test_control_a_changed_version_keeps_its_line(
     with world.serve():
         world.install()
         _write(world, "dependencies", {**_WHOLE, "version": "2.0.0"})
-        output = _refusal(world, command, remedy)
+        result, output = _refusal(world, command, remedy)
 
+    assert result.returncode == 1, output
     line = _REF_LINE.format("2.0.0") if command[0] == "audit" else _GENERIC_REASON
     assert f"- acme/team/skills/alpha: {line}" in output, output
     assert "is recorded as" not in output, output
