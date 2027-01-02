@@ -2154,6 +2154,65 @@ def test_a_keyless_replace_over_an_unreadable_source_record_never_lets_the_old_p
     assert not any(world.project.rglob("x.sh")), removed_said
 
 
+def test_a_keyless_replace_while_apm_local_is_linked_refuses_and_keeps_the_old_source(
+    lifecycle_world,
+):
+    """Project-scope only (same ~/.apm-local deployment-root lock reason as above).
+
+    Keyless A is installed and its source kept in .apm-local/local-bundle-sources.json.
+    .apm-local is moved aside and replaced with a symlink to the moved folder. Installing
+    keyless B into A's slot must refuse before any deploy write (exit 1, naming the
+    linked path), leaving A's hooks, the symlink, and the moved-aside record untouched.
+    Once .apm-local is restored, uninstalling A's path removes A cleanly (#8050).
+    The non-linked control is test_uninstall_of_a_replaced_path_names_the_bundle_installed_from_its_path.
+    """
+    world = lifecycle_world
+    a, b = _twin(world, "a"), _twin(world, "b")
+    _consumer(world, "keyless", a, b)
+    typed_a, typed_b = _typed(world, a), _typed(world, b)
+    installed, said = _run(world, "install", typed_a)
+    assert installed.returncode == 0, said
+    assert _SLOT in _kept(world.project), said
+
+    state = world.project / ".apm-local"
+    aside = world.root / "apm-local-aside"
+    shutil.move(str(state), str(aside))
+    state.symlink_to(aside, target_is_directory=True)
+    before = _state(world)
+    aside_before = {
+        path.relative_to(aside).as_posix(): path.read_bytes()
+        for path in sorted(aside.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+    refused, said = _run(world, "install", typed_b, preload=_DEPLOY_WRITE_TRACE, fault=True)
+
+    assert refused.returncode == 1 and "Traceback" not in said, said
+    assert (refused.stdout + refused.stderr).isascii(), said
+    unread = (
+        f"Local bundle '{_SLOT}' was not installed: .apm-local/local-bundle-sources.json "
+        "cannot be read (linked path)"
+    )
+    assert said.count(unread) == 1 and "no changes were made" in said, said
+    assert "DEPLOY-WRITE" not in said, said
+    assert state.is_symlink() and os.readlink(state) == str(aside), said
+    assert _state(world) == before, said
+    aside_after = {
+        path.relative_to(aside).as_posix(): path.read_bytes()
+        for path in sorted(aside.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+    assert aside_after == aside_before, said
+
+    state.unlink()
+    shutil.move(str(aside), str(state))
+    removed, removed_said = _run(world, "uninstall", typed_a)
+    assert removed.returncode == 0 and _REMOVED in removed_said, removed_said
+    assert not _slot_files(world.project, _SLOT), removed_said
+    assert not any(world.project.rglob("x.sh")), removed_said
+    _assert_lock_matches_disk(world)
+
+
 # A retirement fails, then the lockfile the command staged cannot be written.
 _RETIREMENT_THEN_COMMIT_FAULT = _SECOND_RETIREMENT_FAULT + _LOCK_COMMIT_FAULT
 
