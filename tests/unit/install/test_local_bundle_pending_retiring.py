@@ -198,13 +198,20 @@ def test_only_a_missing_kept_sources_file_reads_as_absent(
         sources.write_text('{"workspaces": {}}', encoding="utf-8")
     if state == "unsearchable":
         lstat = os.lstat
+        path_lstat = Path.lstat
 
         def denied(path, *args, **kwargs):
             if Path(path) == sources:
                 raise PermissionError(errno.EACCES, "Permission denied", str(path))
             return lstat(path, *args, **kwargs)
 
+        def denied_path_lstat(self, *args, **kwargs):
+            if self == sources:
+                raise PermissionError(errno.EACCES, "Permission denied", str(self))
+            return path_lstat(self, *args, **kwargs)
+
         monkeypatch.setattr(os, "lstat", denied)
+        monkeypatch.setattr(Path, "lstat", denied_path_lstat)
 
     assert _sources_unreadable(tmp_path) == expected
     # The status check never rewrites or removes the record.
@@ -214,3 +221,37 @@ def test_only_a_missing_kept_sources_file_reads_as_absent(
         assert sources.parent.read_text(encoding="utf-8") == ""
     else:
         assert sources.read_text(encoding="utf-8") == '{"workspaces": {}}'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("shape", ["moved-dir", "dangling-dir", "leaf-file", "dangling-leaf"])
+def test_a_linked_apm_local_reads_as_unreadable(tmp_path: Path, shape: str) -> None:
+    """A symlinked .apm-local directory or leaf sources file reads as 'linked path'
+    instead of following the link or hiding a kept source (#8050)."""
+    import shutil
+
+    state = tmp_path / ".apm-local"
+    sources = state / "local-bundle-sources.json"
+    aside = tmp_path / "apm-local-aside"
+    target_file = tmp_path / "outside-sources.json"
+    payload = '{"workspaces": {".": {"nb-inst": {"source": "/old"}}}}'
+    if shape == "moved-dir":
+        state.mkdir()
+        sources.write_text(payload, encoding="utf-8")
+        shutil.move(str(state), str(aside))
+        state.symlink_to(aside, target_is_directory=True)
+    elif shape == "dangling-dir":
+        state.symlink_to(aside, target_is_directory=True)
+    elif shape == "leaf-file":
+        state.mkdir()
+        target_file.write_text(payload, encoding="utf-8")
+        sources.symlink_to(target_file)
+    else:
+        state.mkdir()
+        sources.symlink_to(target_file)
+
+    assert _sources_unreadable(tmp_path) == "linked path"
+    if shape == "moved-dir":
+        assert (aside / "local-bundle-sources.json").read_text(encoding="utf-8") == payload
+    elif shape == "leaf-file":
+        assert target_file.read_text(encoding="utf-8") == payload

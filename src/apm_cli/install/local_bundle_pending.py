@@ -225,11 +225,13 @@ def _read_all_sources(state_root: Path) -> dict[str, dict]:
 
 def _sources_unreadable(state_root: Path) -> str | None:
     """Why *state_root*'s kept-source file exists yet cannot be read, else ``None``:
-    read as empty, it would hide a source an install must forget first (#7860)."""
-    from ..utils.path_security import read_regular_file
+    read as empty, it would hide a source an install must forget first (#7860, #8050)."""
+    from ..utils.path_security import has_symlink_component, read_regular_file
 
     path = _sources_path(state_root)
     try:
+        if has_symlink_component(Path(state_root), path, raise_on_error=True):
+            return "linked path"
         os.lstat(path)  # a folder that cannot be searched is not an absent file
     except (FileNotFoundError, NotADirectoryError):
         return None
