@@ -1,0 +1,21 @@
+{
+  "issue": 8050,
+  "pr": 8127,
+  "fixed_in": "Unreleased",
+  "summary": "When .apm-local was moved aside and replaced with a symlink, _read_all_sources() rejected the linked path and returned empty while _sources_unreadable() followed the directory symlink and returned None, so BundleRecordStage._replaces_kept_source() returned False and bypassed write_ahead refusal. _sources_unreadable() now calls has_symlink_component(..., raise_on_error=True) and returns 'linked path', refusing before any deploy write while preserving PermissionError and NotADirectoryError behavior.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_uninstall_replaced_local_bundle.py::test_a_keyless_replace_while_apm_local_is_linked_refuses_and_keeps_the_old_source",
+    "tests/unit/install/test_local_bundle_pending_retiring.py::test_a_linked_apm_local_reads_as_unreadable",
+    "tests/unit/install/test_local_bundle_pending_retiring.py::test_only_a_missing_kept_sources_file_reads_as_absent"
+  ],
+  "why_missed": "Existing #7860 unreadable-source cells faulted read_regular_file or os.lstat with EACCES; none moved .apm-local aside and replaced it with a symlink (where os.lstat and read_regular_file follow the directory link and succeed).",
+  "negative_control": "Red on origin/main (c4c9fcdd19): test_a_linked_apm_local_reads_as_unreadable failed for moved-dir and dangling-dir (returned None) and leaf-file and dangling-leaf (returned 'Too many levels of symbolic links'); test_a_keyless_replace_while_apm_local_is_linked_refuses_and_keeps_the_old_source performed DEPLOY-WRITE on .github/apm-hooks.json and .github/hooks/scripts/nb-inst/hooks/scripts/x.sh before hitting symlinked materialization evidence (and with an embedded-lockless bundle, install B exited 0 with unkept_source_warning and left A's stale source in aside/local-bundle-sources.json)."
+}
